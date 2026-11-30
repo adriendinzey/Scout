@@ -145,6 +145,25 @@ Notable changes to Scout. Format loosely follows
   scrubber and the run store, neither of which is built; it now separates what
   is enforced at this commit from what is not, and the audit fails the moment
   the scrubber lands so the two are updated together.
+- The **listing document template** and the **name scrubber**, in
+  `scout/data/document.py`. `build_doc_text` turns a listing and its newest
+  reviews into the exact text that gets embedded, stored in `doc_text`: name,
+  kind of place and neighbourhood, description, the amenities that are not in
+  more than 30% of listings, then scrubbed review excerpts, newest first. The
+  order is a ranking, because `all-MiniLM-L6-v2` silently drops everything past
+  256 word pieces. Each section draws on one budget of estimated word pieces, so
+  a long description shortens the review excerpt rather than pushing it out of
+  the model's view. Measured with the model's tokenizer over all 92,633 London
+  documents, 98% fit whole, and in the other 2% the model drops a median of 6
+  trailing review words and nothing else. `scrub_personal_names` replaces
+  probable names in review text with `[name]` before embedding. It removes 96.5%
+  of mentions of the host's name on a held-out sample of real reviews, at about
+  80% precision, and its misses are documented in `docs/DATA.md` § 4. Every
+  `scout data load` rebuilds the documents inside the load's transaction and clears the
+  embedding of any listing whose document changed, which also covers a reload
+  with new reviews. `scout data docs` does the same for an already-loaded
+  database, and `scout data show-doc <id>` prints one document and says whether
+  the stored copy is current.
 
 ### Fixed
 

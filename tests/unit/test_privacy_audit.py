@@ -28,16 +28,17 @@ fail still reads like coverage.
 from __future__ import annotations
 
 import ast
-import importlib.util
 import re
 import shutil
 import subprocess
 from collections.abc import Iterator
+from datetime import date
 from pathlib import Path
 
 import pytest
 
 from scout.config import get_settings
+from scout.data.document import NAME_PLACEHOLDER, ListingText, ReviewText, build_doc_text
 
 # Private on purpose, and imported anyway: these two tuples *are* the set of
 # columns the loader writes, and an audit that retyped them would be asserting
@@ -534,24 +535,44 @@ class TestThePrivacyAffordancesSurviveAnEdit:
         assert "I have not pasted personal data" in BUG_TEMPLATE.read_text(encoding="utf-8")
 
 
-def test_the_name_scrubber_does_not_exist_yet() -> None:
-    """A tripwire, not a wish.
+class TestReviewTextIsScrubbedBeforeItIsEmbedded:
+    """The scrubber half of the audit: names come out before the embedding sees them.
 
-    The other half of this audit is the name scrubber, tested against
-    real-shaped review text. It has not been written: it belongs to the
-    document-template step, which measures it against loaded review text and
-    publishes its error rates, and a second scrubber here would break the
-    one-function-one-call-path rule `docs/DATA.md` section 4 sets.
-
-    Deferring that is correct. Deferring it silently is how `docs/DATA.md`
-    section 6 came to claim a test that did not exist. So this fails the moment
-    the scrubber lands, and whoever lands it moves the scrubber claim into the
-    enforced half of section 6 and replaces this with the real test.
+    `docs/DATA.md` section 4 sets two rules -- names are removed before
+    embedding, not only before display, and there is one scrubber with one call
+    path. The scrubber's own accuracy is `tests/unit/test_scrubber.py`; this is
+    the audit that the rules hold at all.
     """
-    # Whether the module exists, not whether it imports: a template module that
-    # imports the embedder -- an extra CI does not install -- would raise
-    # ModuleNotFoundError for its dependency and leave this tripwire disarmed.
-    assert importlib.util.find_spec("scout.data.document") is None, (
-        "scout/data/document.py exists: replace this tripwire with the scrubber's real "
-        "test, and move the scrubber claim into the enforced half of docs/DATA.md section 6"
-    )
+
+    def test_a_name_in_a_review_never_reaches_the_embedded_document(self) -> None:
+        listing = ListingText(
+            name="Canalside studio",
+            description="Quiet, by the water.",
+            neighbourhood="Hackney",
+            room_type="Entire home/apt",
+            property_type="Entire rental unit",
+            amenities=(),
+        )
+        reviews = (
+            ReviewText(date=date(2025, 6, 1), comments="Marisol was a wonderful host."),
+            ReviewText(date=date(2025, 5, 1), comments="Thanks Marisol, see you soon!"),
+        )
+        document = build_doc_text(listing, reviews)
+        assert "Marisol" not in document
+        assert document.count(NAME_PLACEHOLDER) == 2
+
+    def test_there_is_exactly_one_scrubber(self) -> None:
+        """A second one is a second set of rules, and the display path would pick one.
+
+        Every function in the package whose name says it scrubs is listed, so a
+        helper written beside the Answer node instead of importing this one
+        fails here rather than quietly drifting from the measured version.
+        """
+        scrubbers = sorted(
+            f"{path.relative_to(SRC)}:{node.name}"
+            for path in SRC.rglob("*.py")
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+            and "scrub" in node.name.lower()
+        )
+        assert scrubbers == ["data/document.py:scrub_personal_names"]

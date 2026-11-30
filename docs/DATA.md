@@ -82,13 +82,100 @@ Review bodies are kept, because citing a real guest is the point of the Answer
 node. But guests write names into reviews constantly ("Maria was a wonderful
 host"). So:
 
-- A best-effort scrubbing pass removes probable personal names from review text
-  **both** before embedding and before display.
-- It is **best-effort and must be described that way**. It is to be tested
-  against a fixture of real-shaped cases, with its limitations stated in the
-  README rather than quietly hoped over. Neither exists yet: see § 6.
-- The scrubber is to be one tested function with one call path. If you find a
-  second place review text reaches a user, route it through the same function.
+- A best-effort scrubbing pass, `scrub_personal_names` in
+  `scout/data/document.py`, removes probable personal names from review text
+  **before embedding**, and is the function anything that displays review text
+  must call. Today the only caller is the document template. The stored review
+  keeps its text, because it is stored to be cited.
+- It is **best-effort and described that way**. It is tested against
+  real-shaped cases in `tests/unit/test_scrubber.py`, and its error rates,
+  measured on the snapshot's own review text, are below.
+- It is one function with one call path, and `tests/unit/test_privacy_audit.py`
+  fails if a second scrubber appears. If you find a second place review text
+  reaches a user, route it through the same function.
+
+#### How the scrubber decides, and how often it is wrong
+
+It is a capitalization heuristic with an exception vocabulary, because no list of
+names could keep up with London's hosts. A name gazetteer was considered and set
+aside: names that are also words ("Will", "Hope", "June") are where both
+approaches fail, and a gazetteer misses every name it does not contain. A
+capitalized word is taken for a name when all of the following hold:
+
+- it is not in the vocabulary of places, brands, calendar words and everyday
+  words (`scout/data/name_vocabulary.py`), curated by reading the most frequent
+  capitalized words in review text;
+- it is not part of a place name, either before a place word ("Hyde Park",
+  "Stamford bridge", "King's Cross") or after a place prefix ("St Pancras");
+- it sits mid-sentence, or it starts a sentence and is followed by a word people
+  are followed by ("Natasha was", "Maria's", "Maria Lopez").
+
+German capitalizes every noun, so in a German review the word also needs a cue in
+front of it ("Gastgeberin Anna", "mit Anna war"). A name that is also a London
+place (Victoria, Angel, Chelsea) is kept after a location preposition ("close to
+Victoria") and removed otherwise. A removed name becomes `[name]`, a possessive
+keeps its suffix, and a first name and surname become one placeholder.
+
+**Measured** on 22,338 reviews, a 1% random sample of the 2,241,353 rows in the
+2026-06-19 London file. The vocabulary was curated on two other, disjoint 1%
+samples, so these numbers come from text the scrubber was not tuned on. Ground
+truth is the one name that can be checked automatically. The source file still
+carries `host_name`, so a scratch script outside the repository read it into
+memory to score each review and printed only aggregates. Nothing from it was
+stored or committed.
+
+| | |
+|---|---|
+| **Recall**: mentions of the host's first name that were removed | **96.5%** (8,961 of 9,285) |
+| Recall, leaving out hosts whose recorded name is itself a vocabulary word ("The", "London") | 97.4% |
+| Reviews changed | 47.3% (10,560) |
+| Words removed | 17,558, of which 66.2% were the host's or the reviewer's own name |
+| Of the rest, hand-labelled sample of 150 | 42% other people (co-hosts, partners, cleaners, pets), 58% not names |
+| **Estimated precision** | **about 80%**: roughly one removed word in five is not a name, about 0.15 per review |
+
+Hosts with more than three listings were left out of the recall figure, because
+their "name" is usually a company ("Sonder", "Veeve"). The hand-labelled sample
+was drawn before the last three rules: a first name joined to the surname after
+it at the start of a sentence, hyphenated names ("Min-Ho"), and "thanks to
+Victoria". Together they change the unlabelled pool by 43 removals, 0.7%.
+
+**What it misses**, which is the part that matters for privacy:
+
+- names written in lower case ("thanks maria");
+- names that are also months, places or everyday words at the start of a
+  sentence ("June was a great host", "Victoria" after "to");
+- names in scripts without capital letters: Chinese, Korean, Arabic, Thai;
+- a host's name that starts a sentence with nothing person-shaped after it
+  ("Paul. Great flat.").
+
+**What it removes that it should not:** sentence-initial nouns followed by "is" or
+"and" ("Patio was", "Bedding and towels"), words in short German reviews too
+brief to be recognised as German, and businesses and places the vocabulary has
+not heard of ("Folklore", "Tooting Bec"). Each costs a word of signal in the
+embedding, not a privacy leak. Where the rule could favour one side, it favours
+removal. An experiment that would have cut about 110 false positives also cost
+1.4 points of recall, and it was dropped.
+
+**Host names outside reviews.** A host sometimes writes their own first name
+into the listing. Counting hosts with at most three listings, it appears in
+**0.87% of descriptions** and **0.58% of titles** across the snapshot, mostly
+as an introduction ("Hi, I'm Sarah"), a sign-off, or "Sarah's Flat". These
+fields are the host's own text, stored since the load landed, and they are
+embedded as written. Neither fix that was measured works:
+
+- Running this scrubber over titles and descriptions would remove 53,155 title
+  words and 107,073 description words, of which only 1,114 and 2,642 are the
+  host's name. It would still miss 60% of the title mentions and 37% of the
+  description ones. Marketing copy capitalizes everything ("Double", "Luxury",
+  "Enjoy").
+- Narrow patterns ("I'm X", "my name is X", "X's Flat") catch almost none of
+  them. Measured over every host, they find the name in 3% of the descriptions
+  and 4% of the titles that contain it, and what they do catch is the host's
+  name only 42% and 5% of the time. In titles they mostly catch places
+  ("King's Cross", "Earl's Court").
+
+So host-written fields are not scrubbed. That is an open decision for whoever
+owns the privacy rules, recorded here rather than left implicit.
 
 ### Coordinates
 
@@ -173,18 +260,17 @@ with no Postgres, alongside the schema-level check below, which needs one.
   tracked, and no tracked file is corpus-shaped.
 - The PR template keeps its privacy checkbox, and the bug-report template keeps
   its box asking reporters not to paste personal data.
+- **The name scrubber removes names from real-shaped review text** before it
+  is embedded (`tests/unit/test_scrubber.py`), a name written into a review
+  never reaches a stored document (`tests/unit/test_privacy_audit.py` and
+  `tests/integration/test_load.py`), and there is exactly one scrubber in the
+  package. Its measured error rates are in § 4. The display half of the claim
+  waits on the first code that displays review text.
 
 ### Not enforced yet
 
-Each of these needs the thing it would test, and none of them exists yet. The
-audit carries a tripwire that fails the moment the scrubber lands, so the claim
-moves up into the list above in the same change rather than quietly becoming
-true-but-untested.
+Each of these needs the thing it would test, and none of them exists yet.
 
-- **The name scrubber removes names from a fixture of real-shaped review text**,
-  and its false-positive and false-negative rates are published. The
-  document-template step owns the scrubber, measures it against loaded review
-  text, and is the only place it may be written: one function, one call path.
 - **No personal name reaches the run store**, and **no API key appears in a
   run's stored settings snapshot**. The run store owns both; there is no
   `runs` table and no stored snapshot to assert against today.
