@@ -75,7 +75,7 @@ COMMENT ON COLUMN listings.has_bathtub IS
 COMMENT ON COLUMN listings.has_dryer IS
     'A clothes dryer, free or paid, in the unit or in the building -- the '
     'question is whether clothes can be dried. Not a hair dryer, and not a '
-    'laundromat down the road. 99.6% of listings with one also have a washer, '
+    'laundromat down the road. 98.6% of listings with one also have a washer, '
     'so this column carries the laundry pair''s selectivity.';
 COMMENT ON COLUMN listings.has_dishwasher IS 'A dishwasher. Never the clothes washer.';
 COMMENT ON COLUMN listings.has_outdoor_space IS
@@ -106,9 +106,11 @@ COMMENT ON COLUMN listings.has_air_conditioning IS
     'Fans are excluded: "Portable fans" is in 19% of listings, and answering a '
     'question about cooling with a desk fan is the merge this avoids.';
 COMMENT ON COLUMN listings.has_gym IS
-    'Exercise equipment at the property or in its building. "Gym nearby" is '
-    'excluded -- a gym the guest has to find and pay for is not the amenity '
-    'being asked about.';
+    'Exercise equipment at the property or in its building, following the '
+    'source''s own category, which counts a yoga mat: 4.9% of the listings '
+    'flagged here list nothing heavier than a mat or a workout bench. '
+    '"Gym nearby" is excluded -- a gym the guest has to find and pay for is '
+    'not the amenity being asked about.';
 
 -- ------------------------------------------------------- the lookup table --
 -- Which boolean column, if any, serves each amenity spelling.

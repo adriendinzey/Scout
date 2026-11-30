@@ -255,6 +255,15 @@ def data_amenities(
                     f"  {'amenities.is_canonical':<26} {written.lookup_rows_canonical:>8,} "
                     f"names offered to the parse vocabulary"
                 )
+                if written.columns_without_a_name:
+                    # Filterable, but no loaded spelling names it, so no prompt
+                    # can offer it. Worth saying out loud rather than leaving to
+                    # whoever counts the rows in the vocabulary.
+                    typer.secho(
+                        f"  no loaded amenity names: {', '.join(written.columns_without_a_name)}",
+                        fg=typer.colors.YELLOW,
+                        err=True,
+                    )
             if report or not backfill:
                 print(render_report(read_amenity_report(conn)))
     except AmenityError as exc:

@@ -187,11 +187,12 @@ AMENITY_GROUPS: Final[tuple[AmenityGroup, ...]] = (
             "Free against paid and in-unit against in-building are collapsed: "
             "the question is whether clothes can be dried. At 36.9% it also "
             "carries the whole laundry pair's selectivity, because a dryer "
-            "nearly always comes with a washer -- 0.4% of listings have one "
-            "without the other -- so 'washer and dryer' pushes down here and "
-            "the washer costs almost nothing after the scan. 'Hair dryer' is a "
-            "different appliance entirely, and a whole-string match is what "
-            "keeps it out: a substring test would put 68% of listings here."
+            "nearly always comes with a washer -- 98.6% of the listings with a "
+            "dryer have one -- so 'washer and dryer' pushes down here and the "
+            "washer costs 1.4% after the scan. 'Hair dryer' is a different "
+            "appliance entirely, and a whole-string match is what keeps it "
+            "out: a substring test for 'dryer' would sweep in the 68.3% of "
+            "listings with a hair dryer and take the group to 74.8%."
         ),
     ),
     AmenityGroup(
@@ -313,9 +314,11 @@ AMENITY_GROUPS: Final[tuple[AmenityGroup, ...]] = (
         indexed=True,
         why=(
             "The most selective group kept (7.7%), which is exactly why it needs "
-            "the index: post-filtered it would leave a handful of rows. "
-            "'Gym nearby' is excluded -- a gym the guest has to find and pay for "
-            "is not the amenity being asked about."
+            "the index: post-filtered it would leave a handful of rows. It "
+            "follows the source's own category, which counts a yoga mat -- "
+            "4.9% of the listings flagged list nothing heavier than a mat or a "
+            "workout bench -- and excludes 'Gym nearby', because a gym the "
+            "guest has to find and pay for is not the amenity being asked about."
         ),
     ),
     # --------------------------------------- considered, left out of the index --
@@ -329,7 +332,7 @@ AMENITY_GROUPS: Final[tuple[AmenityGroup, ...]] = (
             "nothing: checking it against the array after the scan drops 3% of "
             "candidates. The speed-tested spellings ('Fast wifi - 73 Mbps') are "
             "folded in rather than kept as a 'fast wifi' group of their own -- "
-            "the measurement exists for only 2% of listings, so a filter on it "
+            "the measurement exists for only 3.7% of listings, so a filter on it "
             "would rank listings by whether a host ran a speed test."
         ),
     ),
@@ -351,10 +354,10 @@ AMENITY_GROUPS: Final[tuple[AmenityGroup, ...]] = (
         indexed=False,
         why=(
             "Asked for as often as the dryer but present in 85.9% of listings, "
-            "and 99.6% of the listings with a dryer also have a washer -- so "
-            "the pair's selectivity lives entirely in `has_dryer` and a request "
-            "for both loses nothing. 'Laundromat nearby' is a different amenity "
-            "and stays out."
+            "and 98.6% of the listings with a dryer also have a washer -- so "
+            "the pair's selectivity lives entirely in `has_dryer`, and a "
+            "request for both costs the 1.4% that have a dryer and no washer. "
+            "'Laundromat nearby' is a different amenity and stays out."
         ),
     ),
     AmenityGroup(
@@ -463,6 +466,13 @@ INDEXED_AMENITY_COLUMNS: Final[tuple[str, ...]] = tuple(
 INDEXED_AMENITY_NAMES: Final[tuple[str, ...]] = tuple(
     group.name for group in INDEXED_AMENITY_GROUPS
 )
+# Keyed on the folded spelling, because this is matched against whatever the
+# snapshot wrote: "Self Check-in" is the same name as "Self check-in", and a
+# comparison that said otherwise would drop the amenity from the vocabulary
+# while still mapping it to a column -- filterable, but never offered.
+_CANONICAL_BY_FOLDED_NAME: Final[Mapping[str, str]] = {
+    fold_amenity(group.name): group.column for group in INDEXED_AMENITY_GROUPS
+}
 
 
 def indexed_amenity_columns() -> tuple[str, ...]:
@@ -763,6 +773,11 @@ class BackfillReport:
     lookup_rows_flagged: int
     lookup_rows_canonical: int
     lookup_rows_changed: int
+    # Indexed columns no loaded spelling names. Filterable but absent from the
+    # parse vocabulary, which is a gap a reader has to be told about rather than
+    # one to raise on: a snapshot that simply has no cribs in it is entitled to
+    # offer no crib.
+    columns_without_a_name: tuple[str, ...]
 
 
 def backfill_amenity_columns(conn: Connection) -> BackfillReport:
@@ -810,6 +825,7 @@ def backfill_amenity_columns(conn: Connection) -> BackfillReport:
             lookup_ids: list[int] = []
             lookup_columns: list[str | None] = []
             canonical_flags: list[bool] = []
+            named_columns: set[str | None] = set()
             flagged = 0
             canonical = 0
             cur.execute(_READ_LOOKUP_NAMES)
@@ -820,7 +836,13 @@ def backfill_amenity_columns(conn: Connection) -> BackfillReport:
                 # the lookup table holds one, so the decision has to be stable
                 # rather than whichever the set iterated first.
                 column = min(matched) if matched else None
-                is_canonical = spelling in INDEXED_AMENITY_NAMES
+                # `column is not None` first: without it, a spelling in no
+                # group at all compares None to None and every unindexed
+                # amenity becomes a canonical name of nothing.
+                is_canonical = (
+                    column is not None
+                    and _CANONICAL_BY_FOLDED_NAME.get(fold_amenity(spelling)) == column
+                )
                 lookup_ids.append(int(amenity_id))
                 lookup_columns.append(column)
                 canonical_flags.append(is_canonical)
@@ -828,6 +850,7 @@ def backfill_amenity_columns(conn: Connection) -> BackfillReport:
                     flagged += 1
                 if is_canonical:
                     canonical += 1
+                    named_columns.add(column)
             lookup_changed = 0
             if lookup_ids:
                 cur.execute(_UPDATE_LOOKUP_COLUMNS, (lookup_ids, lookup_columns, canonical_flags))
@@ -843,6 +866,7 @@ def backfill_amenity_columns(conn: Connection) -> BackfillReport:
         lookup_rows_flagged=flagged,
         lookup_rows_canonical=canonical,
         lookup_rows_changed=lookup_changed,
+        columns_without_a_name=tuple(column for column in columns if column not in named_columns),
     )
 
 

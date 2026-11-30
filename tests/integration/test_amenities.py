@@ -294,6 +294,53 @@ def test_the_lookup_offers_one_name_per_column_to_the_parse_vocabulary(conn, loa
     assert variants and variants[0] > 0
 
 
+def test_a_differently_cased_name_still_reaches_the_vocabulary(conn, loaded):
+    """The canonical match folds, because the snapshot writes the spelling.
+
+    An exact comparison would drop the amenity from the parse vocabulary while
+    `indexed_column` still mapped it: filterable, but never offered to a model,
+    and nothing downstream could tell.
+    """
+    conn.execute("INSERT INTO amenities (name) VALUES ('ELEVATOR')")
+    try:
+        backfill_amenity_columns(conn)
+
+        rows = dict(
+            conn.execute(
+                "SELECT name, is_canonical FROM amenities WHERE lower(name) = 'elevator'"
+            ).fetchall()
+        )
+        assert rows == {"Elevator": True, "ELEVATOR": True}
+    finally:
+        conn.execute("DELETE FROM amenities WHERE name = 'ELEVATOR'")
+        backfill_amenity_columns(conn)
+
+
+def test_a_column_no_spelling_names_is_reported_not_hidden(conn, loaded):
+    """A column with no name is filterable but invisible to the vocabulary.
+
+    Not an error -- a snapshot with no cribs in it is entitled to offer no crib
+    -- but it has to be said, or the gap is only visible to whoever counts the
+    rows in the grounding block.
+    """
+    report = backfill_amenity_columns(conn)
+
+    # Six of the fixture's amenities are spelled only as a variant -- a travel
+    # cot rather than "Crib", a window unit rather than "Air conditioning" --
+    # so those columns are filterable here and nameless, and the report has to
+    # say which.
+    spelled = {amenity for _, amenities in FIXTURE_AMENITIES for amenity in amenities}
+    named = {
+        column
+        for name, column in zip(indexed_amenity_names(), indexed_amenity_columns(), strict=True)
+        if name in spelled
+    }
+    assert named, "the fixture must spell at least one amenity by its own name"
+
+    assert set(report.columns_without_a_name) == set(indexed_amenity_columns()) - named
+    assert report.lookup_rows_canonical == len(named)
+
+
 def test_a_canonical_spelling_of_no_column_is_refused(conn, loaded):
     """The two columns cannot drift into a state that means nothing."""
     backfill_amenity_columns(conn)

@@ -429,12 +429,21 @@ def load_into(
             # "this schema has no amenity columns yet" -- behind the load's.
             raise LoadError(f"deriving the amenity columns failed: {exc}") from exc
         logger.info(
-            "amenity columns: %d of %d listings changed across %d columns, %d lookup rows indexed",
+            "amenity columns: %d of %d listings changed across %d columns, "
+            "%d lookup rows indexed, %d named",
             amenity_columns.listings_changed,
             amenity_columns.listings,
             len(amenity_columns.columns),
             amenity_columns.lookup_rows_flagged,
+            amenity_columns.lookup_rows_canonical,
         )
+        if amenity_columns.columns_without_a_name:
+            # The column can still be filtered; nothing can offer it to a model,
+            # because no spelling in this snapshot names it.
+            logger.warning(
+                "no loaded amenity names %s, so they are absent from the parse vocabulary",
+                ", ".join(amenity_columns.columns_without_a_name),
+            )
 
         with _stage("recording the snapshot"):
             conn.execute(_RECORD_SNAPSHOT, (snapshot_date, city, distinct, kept))
