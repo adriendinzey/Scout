@@ -20,14 +20,6 @@ from scout.config import get_settings
 
 pytestmark = pytest.mark.integration
 
-# Through settings, not os.environ. A worktree sandbox points its own .env at its
-# own Postgres, and os.environ does not read .env -- so a hardcoded localhost:5433
-# default sent this module at whatever database happened to be on that port,
-# which in a sandbox is a sibling's or the main clone's. These fixtures DROP and
-# CREATE a table, so that is a write into someone else's database, and the
-# isolation the worktree tooling exists to provide was lost with no symptom.
-DSN = get_settings().database_url
-
 # Small and low-dimensional: this fixture tests the query *plan* and the
 # correctness of what comes back, not retrieval quality.
 ROWS = 2_000
@@ -36,10 +28,24 @@ DIMS = 8
 
 @pytest.fixture(scope="module")
 def conn() -> Iterator[psycopg.Connection[tuple[object, ...]]]:
+    """This sandbox's Postgres, asked of settings rather than os.environ.
+
+    A worktree sandbox points its own `.env` at its own database, and
+    `os.environ` does not read `.env` -- so the hardcoded `localhost:5433`
+    default this module used to carry aimed it at whatever happened to be on
+    that port, which in a sandbox is a sibling's database or the main clone's.
+    The fixtures below `DROP` and `CREATE` a table, so that was a write into
+    someone else's database, and it had no symptom.
+
+    Resolved here rather than at import, like every other integration module:
+    at module level a settings `ValidationError` is raised during collection,
+    which aborts the whole pytest session instead of failing these tests.
+    """
+    dsn = get_settings().database_url
     try:
-        connection = psycopg.connect(DSN, connect_timeout=5)
+        connection = psycopg.connect(dsn, connect_timeout=5)
     except psycopg.Error as exc:
-        pytest.skip(f"database not reachable at {DSN}: {exc}")
+        pytest.skip(f"database not reachable at {dsn}: {exc}")
     with connection:
         yield connection
 

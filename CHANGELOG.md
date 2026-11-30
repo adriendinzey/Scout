@@ -114,7 +114,14 @@ Notable changes to Scout. Format loosely follows
   sandbox's own Postgres sat healthy and unused. They now resolve the DSN through
   settings, which honours both `.env` and the environment variable CI passes, and
   a unit test fails if any integration module, conftest included, reads the
-  environment directly or carries a literal connection string.
+  environment directly or carries a literal connection string. The DSN is
+  resolved in the fixture rather than at import, like every other integration
+  module: at module level a settings `ValidationError` surfaced during
+  collection and aborted the whole pytest session instead of failing one file.
+  Going through settings does not delete the `localhost:5433` default, and
+  pydantic finds `.env` relative to the working directory, so this holds for a
+  suite run from the worktree root — which is stated in the test rather than
+  assumed.
 - `scripts/worktree.sh` could not create a working sandbox for any task in this
   repo. It built the Compose project name as `scout-$slug`, Docker Compose
   refuses an uppercase project name, and every task slug starts with `T-`, so

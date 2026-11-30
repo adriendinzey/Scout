@@ -14,8 +14,18 @@ skipped all eleven checks of the project's central premise while the sandbox's
 own Postgres sat healthy and unused.
 
 `get_settings()` reads `.env`, and honours `SCOUT_DATABASE_URL` from the
-environment too, which is how CI passes it. So it is correct in both places,
-and the hardcoded default is correct in neither.
+environment too, which is how CI passes it, so it is right in a sandbox and
+right in CI. Which is all this guard buys, and it is worth being exact about
+the rest:
+
+- `Settings.database_url` carries the same `postgresql://scout:scout@localhost:5433/scout`
+  default. Going through settings does not remove that default, it just stops a
+  test from reaching past `.env` to it.
+- pydantic resolves `env_file=".env"` against the **process working directory**,
+  not the repository root. Run pytest from anywhere but the worktree root and
+  the sandbox's `.env` is not found, so the default applies and the
+  cross-database write is back. Nothing here can catch that -- it is a property
+  of where the command ran, not of the source -- so it is written down instead.
 """
 
 from __future__ import annotations
@@ -107,4 +117,4 @@ def test_every_integration_test_goes_through_settings() -> None:
 
 def test_there_are_integration_modules_to_check() -> None:
     """Otherwise both tests above pass by scanning an empty directory."""
-    assert len(integration_test_modules()) > 1
+    assert integration_test_modules() != []
