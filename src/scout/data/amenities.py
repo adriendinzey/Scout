@@ -851,7 +851,11 @@ def backfill_amenity_columns(conn: Connection) -> BackfillReport:
                 matched = columns_for_spelling(spelling)
                 # Several columns for one spelling is possible by construction;
                 # the lookup table holds one, so the decision has to be stable
-                # rather than whichever the set iterated first.
+                # rather than whichever the set iterated first. It also decides
+                # which column this spelling can be the name of: no group
+                # overlaps today, and if one ever does, the loser would be
+                # filterable through the array and nameless in the vocabulary --
+                # which `columns_without_a_name` would then report.
                 column = min(matched) if matched else None
                 column_of[amenity_id] = column
                 if (

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import csv
 import gzip
+import logging
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date
@@ -613,6 +614,37 @@ class TestReloading:
             )
             is False
         )
+
+    def test_the_load_says_which_amenity_columns_no_spelling_names(
+        self,
+        conn: psycopg.Connection[TupleRow],
+        snapshot: Snapshot,
+        schema: None,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A filterable column nothing can offer a model is said out loud.
+
+        The synthetic snapshot names one indexed amenity and spells none of the
+        others, so most columns end up filterable and nameless. That is not an
+        error -- a snapshot with no cribs in it may offer no crib -- but the load
+        has to report it, or the gap is visible only to whoever counts the names
+        in a grounding block.
+        """
+        snapshot.write(default_listings(), default_reviews())
+        with caplog.at_level(logging.WARNING, logger="scout.data.load"):
+            load(conn, snapshot)
+
+        warnings = [
+            record.getMessage()
+            for record in caplog.records
+            if "no loaded amenity names" in record.getMessage()
+        ]
+        assert len(warnings) == 1, caplog.text
+        # Named individually, not counted: "11 columns" would not say which.
+        assert "has_crib" in warnings[0]
+        assert "has_elevator" in warnings[0]
+        # The one the fixture does name must not be in the list.
+        assert "has_dedicated_workspace" not in warnings[0]
 
     def test_the_amenity_indexing_decision_is_restored_by_a_reload(
         self, conn: psycopg.Connection[TupleRow], loaded: tuple[LoadReport, Snapshot]
