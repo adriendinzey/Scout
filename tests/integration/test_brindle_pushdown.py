@@ -11,15 +11,14 @@ small synthetic fixture; no real listing data is involved.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Iterator
 
 import psycopg
 import pytest
 
-pytestmark = pytest.mark.integration
+from scout.config import get_settings
 
-DSN = os.environ.get("SCOUT_DATABASE_URL", "postgresql://scout:scout@localhost:5433/scout")
+pytestmark = pytest.mark.integration
 
 # Small and low-dimensional: this fixture tests the query *plan* and the
 # correctness of what comes back, not retrieval quality.
@@ -29,10 +28,24 @@ DIMS = 8
 
 @pytest.fixture(scope="module")
 def conn() -> Iterator[psycopg.Connection[tuple[object, ...]]]:
+    """This sandbox's Postgres, asked of settings rather than os.environ.
+
+    A worktree sandbox points its own `.env` at its own database, and
+    `os.environ` does not read `.env` -- so the hardcoded `localhost:5433`
+    default this module used to carry aimed it at whatever happened to be on
+    that port, which in a sandbox is a sibling's database or the main clone's.
+    The fixtures below `DROP` and `CREATE` a table, so that was a write into
+    someone else's database, and it had no symptom.
+
+    Resolved here rather than at import, like every other integration module:
+    at module level a settings `ValidationError` is raised during collection,
+    which aborts the whole pytest session instead of failing these tests.
+    """
+    dsn = get_settings().database_url
     try:
-        connection = psycopg.connect(DSN, connect_timeout=5)
+        connection = psycopg.connect(dsn, connect_timeout=5)
     except psycopg.Error as exc:
-        pytest.skip(f"database not reachable at {DSN}: {exc}")
+        pytest.skip(f"database not reachable at {dsn}: {exc}")
     with connection:
         yield connection
 
