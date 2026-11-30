@@ -473,6 +473,21 @@ INDEXED_AMENITY_NAMES: Final[tuple[str, ...]] = tuple(
 _CANONICAL_BY_FOLDED_NAME: Final[Mapping[str, str]] = {
     fold_amenity(group.name): group.column for group in INDEXED_AMENITY_GROUPS
 }
+_NAME_BY_COLUMN: Final[Mapping[str, str]] = {
+    group.column: group.name for group in INDEXED_AMENITY_GROUPS
+}
+
+
+def _canonical_rank(spelling: str, column: str) -> tuple[bool, str]:
+    """Sort key picking which spelling names a column when several could.
+
+    Folding means "Elevator" and "ELEVATOR" are both candidates, and a
+    vocabulary carrying both would offer a model two ways to say one thing --
+    inside the prompt prefix that is kept byte-identical to stay cached. The
+    group's own spelling wins; past that it is alphabetical, so the choice does
+    not depend on the order the lookup rows happened to be read in.
+    """
+    return (spelling != _NAME_BY_COLUMN[column], spelling)
 
 
 def indexed_amenity_columns() -> tuple[str, ...]:
@@ -822,35 +837,46 @@ def backfill_amenity_columns(conn: Connection) -> BackfillReport:
                 cur.execute(_listing_update_statement(columns), (ids, *flags))
                 listings_changed = cur.rowcount
 
-            lookup_ids: list[int] = []
-            lookup_columns: list[str | None] = []
-            canonical_flags: list[bool] = []
-            named_columns: set[str | None] = set()
-            flagged = 0
-            canonical = 0
             cur.execute(_READ_LOOKUP_NAMES)
-            for amenity_id, name in cur.fetchall():
-                spelling = str(name)
+            lookup = [(int(amenity_id), str(name)) for amenity_id, name in cur.fetchall()]
+
+            column_of: dict[int, str | None] = {}
+            # Every spelling that could name each column, so that exactly one
+            # does. The test of candidacy is `column is not None` first: without
+            # it, a spelling in no group at all compares None to None and every
+            # unindexed amenity becomes a canonical name of nothing -- which the
+            # schema's CHECK constraint refuses, loudly, as it should.
+            naming: dict[str, list[tuple[tuple[bool, str], int]]] = {}
+            for amenity_id, spelling in lookup:
                 matched = columns_for_spelling(spelling)
                 # Several columns for one spelling is possible by construction;
                 # the lookup table holds one, so the decision has to be stable
                 # rather than whichever the set iterated first.
                 column = min(matched) if matched else None
-                # `column is not None` first: without it, a spelling in no
-                # group at all compares None to None and every unindexed
-                # amenity becomes a canonical name of nothing.
-                is_canonical = (
+                column_of[amenity_id] = column
+                if (
                     column is not None
                     and _CANONICAL_BY_FOLDED_NAME.get(fold_amenity(spelling)) == column
-                )
-                lookup_ids.append(int(amenity_id))
+                ):
+                    naming.setdefault(column, []).append(
+                        (_canonical_rank(spelling, column), amenity_id)
+                    )
+
+            names_the_column = {min(candidates)[1] for candidates in naming.values()}
+
+            lookup_ids: list[int] = []
+            lookup_columns: list[str | None] = []
+            canonical_flags: list[bool] = []
+            flagged = 0
+            for amenity_id, _ in lookup:
+                column = column_of[amenity_id]
+                lookup_ids.append(amenity_id)
                 lookup_columns.append(column)
-                canonical_flags.append(is_canonical)
+                canonical_flags.append(amenity_id in names_the_column)
                 if column is not None:
                     flagged += 1
-                if is_canonical:
-                    canonical += 1
-                    named_columns.add(column)
+            canonical = len(names_the_column)
+            named_columns = set(naming)
             lookup_changed = 0
             if lookup_ids:
                 cur.execute(_UPDATE_LOOKUP_COLUMNS, (lookup_ids, lookup_columns, canonical_flags))

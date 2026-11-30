@@ -294,15 +294,17 @@ def test_the_lookup_offers_one_name_per_column_to_the_parse_vocabulary(conn, loa
     assert variants and variants[0] > 0
 
 
-def test_a_differently_cased_name_still_reaches_the_vocabulary(conn, loaded):
-    """The canonical match folds, because the snapshot writes the spelling.
+def test_only_one_spelling_names_a_column_however_it_is_cased(conn, loaded):
+    """The canonical match folds, but still picks exactly one spelling.
 
-    An exact comparison would drop the amenity from the parse vocabulary while
-    `indexed_column` still mapped it: filterable, but never offered to a model,
-    and nothing downstream could tell.
+    Both halves matter. An exact comparison would drop an amenity the snapshot
+    spelled differently out of the parse vocabulary while `indexed_column` still
+    mapped it -- filterable, never offered, and nothing downstream could tell.
+    Folding without choosing would offer a model two ways to say one thing,
+    inside the prompt prefix that is kept byte-identical to stay cached.
     """
-    conn.execute("INSERT INTO amenities (name) VALUES ('ELEVATOR')")
-    try:
+    with conn.transaction(force_rollback=True):
+        conn.execute("INSERT INTO amenities (name) VALUES ('ELEVATOR')")
         backfill_amenity_columns(conn)
 
         rows = dict(
@@ -310,10 +312,18 @@ def test_a_differently_cased_name_still_reaches_the_vocabulary(conn, loaded):
                 "SELECT name, is_canonical FROM amenities WHERE lower(name) = 'elevator'"
             ).fetchall()
         )
-        assert rows == {"Elevator": True, "ELEVATOR": True}
-    finally:
-        conn.execute("DELETE FROM amenities WHERE name = 'ELEVATOR'")
+        # Both map to the column; the group's own spelling is the one offered.
+        assert rows == {"Elevator": True, "ELEVATOR": False}
+
+    # And with only the shouted spelling present, that one is offered rather
+    # than the amenity vanishing from the vocabulary.
+    with conn.transaction(force_rollback=True):
+        conn.execute("UPDATE amenities SET name = 'ELEVATOR' WHERE name = 'Elevator'")
         backfill_amenity_columns(conn)
+
+        assert conn.execute(
+            "SELECT is_canonical FROM amenities WHERE name = 'ELEVATOR'"
+        ).fetchone() == (True,)
 
 
 def test_a_column_no_spelling_names_is_reported_not_hidden(conn, loaded):
