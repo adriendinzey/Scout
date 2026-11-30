@@ -128,9 +128,60 @@ Notable changes to Scout. Format loosely follows
   Nothing calls the node until `scout ask` lands.
 - Documentation: architecture, data licensing and privacy rules, development
   setup, evaluation method, coding standards, and roadmap.
+- A privacy audit for the two hard constraints that fail silently — no personal
+  data stored, no Inside Airbnb data in the repo. A stray `host_name` column
+  returns perfectly correct rows and a committed CSV passes every other test, so
+  the audit runs in the **unit** suite, on every pull request, rather than only
+  where Postgres is available: no migration and no string literal under `src/`
+  names a dropped personal column, no `reviewer_*` column exists at all, the
+  dropped-fields table in `docs/DATA.md` and the list the code enforces are
+  asserted to name the same columns, the data and trace directories are ignored
+  by git with nothing tracked under them, and no tracked file is corpus-shaped.
+  Each scan is pointed at a planted violation and asserted to fire, because a
+  scanner that cannot fail reads like coverage. The schema check that already
+  existed had kept its own copy of the dropped-fields list, which had drifted
+  narrower than the rule by two columns a later snapshot added; it now imports
+  the one list. `docs/DATA.md` § 6 previously claimed tests for the name
+  scrubber and the run store, neither of which is built; it now separates what
+  is enforced at this commit from what is not, and the audit fails the moment
+  the scrubber lands so the two are updated together.
 
 ### Fixed
 
+- Parallel worktree sandboxes were not actually isolated, and the symptom was
+  nothing at all. `tests/integration/test_brindle_pushdown.py` resolved its DSN
+  from `os.environ` with a hardcoded `localhost:5433` default, and `os.environ`
+  does not read the `.env` a sandbox writes — so inside a worktree the eleven
+  checks of the project's central premise reached for whatever sat on the default
+  port. With a sibling or the main clone there, the fixtures `DROP` and `CREATE`
+  a table in that database; with nothing there, all eleven skipped while the
+  sandbox's own Postgres sat healthy and unused. They now resolve the DSN through
+  settings, which honours both `.env` and the environment variable CI passes, and
+  a unit test fails if any integration module, conftest included, reads the
+  environment directly or carries a literal connection string. The DSN is
+  resolved in the fixture rather than at import, like every other integration
+  module: at module level a settings `ValidationError` surfaced during
+  collection and aborted the whole pytest session instead of failing one file.
+  Going through settings does not delete the `localhost:5433` default, and
+  pydantic finds `.env` relative to the working directory, so this holds for a
+  suite run from the worktree root — which is stated in the test rather than
+  assumed.
+- `scripts/worktree.sh` could not create a working sandbox for any task in this
+  repo. It built the Compose project name as `scout-$slug`, Docker Compose
+  refuses an uppercase project name, and every task slug starts with `T-`, so
+  `scripts/db.sh up` died on `invalid project name`. The name is lowercased now,
+  so `new` refuses a slug that differs from an existing sandbox, worktree or
+  branch only in case. Otherwise two sandboxes would share one database, and
+  removing either would delete the other's. A slug may no longer contain a `.`,
+  which Compose refuses as well. Teardown no longer reports success it cannot
+  back up: it says when it found nothing to stop, and when `docker compose down`
+  fails or Docker is unreachable it stops before deleting the worktree, whose
+  `.sandbox/env` is the only record of what to clean up.
+- Port allocation now also skips any port a sibling sandbox has already claimed.
+  The kernel hands out a free port and the socket closes again before Compose
+  binds it, so a second sandbox could be given the same port in the hours before
+  the first started its database. Two `new` calls in the same instant can still
+  race, since nothing locks between choosing a port and recording it.
 - An empty `ANTHROPIC_API_KEY` now counts as no key at all. `ANTHROPIC_API_KEY=`
   in a `.env` parsed as an empty string rather than as unset, which satisfied
   every `is None` check: `scout doctor` reported "environment looks good" while
