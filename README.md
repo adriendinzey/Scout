@@ -24,7 +24,7 @@ This is the state of `main` on 2026-11-30. Anything that is not ticked here is a
 |---|---|---|
 | Postgres 17 in one image with [Brindle](https://github.com/adriendinzey/Brindle) (pinned `025b1315`) and pgvector 0.8.0, plus `scout doctor` to confirm it | ✅ | `docker compose up -d --wait` and `uv run scout doctor`. This is a recorded run and not a test, because nothing in `tests/` drives the CLI |
 | Filter pushdown, the premise of the whole project. `EXPLAIN` shows `Index Cond` rather than a post-scan `Filter` for every supported predicate shape, `ef_search` bounds a ranked scan, and NULL satisfies no comparison | ✅ | `tests/integration/test_brindle_pushdown.py` |
-| The schema, the lookup tables, and the migration runner. `scout data migrate` applies migrations `0001`, `0002` and `0003` | ✅ | `tests/integration/test_schema.py`, `tests/unit/test_migrate.py` |
+| The schema, the lookup tables, and the migration runner. `scout data migrate` applies migrations `0001` through `0004` | ✅ | `tests/integration/test_schema.py`, `tests/unit/test_migrate.py` |
 | `scout data load`, which streams both CSVs into PostgreSQL. It drops host and reviewer identity during parsing into rows that have no field to hold it, caps the reviews kept per listing, replaces rather than duplicates on a reload, and refuses to run unless it is given the snapshot's release date | ✅ The London `2026-06-19` snapshot loads to 92,633 listings and 291,004 reviews, every listing gets its `doc_text`, and `embedding` is still NULL on every row | `tests/unit/test_load.py`, `tests/unit/test_parsers.py`, `tests/integration/test_load.py` |
 | Typed settings, including the validator that refuses a candidate pool larger than `ef_search`, together with cost accounting that covers prompt-cache and Batch rates | ✅ | `tests/unit/test_config.py`, `tests/unit/test_pricing.py` |
 | The `Filters` model and the filter-to-SQL mapping. It composes parameterized filtered-vector queries, fans out disjunctions up to a cap, and reports both the post-filters it fell back to and the filters that exclude NULLs | ✅ This is pure logic that nothing calls yet | `tests/unit/test_filters_to_sql.py` |
@@ -33,14 +33,14 @@ This is the state of `main` on 2026-11-30. Anything that is not ticked here is a
 | The Parse node. One schema-validated call, grounded in the vocabulary the database actually holds, turns a request into `Filters`, a semantic query, and the asks no filter can express. A name outside that vocabulary is reported and never reaches SQL. An invalid answer is retried once and then raises, rather than falling back to empty filters | ✅ Nothing calls it until `scout ask` lands, and it has not been run against the real API | `tests/unit/test_parse_node.py`, `tests/integration/test_parse_grounding.py` |
 | The document template and the name scrubber. `build_doc_text` turns a listing and its newest reviews into the exact text to embed, within a word-piece budget sized to the embedding model, and `scrub_personal_names` removes probable names from review text first. Every load writes the documents; `scout data docs` rebuilds them and `scout data show-doc` prints one | ✅ On the London snapshot, 98% of documents fit the model's 256 word pieces whole, and the other 2% lose a median of 6 trailing review words. The scrubber removes 96.5% of host-name mentions at about 80% precision. Both are measured in `docs/ARCHITECTURE.md` § 6 and `docs/DATA.md` § 4 | `tests/unit/test_document.py`, `tests/unit/test_scrubber.py`, `tests/unit/test_privacy_audit.py`, `tests/integration/test_load.py` |
 | `scout data embed`, which encodes every listing's `doc_text` into a normalized 384-dimensional `all-MiniLM-L6-v2` vector on CPU, in batches that each commit on their own, so an interrupt loses at most one batch and a re-run resumes from the listings still without a vector. Every vector is checked for its dimension and a unit norm before it is stored. A batch is claimed with `FOR UPDATE SKIP LOCKED`, so a vector always matches the document it came from and overlapping runs never encode the same listing. The command exits non-zero unless every listing ends with a vector | ✅ All 92,633 London listings are embedded, every vector with 384 dimensions and a norm of 1.000000. The run was interrupted once after 90 seconds and resumed. The resumed run embedded 88,281 listings in 28m45s at 51.2 listings/s on 8 CPU cores, with a peak RSS of 1.4 GB | `tests/unit/test_embed.py`, `tests/integration/test_embed.py` |
-| `scout data index` | ⬜ M1 | Nothing yet |
+| `scout data index`, which builds the Brindle index Scout searches and the pgvector HNSW baseline over the same vectors with the same `m = 16, ef_construction = 64`. Every filter is a key column, so a `WHERE` is pushed into the index. The build refuses, before anything is built, a listing with no embedding, a vector of the wrong width, amenity columns that disagree with the code, or more than 32 key columns. It records each build in `index_builds`, then explains a filtered query on the real table and exits non-zero unless the filter shows as `Index Cond` | ✅ On the London snapshot, the 30-column Brindle index built in 5m25s to 5m59s over six builds, at 183.7 MiB. The pgvector baseline built in 41s to 46s, at 180.8 MiB. Both builds were single-threaded on 8 cores. `EXPLAIN` of `price_gbp < 200 AND accommodates >= 2` on the real table shows `Index Cond` on `listings_embedding_brindle` | `tests/unit/test_index.py`, `tests/integration/test_index_build.py` |
 | The LangGraph wiring, the Retrieve node, and `scout ask` | ⬜ M2 | Nothing yet |
 | The agent tool loop, the five tools, the enforced budgets, and `--mode fixed` | ⬜ M3 | Nothing yet |
 | The run store, `scout trace`, `scout runs`, and the per-run cost that gets persisted and printed | ⬜ M3.5 | Nothing yet |
 | Ranking, review citations, and the Answer node | ⬜ M4 | Nothing yet |
 | The evaluation harness, and every number in the [Evaluation](#evaluation) section | ⬜ M5 | Nothing yet |
 
-898 tests pass in total, made up of 782 unit tests and 116 integration tests against the Compose database. Both `ruff` and `mypy --strict` are clean. The commands that are not implemented exit non-zero and name the milestone they land in, rather than printing nothing and returning 0.
+964 tests pass in total, made up of 821 unit tests and 143 integration tests against the Compose database. Both `ruff` and `mypy --strict` are clean. The commands that are not implemented exit non-zero and name the milestone they land in, rather than printing nothing and returning 0.
 
 ## Why this exists
 
@@ -146,15 +146,18 @@ uv run scout data show-doc 1
 #    run it again to resume.
 uv run scout data embed
 
-# 9. Run the tests. The integration tests need the database from step 1.
+# 9. Build the Brindle index and the pgvector baseline. About 6 minutes:
+#    Brindle's build is single-threaded. It refuses to start while any listing
+#    lacks an embedding.
+uv run scout data index
+
+# 10. Run the tests. The integration tests need the database from step 1.
 uv run pytest
 ```
 
 The remaining commands are specified but not implemented. Each one exits non-zero and names the milestone it lands in:
 
 ```bash
-uv run scout data index    # M1
-
 # `ask` lands in M2, and it reports that whichever flags you pass. The flags
 # below start taking effect in the milestone noted beside each one.
 uv run scout ask "quiet place near the water for two, under £200, good for working remotely"

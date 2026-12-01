@@ -32,6 +32,7 @@ from scout.data.embed import (
     format_duration,
     load_encoder,
 )
+from scout.data.index import IndexBuildError, build_indexes, format_bytes
 from scout.data.load import LoadError, load_data
 from scout.data.migrate import MigrationError, run_migrations
 
@@ -288,10 +289,10 @@ def data_amenities(
         raise typer.Exit(code=1) from exc
 
 
-def _connect(settings: Settings) -> psycopg.Connection[TupleRow]:
+def _connect(settings: Settings, *, autocommit: bool = False) -> psycopg.Connection[TupleRow]:
     """Open the configured database, or exit with the reason and the fix."""
     try:
-        return psycopg.connect(settings.database_url, connect_timeout=5)
+        return psycopg.connect(settings.database_url, connect_timeout=5, autocommit=autocommit)
     except psycopg.Error as exc:
         typer.secho(f"database unreachable: {exc}", fg=typer.colors.RED, err=True)
         typer.secho("start it with: docker compose up -d", err=True)
@@ -442,8 +443,76 @@ def data_embed() -> None:
 
 @data_app.command("index")
 def data_index() -> None:
-    """Build the Brindle index and the pgvector baselines, recording build times."""
-    raise NotImplementedYetError("scout data index", "M1")
+    """Build the Brindle index and the pgvector baselines, recording build times.
+
+    Refuses, before anything is built, when a listing has no embedding or the index would
+    need more than 32 key columns. Rebuilds an existing index from scratch.
+    Exits non-zero unless both indexes are built and a filtered query uses each.
+    """
+    settings = get_settings()
+
+    def report_stage(message: str) -> None:
+        typer.echo(f"  {message} ...", err=True)
+
+    typer.echo(
+        "building indexes: Brindle's build is single-threaded and takes minutes on the full corpus",
+        err=True,
+    )
+    # Autocommit: each build commits as it finishes, so a failure at the end --
+    # a refused plan, a dropped connection -- cannot roll back a Brindle build
+    # that took minutes.
+    try:
+        with _connect(settings, autocommit=True) as conn:
+            report = build_indexes(
+                conn,
+                dims=settings.embedding_dims,
+                ef_search=settings.ef_search,
+                on_stage=report_stage,
+            )
+    except IndexBuildError as exc:
+        typer.secho(f"index failed: {exc}", fg=typer.colors.RED, err=True)
+        for note in getattr(exc, "__notes__", ()):
+            typer.secho(f"  {note}", err=True)
+        raise typer.Exit(code=1) from exc
+    except KeyboardInterrupt as exc:
+        # The build attaches what state it left: dropped builds, leftovers it
+        # could not drop, or a new pair already swapped in.
+        notes = getattr(exc, "__notes__", [])
+        typer.secho(f"interrupted. {' '.join(notes)}".rstrip(), err=True)
+        raise typer.Exit(code=130) from exc
+    except psycopg.Error as exc:
+        # build_indexes wraps its own database errors, so this is the
+        # connection failing as it closes; every finished build is committed.
+        typer.secho(f"the database connection failed: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    for build in report.builds:
+        print(f"{build.index_name} ({build.access_method} {build.extension_version})")
+        print(f"  key columns : {len(build.key_columns)}")
+        print(f"  rows        : {build.rows_indexed:,}")
+        print(
+            f"  build time  : {format_duration(build.build_seconds)} ({build.build_seconds:.1f}s)"
+        )
+        print(f"  size        : {format_bytes(build.size_bytes)} ({build.size_bytes:,} bytes)")
+    if report.unnamed_amenity_columns:
+        # Indexed and valid, but false on every listing: no spelling in this
+        # snapshot maps to them, so no filter on them can match anything.
+        typer.secho(
+            "  no loaded amenity names (false on every listing): "
+            f"{', '.join(report.unnamed_amenity_columns)}",
+            fg=typer.colors.YELLOW,
+            err=True,
+        )
+    first = report.builds[0]
+    print(
+        f"built with m = {first.m}, ef_construction = {first.ef_construction}, "
+        f"maintenance_work_mem = {first.maintenance_work_mem}, "
+        f"{first.parallel_workers} parallel workers; queried at ef_search = {first.ef_search}"
+    )
+    print("recorded in index_builds")
+    print("\nfiltered query plan (Brindle):")
+    print("\n".join(f"  {line}" for line in report.brindle_plan.splitlines()))
+    typer.secho("the filter is pushed into the Brindle index", fg=typer.colors.GREEN)
 
 
 @data_app.command("migrate")

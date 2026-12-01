@@ -60,7 +60,10 @@ class Settings(BaseSettings):
     embedding_batch_size: int = Field(default=64, ge=1, le=4096)
 
     # --- Retrieval ---------------------------------------------------------
-    ef_search: int = Field(default=100, ge=1, le=10_000)
+    # Brindle accepts 1..10000, but the pgvector baseline is queried at the same
+    # value and hnsw.ef_search stops at 1000. A setting one of the two indexes
+    # would refuse is caught here, at startup, not by the first baseline query.
+    ef_search: int = Field(default=100, ge=1, le=1_000)
     candidate_pool: int = Field(default=100, ge=1)
 
     # --- Agent loop --------------------------------------------------------
