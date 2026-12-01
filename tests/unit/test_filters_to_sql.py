@@ -10,8 +10,10 @@ asserted rather than assumed.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
+import numpy as np
 import pytest
 from pydantic import ValidationError
 
@@ -22,6 +24,7 @@ from scout.retrieval.query import (
     _DISJUNCTIVE_FILTERS,
     _SCALAR_FILTERS,
     DEFAULT_SELECT_COLUMNS,
+    FLOAT4_COLUMNS,
     QueryPlan,
     RetrievalQuery,
     filters_to_sql,
@@ -220,6 +223,60 @@ def test_scalar_conditions_combine_with_and_in_a_stable_order() -> None:
     first = where_of(only(plan_for(filters)))
     assert first == '"price_gbp" <= %s AND "accommodates" >= %s AND "rating" >= %s'
     assert where_of(only(plan_for(filters))) == first
+
+
+FLOAT4_CASES = [
+    ("min_price", "price_gbp"),
+    ("max_price", "price_gbp"),
+    ("min_bathrooms", "bathrooms"),
+    ("min_rating", "rating"),
+    ("min_location_score", "location_score"),
+]
+
+
+@pytest.mark.parametrize(("field", "column"), FLOAT4_CASES)
+def test_a_bound_on_a_float4_column_is_rounded_as_the_column_stored_it(
+    field: str, column: str
+) -> None:
+    """Widened to float8, a rating stored as 4.7 is 4.69999981 and fails
+    `rating >= 4.7`. Rounding the bound the same way keeps it on the bound."""
+    assert column in FLOAT4_COLUMNS
+    query = only(plan_for(Filters(**{field: 4.7})))
+    assert query.params[1] == float(np.float32(4.7)) != 4.7
+    for where in (where_of(query), where_clause(Filters(**{field: 4.7}), indexed_amenities={})):
+        assert "::" not in str(where), "the statement itself is unchanged"
+    counted = where_clause(Filters(**{field: 4.7}), indexed_amenities={})
+    assert counted.params == (float(np.float32(4.7)),), "a count rounds it the same way"
+
+
+def test_every_float4_column_is_one_a_filter_compares() -> None:
+    assert {spec.column for spec in _SCALAR_FILTERS.values()} >= FLOAT4_COLUMNS
+
+
+@pytest.mark.parametrize(
+    ("filters", "expected"),
+    [
+        (Filters(max_price=1e39), math.inf),
+        (Filters(max_price=3.5e38), math.inf),
+        # Not 0: `price_gbp >= 0` would admit a listing priced at 0, which a
+        # floor of 1e-50 excludes.
+        (Filters(min_price=1e-50), float(np.nextafter(np.float32(0), np.float32(1)))),
+    ],
+)
+def test_a_bound_beyond_single_precision_saturates_rather_than_erroring(
+    filters: Filters, expected: float
+) -> None:
+    """A `::real` cast would raise on these, and a bound the model may send
+    would end the run as a database failure."""
+    bound = only(plan_for(filters)).params[1]
+    assert bound == expected
+    assert bound != 0.0 or not filters.min_price
+
+
+def test_columns_that_are_not_float4_keep_their_bound_exactly() -> None:
+    near = only(plan_for(Filters(near=NearFilter(latitude=51.5, longitude=-0.1, radius_km=2))))
+    assert 51.5 - 2 / 111.0 in near.params, "the float8 coordinates were rounded"
+    assert only(plan_for(Filters(min_accommodates=2))).params[1] == 2
 
 
 def test_both_price_bounds_become_two_conditions_on_one_column() -> None:
@@ -540,6 +597,19 @@ def test_an_empty_embedding_is_rejected() -> None:
     """There is nothing to rank by, and the query would silently mean nothing."""
     with pytest.raises(ValueError, match="query_embedding is empty"):
         plan_for(Filters(), query_embedding=[])
+
+
+def test_a_numpy_embedding_is_accepted() -> None:
+    """What an encoder actually returns. Its truth value raises, so the guard
+    has to test the length rather than the array itself."""
+    vector = np.array([0.6, 0.8, 0.0], dtype=np.float32)
+    query = only(plan_for(Filters(), query_embedding=vector))
+    assert query.params[0] == pytest.approx([0.6, 0.8, 0.0])
+
+
+def test_an_empty_numpy_embedding_is_rejected() -> None:
+    with pytest.raises(ValueError, match="query_embedding is empty"):
+        plan_for(Filters(), query_embedding=np.array([], dtype=np.float32))
 
 
 def test_an_empty_select_list_is_rejected_here_not_by_the_server() -> None:

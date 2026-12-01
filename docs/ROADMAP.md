@@ -18,8 +18,9 @@ Load, embed, and index the London Inside Airbnb snapshot, with the privacy rules
 enforced and tested. **In:** the schema, the migration runner (`scout data
 migrate`), `scout data load`, which drops host and reviewer identity while
 parsing instead of nulling it afterwards, the amenity columns, the document
-template, and `scout data embed`. **Not in:** the index build and its
-measurements.
+template, `scout data embed`, and `scout data index`, which builds the Brindle
+index and the pgvector baseline and checks `Index Cond` on the real table.
+**Not in:** the cold and warm latency and backend memory measurements.
 *Exit: every listing is embedded, the Brindle index builds, `EXPLAIN` shows
 `Index Cond`, and cold and warm latency and backend memory are measured.*
 
@@ -28,8 +29,9 @@ Natural language becomes validated filters, and those filters become a filtered
 vector search with a trace you can read. **In:** the LLM boundary, which holds the
 backend protocol, the Anthropic client with its cacheable prefix, the
 deterministic fake, and usage and cost accounting, together with the
-filter-to-SQL mapping. **Not in:** the Parse node, the Retrieve node, and
-`scout ask`.
+filter-to-SQL mapping, the Parse node, and the Retrieve node, over a search path
+the agent's search tool is meant to reuse. **Not in:** the graph that wires them
+together, and `scout ask`.
 *Exit: `scout ask` returns filtered results from Brindle for a real query.*
 
 ## M3: Agent tool loop ⬜ *(priority)*

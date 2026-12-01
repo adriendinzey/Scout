@@ -201,9 +201,58 @@ Notable changes to Scout. Format loosely follows
   at 180.8 MiB, on 8 CPU cores.
 - `SCOUT_EF_SEARCH` is capped at 1000, the most `hnsw.ef_search` accepts, since
   the pgvector baseline is queried at the same value as Brindle.
+- The search path both modes run on, and the Retrieve node over it. A search
+  embeds the semantic query with the corpus's encoder and checks the vector the
+  way every stored one was checked, runs one statement per disjunction branch
+  in sequence on one pooled connection, merges by distance with ties broken on
+  listing id, and returns candidates with lookups resolved to names, plus an
+  attempt record: the filters, every branch's real row count and latency, the
+  columns filtered after the scan, and the columns whose NULLs were excluded.
+  `brindle.ef_search` is set inside each search's own transaction, so it can
+  neither leak to the next user of a pooled connection nor be capped by a lower
+  value one left behind, and a limit above it is refused rather than silently
+  cut short. The pool opens with one connection and grows only under real
+  concurrency, because each connection decodes its own copy of the index and
+  the pool hands connections out in rotation. A database error raises with the
+  attempt's context and discards any branch that had already succeeded; it is
+  never an empty result. No single statement may run longer than the query's
+  whole wall-clock budget, a backstop against a hung branch. A search refuses a
+  table without the Brindle index, where it would silently be an exact scan,
+  and checks again at the start of every attempt, under a lock taken first, so
+  a reload that drops the index under a running process cannot slip between
+  the check and the search. Custom plans are forced for the attempt, so the
+  plan the tests check is the plan that runs however often a query shape
+  repeats. Each attempt records whether it ran `cold`, the first search on its
+  connection against the current index, so cold and warm latency can be
+  reported apart; float4 values come back as they were written (4.7, not
+  4.69999981). On the London index every filter the plan pushes down showed
+  as `Index Cond`, generic plans included; over three runs the first search
+  took 227, 249 and 284 ms in the database and its warm repeat 7 ms; and a
+  disjunction past the fan-out cap, which is filtered after the scan by
+  design, returned 11 of the 100 rows asked for while 5,276 listings match.
 
 ### Fixed
 
+- A filter bound on a `float4` column dropped the listings exactly on it.
+  `price_gbp`, `bathrooms`, `rating` and `location_score` are `float4`, a
+  Python float binds as `float8`, and the comparison widens the column first: a
+  rating stored as 4.7 became 4.69999981 and failed `rating >= 4.7`. On the
+  London snapshot "4.7 or above" excluded all 577 listings rated exactly 4.70
+  (46,434 matched instead of 47,011), and "4.95 or above" all 929 rated 4.95 --
+  silently, since every returned row still satisfied the filter. A bound on one
+  of those columns is now rounded to single precision before it is bound, as
+  the stored values were, in the ranked search and the count form alike. The
+  statement and its plan are unchanged. Rounded in Python rather than cast with
+  `::real`, because the cast raises outside single precision's range, and a
+  ceiling of 1e39 would end a run as a database error instead of meaning "no
+  ceiling". A test ties the rounded columns to the table's `float4` columns.
+- `filters_to_sql` raised `ValueError: The truth value of an array ... is
+  ambiguous` when handed a numpy array as the query embedding, which is what
+  sentence-transformers returns: its emptiness check tested the array's truth
+  value. It tests the length now. It never failed in use: Scout's own encoder
+  wrapper already converts to lists, and so does the vector check the search
+  path runs first, so this guards a caller that passes the library's output
+  directly.
 - Parallel worktree sandboxes were not actually isolated, and the symptom was
   nothing at all. `tests/integration/test_brindle_pushdown.py` resolved its DSN
   from `os.environ` with a hardcoded `localhost:5433` default, and `os.environ`
