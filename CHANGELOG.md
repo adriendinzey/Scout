@@ -182,6 +182,25 @@ Notable changes to Scout. Format loosely follows
   measurement: throughput stops improving after 64. On the London snapshot,
   after an interrupt and a resume, all 92,633 listings are embedded (88,281 of
   them in the resumed run's 28m45s, at 51.2 listings/s on 8 CPU cores).
+- `scout data index`, which builds the Brindle index Scout searches and the
+  pgvector HNSW baseline it is measured against. The Brindle index has 30 key
+  columns: the embedding, every filter column and the 13 amenity booleans, all
+  as key columns so a `WHERE` is pushed into the index. The baseline indexes
+  `(embedding::real[])::vector(384)`, so both indexes are built from identical
+  vectors with nothing to keep in step. Both use `m = 16, ef_construction = 64`,
+  both builds are single-threaded, and both are queried at one `ef_search`. The
+  build refuses, before anything is built, a NULL embedding, a vector of the
+  wrong width or with a NaN, infinite or zero-length value, amenity columns that
+  disagree with the code, and more than 32 key columns (it shows the
+  arithmetic). Replacements are built beside the old pair, which readers keep
+  using, and the two are swapped in together under a bounded lock, each with its
+  record in the new `index_builds` table (`migrations/0004`). The command then
+  explains a filtered query on the real table and exits non-zero unless the
+  Brindle scan node carries the filter as `Index Cond`. On the London snapshot,
+  over five builds, Brindle took 5m26s–5m59s at 183.7 MiB and pgvector 41s–46s
+  at 180.8 MiB, on 8 CPU cores.
+- `SCOUT_EF_SEARCH` is capped at 1000, the most `hnsw.ef_search` accepts, since
+  the pgvector baseline is queried at the same value as Brindle.
 
 ### Fixed
 

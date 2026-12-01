@@ -43,6 +43,7 @@ SCOUT_TABLES = frozenset(
         "property_types",
         "amenities",
         "data_snapshot",
+        "index_builds",
     }
 )
 
@@ -137,7 +138,7 @@ def columns_of(conn: psycopg.Connection[TupleRow], table: str) -> dict[str, tupl
 
 
 def test_migrations_create_every_expected_table(conn, migrated):
-    assert migrated == ["0001", "0002", "0003"]
+    assert migrated == ["0001", "0002", "0003", "0004"]
 
     present = {
         str(row[0])

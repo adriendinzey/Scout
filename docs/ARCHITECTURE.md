@@ -390,6 +390,104 @@ The defaults were measured on 8 CPU cores over 2,048 London documents:
 48 documents/s at batch 32, 56 at 64, 55 at 128 and 53 at 256. Throughput stops
 improving after 64, and 64 rows is about a second of work lost to an interrupt.
 
+### Indexing
+
+`scout data index` builds two indexes over the same rows and records each build
+in `index_builds` (`migrations/0004`). The code is `src/scout/data/index.py`.
+
+- **Brindle, the index Scout searches.** Its 30 key columns are the embedding,
+  the 16 filter columns, and the 13 amenity booleans. Every filter is a key
+  column and none is an `INCLUDE` column. The amenity columns come from the
+  code's list, the same one the retrieval layer pushes filters for. A column the
+  index lacked would still filter correctly, but as a post-scan `Filter`, and
+  recall would collapse without any error. So the build refuses when one of
+  those columns is missing from `listings`. It also refuses when
+  `SELECT DISTINCT indexed_column FROM amenities WHERE is_indexed` maps a
+  spelling to a column the code does not know. A code column that no spelling in
+  the snapshot maps to is indexed anyway, with a warning. It is false on every
+  listing, and no backfill can change that.
+- **pgvector HNSW, the baseline.** The baseline indexes the expression
+  `(embedding::real[])::vector(384)` rather than a second column, so both
+  indexes are built from identical vectors and there is nothing to keep in step.
+  A generated column cannot work here. HNSW needs a fixed width, and the schema
+  stores whatever width the model produces (the test fixtures use 3 and 8). The
+  catch is that a query has to spell the expression exactly. Any other spelling
+  plans an exact scan, and the baseline then looks perfect.
+  `pgvector_embedding(dims)` is the only place the expression is written, and
+  the build fails unless a filtered baseline query reaches the index.
+- **The same parameters for both.** Both indexes use `m = 16` and
+  `ef_construction = 64`. Both builds are single-threaded, and pgvector is held
+  to `max_parallel_maintenance_workers = 0` to match. Both run with
+  `maintenance_work_mem = 2GB`. Any difference the evaluation finds is then down
+  to the filtering strategy, not to build effort or core count.
+- **Key column order.** At the pinned commit, Brindle tests a node's attributes
+  as a conjunction, in key order, and stops at the first atom that fails. So the
+  order is: equality on lookup ids first (neighbourhood, property type, room
+  type), then price and guest count, then the quality and size floors, then the
+  stay constraints, and the bounding box last. Amenities come after all of
+  these, in the order the code declares them. Next to a 384-dimension distance
+  this is a small saving.
+- **Refusals before anything is built.** The build refuses when a listing has a NULL
+  embedding, because a ranked scan skips it silently. It refuses a vector of the
+  wrong width, and one with a NaN or infinite component or zero length: pgvector
+  rejects the first two partway through its build and silently leaves the third
+  out of the index. It refuses when the amenity columns disagree, and when there
+  would be more than 32 key columns, and it states that arithmetic. Each build
+  runs its checks in the same transaction as the build itself, under a `SHARE`
+  lock that keeps writers out and lets readers in. The build waits at most 30
+  seconds for that lock, then names the reason (usually an idle transaction that
+  holds a write) rather than hanging with every later writer queued behind it.
+  `statement_timeout` is switched off for the build, so a default sized for
+  queries cannot cancel it minutes in.
+- **What would fail late is refused early.** The build refuses an `ef_search`
+  above pgvector's 1000, a vector wider than the 2,000 dimensions pgvector's
+  HNSW accepts, a missing extension, and a missing `index_builds` table. All
+  of these are checked before Brindle builds, not discovered several minutes
+  later. An advisory lock, keyed on the schema, lets only one
+  `scout data index` run at a time against a schema, because two runs would
+  drop each other's temporary indexes.
+- **A rebuild never takes the index away.** Both replacements are built under
+  temporary names beside the old pair, and readers go on using the old pair
+  throughout. Each build commits on its own, and the command insists on an
+  autocommit connection, so a late failure cannot roll back a build that took
+  minutes. Then one short transaction drops both old indexes, renames both new
+  ones into place, and records both builds. The Brindle index and its baseline
+  therefore always change as a pair, and the newest `index_builds` rows always
+  describe the live indexes. This swap is the only step that takes an exclusive
+  lock. It waits at most 5 seconds for the lock and tries 6 times, so it never
+  sits in the lock queue holding up every reader behind it. If the swap, or the
+  baseline build before it, fails for any reason, including Ctrl-C, the
+  finished builds are dropped and the previous pair stays as it was. If even the drop is refused, the error names
+  the leftover index, and the next run drops it with the same bounded wait.
+- **One `ef_search` for both.** Queries set `brindle.ef_search` and
+  `hnsw.ef_search` to the same `SCOUT_EF_SEARCH`, and that value is recorded with
+  the build. Left alone, pgvector would search at its default of 40 while Brindle
+  searched at 100. pgvector accepts 1 to 1000, so the build refuses a larger
+  value before it builds anything.
+- **It checks its own result.** After both builds, the command explains a
+  filtered query on the real table, as a JSON plan tree. It exits non-zero
+  unless the Brindle scan node carries every filter column in its own
+  `Index Cond`, with no `Filter` and with the distance `Order By`, and unless
+  the baseline query uses the HNSW index.
+
+Measured on the 2026-06-19 London snapshot (92,633 listings, 384 dimensions, 8
+CPU cores, both builds single-threaded), over five complete builds. The ranges
+are run-to-run spread, not separate configurations:
+
+| Index | Key columns | Build | Size |
+|---|---|---|---|
+| `listings_embedding_brindle` (Brindle 0.0.1 @ `025b1315`) | 30 | 5m26s – 5m59s | 183.7 MiB |
+| `listings_embedding_hnsw` (pgvector 0.8.0) | 1 | 41s – 46s | 180.8 MiB |
+
+Brindle builds about 8× slower than pgvector on the same graph parameters. It
+also stores the 29 attribute columns inline, yet comes out almost the same size.
+Both figures belong in the evaluation report beside the query numbers.
+
+**Writing to an indexed table is slow.** Brindle rewrites its whole blob on every
+write. A `scout data load` or `scout data embed` run after the index exists
+therefore writes into it row by row. Drop the indexes before reloading, and run
+`scout data index` again afterwards.
+
 ## 7. State, the trace, and cost
 
 Every run gets a `run_id` and a series of step records — one per node and one per

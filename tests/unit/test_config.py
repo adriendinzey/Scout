@@ -54,9 +54,10 @@ def test_a_real_api_key_is_kept_verbatim() -> None:
     assert settings.require_anthropic_key().get_secret_value() == "sk-ant-xyz"
 
 
-def test_ef_search_is_bounded_by_what_brindle_accepts() -> None:
-    """brindle.ef_search has a hard range of 1..10000 in the extension."""
+def test_ef_search_is_bounded_by_what_both_indexes_accept() -> None:
+    """brindle.ef_search takes 1..10000, hnsw.ef_search 1..1000; both are set to it."""
     with pytest.raises(ValidationError):
         Settings(_env_file=None, ef_search=0)
     with pytest.raises(ValidationError):
-        Settings(_env_file=None, ef_search=20_000)
+        Settings(_env_file=None, ef_search=1_001)
+    assert Settings(_env_file=None, ef_search=1_000, candidate_pool=100).ef_search == 1_000
