@@ -73,7 +73,11 @@ NAME_PLACEHOLDER: Final = "[name]"
 # underscores end a word.
 _WORD: Final = re.compile(r"[^\W\d_]+(?:[-'\u2019][^\W\d_]+)*")
 _POSSESSIVE: Final = re.compile(r"(?P<stem>.+?)(?P<suffix>['\u2019]s)?", re.DOTALL)
-_MARKUP: Final = re.compile(r"<[^>]*>|&#?\w+;")
+# Exactly what `plain_text` removes -- line breaks, real tags, entities -- and
+# nothing more. A looser "anything between < and >" would hide the name in
+# "I <3 it, Kwame was great -> 10/10" from the scrubber while `plain_text` kept
+# it in the document.
+_MARKUP: Final = re.compile(r"<br\s*/?>|</?[a-z][^>]*>|&#?\w+;", re.IGNORECASE)
 _APOSTROPHE: Final = re.compile(r"['\u2019]")
 
 # What ends a sentence or opens a clause, as seen in the gap before a word.

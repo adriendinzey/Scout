@@ -128,8 +128,8 @@ stored or committed.
 |---|---|
 | **Recall**: mentions of the host's first name that were removed | **96.5%** (8,959 of 9,285) |
 | Recall, leaving out hosts whose recorded name is itself a vocabulary word ("The", "London") | 97.4% |
-| Reviews changed | 47.4% (10,578) |
-| Words removed | 17,569, of which 66.3% were the host's or the reviewer's own name |
+| Reviews changed | 47.3% (10,577) |
+| Words removed | 17,566, of which 66.3% were the host's or the reviewer's own name |
 | Of the rest, hand-labelled sample of 150 | 42% other people (co-hosts, partners, cleaners, pets), 58% not names |
 | **Estimated precision** | **about 80%**: roughly one removed word in five is not a name, about 0.15 per review |
 
@@ -138,7 +138,7 @@ their "name" is usually a company ("Sonder", "Veeve"). The hand-labelled sample
 was drawn before the last three rules: a first name joined to the surname after
 it at the start of a sentence, hyphenated names ("Min-Ho"), and "thanks to
 Victoria", along with sign-offs and "Maria, thank you". Together they change
-the unlabelled pool by 21 removals, 0.4%. Every figure was measured on the raw
+the unlabelled pool by 18 removals, 0.3%. Every figure was measured on the raw
 review text, which is what the scrubber sees on the way to the embedding: the
 template scrubs first and strips markup after, so a `<br/>` still ends a
 sentence, and the display path will see the same thing.

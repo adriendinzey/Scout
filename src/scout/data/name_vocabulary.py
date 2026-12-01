@@ -232,7 +232,8 @@ COMMON_WORDS: frozenset[str] = frozenset(
         "downstairs", "ground", "floor", "toilet", "towel", "sheets", "linen",
         "fridge", "oven", "heating", "kettle", "tv", "smart", "power",
         "potter", "eye", "seven", "sisters", "king", "queen", "express",
-        "arms", "unit", "cabin", "today", "tomorrow", "tonight", "yesterday",
+        "arms", "unit", "cabin", "rating", "ratings", "score", "stars",
+        "today", "tomorrow", "tonight", "yesterday",
         "week", "weekend", "day", "night", "morning", "evening",
         # French.
         "alors", "appartement", "au", "aux", "avec", "bien", "bon", "bonne",

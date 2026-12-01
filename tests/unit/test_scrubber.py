@@ -81,6 +81,15 @@ class TestTheHostsNameIsRemoved:
         )
         assert scrub_personal_names("Tom &amp; Sue were great") == f"{N} &amp; {N} were great"
 
+    def test_angle_brackets_that_are_not_markup_hide_nothing(self) -> None:
+        """A heart or an arrow is text: what plain_text keeps, the scrubber must read."""
+        assert scrub_personal_names("I <3 this flat, Kwame was great -> 10/10") == (
+            f"I <3 this flat, {N} was great -> 10/10"
+        )
+        assert scrub_personal_names("Loved it <3 Kwame helped us. Rating > 9") == (
+            f"Loved it <3 {N} helped us. Rating > 9"
+        )
+
     def test_a_name_addressed_at_the_start_of_a_sentence(self) -> None:
         assert scrub_personal_names("Maria, thank you!") == f"{N}, thank you!"
 
