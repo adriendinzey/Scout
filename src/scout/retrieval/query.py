@@ -214,28 +214,36 @@ def bounding_box(near: NearFilter) -> BoundingBox:
     return BoundingBox(latitude=latitude, longitude=(west, east))
 
 
-def _as_float4(value: float) -> float:
+def _as_float4(value: float, *, floor: bool) -> float:
     """A bound as a `float4` column holding it would have stored it.
+
+    So a bound is read at single precision, like the values it is compared
+    with: a stored value that rounds to the same float4 as the bound counts as
+    equal to it. For any bound written to six significant figures or fewer --
+    every realistic price or rating -- that only keeps the listings exactly on
+    it. A bound written more finely than float4 can hold can admit a value that
+    displays just on the other side of it.
 
     Rounded in Python rather than cast with `::real` in SQL, because the cast
     *errors* outside single precision's range: a ceiling of 1e39 overflows and
     a floor of 1e-50 underflows, and a filter the model is allowed to send
     would surface as a database failure. Rounded here they saturate instead:
     1e39 becomes infinity, which admits every price, as it meant. A positive
-    value too small to store becomes the smallest positive one rather than 0,
-    so a floor of 1e-50 still excludes a listing priced at 0. The statement,
-    and the plan, are unchanged.
+    *floor* too small to store becomes the smallest positive float4 rather than
+    0, so a floor of 1e-50 still excludes a listing priced at 0; a ceiling that
+    small becomes 0, which admits no positive value, as it meant. The
+    statement, and the plan, are unchanged.
     """
     with np.errstate(over="ignore"):
         rounded = float(np.float32(value))
-    if rounded == 0.0 and value > 0.0:
+    if floor and rounded == 0.0 and value > 0.0:
         return _SMALLEST_POSITIVE_FLOAT4
     return rounded
 
 
 def _compare(column: str, operator: sql.SQL, value: object) -> Condition:
     if column in FLOAT4_COLUMNS and isinstance(value, float):
-        value = _as_float4(value)
+        value = _as_float4(value, floor=operator == sql.SQL(">="))
     return Condition(
         clause=sql.SQL("{column} {operator} {value}").format(
             column=sql.Identifier(column), operator=operator, value=sql.Placeholder()

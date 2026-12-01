@@ -504,6 +504,7 @@ PUSHED_COLUMNS = (
     "location_score",
     "number_of_reviews",
     "host_is_superhost",
+    "instant_bookable",
     "latitude",
     "longitude",
     "has_pets_allowed",
@@ -536,6 +537,7 @@ def test_every_statement_a_search_runs_takes_its_filters_as_index_cond(
         min_location_score=3.0,
         min_reviews=0,
         host_is_superhost=False,
+        instant_bookable=True,
         amenities=("Pets allowed",),
         near=NearFilter(latitude=51.5, longitude=-0.1, radius_km=25.0),
     )

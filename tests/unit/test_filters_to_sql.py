@@ -261,6 +261,9 @@ def test_every_float4_column_is_one_a_filter_compares() -> None:
         # Not 0: `price_gbp >= 0` would admit a listing priced at 0, which a
         # floor of 1e-50 excludes.
         (Filters(min_price=1e-50), float(np.nextafter(np.float32(0), np.float32(1)))),
+        # But a ceiling that small is 0: raised to the smallest float4 it would
+        # admit a value the ceiling excludes.
+        (Filters(max_price=1e-50), 0.0),
     ],
 )
 def test_a_bound_beyond_single_precision_saturates_rather_than_erroring(
@@ -268,9 +271,7 @@ def test_a_bound_beyond_single_precision_saturates_rather_than_erroring(
 ) -> None:
     """A `::real` cast would raise on these, and a bound the model may send
     would end the run as a database failure."""
-    bound = only(plan_for(filters)).params[1]
-    assert bound == expected
-    assert bound != 0.0 or not filters.min_price
+    assert only(plan_for(filters)).params[1] == expected
 
 
 def test_columns_that_are_not_float4_keep_their_bound_exactly() -> None:
