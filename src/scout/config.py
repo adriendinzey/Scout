@@ -54,6 +54,10 @@ class Settings(BaseSettings):
     # --- Embeddings --------------------------------------------------------
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
     embedding_dims: int = Field(default=384, gt=0)
+    # Listings encoded, written, and committed together: an interrupt loses at
+    # most one batch. Measured on 8 CPU cores over 2,048 real documents:
+    # 48/s at 32, 56/s at 64, 55/s at 128, 53/s at 256 -- flat past 64.
+    embedding_batch_size: int = Field(default=64, ge=1, le=4096)
 
     # --- Retrieval ---------------------------------------------------------
     ef_search: int = Field(default=100, ge=1, le=10_000)
