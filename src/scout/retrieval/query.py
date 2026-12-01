@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from itertools import product
 from typing import Final
 
+import numpy as np
 from psycopg import sql
 
 from scout.retrieval.filters import Filters, NearFilter
@@ -65,6 +66,19 @@ _NULLABLE_COLUMNS: Final[frozenset[str]] = frozenset(
         "host_is_superhost",
     }
 )
+
+# The `float4` filter columns. A Python float binds as `float8`, and comparing
+# a `float4` column with a `float8` value widens the column first: the 4.7 a
+# listing's rating was stored as becomes 4.69999981, and `rating >= 4.7` drops
+# it. On the London snapshot that excluded all 577 listings rated exactly 4.70
+# from "4.7 or above" -- and ratings cluster on exactly such round values. So a
+# bound on one of these is rounded to single precision first, the same way the
+# stored values were (see `_as_float4`). A schema test fails if this set drifts
+# from the table.
+FLOAT4_COLUMNS: Final[frozenset[str]] = frozenset(
+    {"price_gbp", "bathrooms", "rating", "location_score"}
+)
+_SMALLEST_POSITIVE_FLOAT4: Final = float(np.nextafter(np.float32(0), np.float32(1)))
 
 # Enough to rank a result and show it without a second round trip, and no
 # large text: `description`, `doc_text` and the amenity array are fetched per
@@ -200,7 +214,36 @@ def bounding_box(near: NearFilter) -> BoundingBox:
     return BoundingBox(latitude=latitude, longitude=(west, east))
 
 
+def _as_float4(value: float, *, floor: bool) -> float:
+    """A bound as a `float4` column holding it would have stored it.
+
+    So a bound is read at single precision, like the values it is compared
+    with: a stored value that rounds to the same float4 as the bound counts as
+    equal to it. For any bound written to six significant figures or fewer --
+    every realistic price or rating -- that only keeps the listings exactly on
+    it. A bound written more finely than float4 can hold can admit a value that
+    displays just on the other side of it.
+
+    Rounded in Python rather than cast with `::real` in SQL, because the cast
+    *errors* outside single precision's range: a ceiling of 1e39 overflows and
+    a floor of 1e-50 underflows, and a filter the model is allowed to send
+    would surface as a database failure. Rounded here they saturate instead:
+    1e39 becomes infinity, which admits every price, as it meant. A positive
+    *floor* too small to store becomes the smallest positive float4 rather than
+    0, so a floor of 1e-50 still excludes a listing priced at 0; a ceiling that
+    small becomes 0, which admits no positive value, as it meant. The
+    statement, and the plan, are unchanged.
+    """
+    with np.errstate(over="ignore"):
+        rounded = float(np.float32(value))
+    if floor and rounded == 0.0 and value > 0.0:
+        return _SMALLEST_POSITIVE_FLOAT4
+    return rounded
+
+
 def _compare(column: str, operator: sql.SQL, value: object) -> Condition:
+    if column in FLOAT4_COLUMNS and isinstance(value, float):
+        value = _as_float4(value, floor=operator == sql.SQL(">="))
     return Condition(
         clause=sql.SQL("{column} {operator} {value}").format(
             column=sql.Identifier(column), operator=operator, value=sql.Placeholder()
@@ -435,7 +478,9 @@ def filters_to_sql(
         raise ValueError(f"limit must be at least 1, got {limit}")
     if fanout_cap < 1:
         raise ValueError(f"fanout_cap must be at least 1, got {fanout_cap}")
-    if not query_embedding:
+    # `len`, not truthiness: a numpy array -- what sentence-transformers itself
+    # returns -- raises on a truth test instead of answering it.
+    if len(query_embedding) == 0:
         raise ValueError("query_embedding is empty; there is nothing to rank by")
     if not select_columns:
         raise ValueError("select_columns is empty; the statement would have no select list")

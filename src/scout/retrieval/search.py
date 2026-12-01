@@ -1,0 +1,558 @@
+"""Filtered vector search: one filter set and one sentence in, ranked listings out.
+
+This is the retrieval path both modes run on. The Retrieve node calls it with
+Parse's output, and the agent's `search_listings` tool must call it with the
+model's arguments rather than reimplement it, so fan-out, merging and
+`ef_search` are handled here once. It lives in the retrieval layer rather than
+beside the node because the tools layer may depend on retrieval but never on
+the graph.
+
+One search is one **attempt**:
+
+1. **Embed** the semantic query with the encoder the corpus was embedded with,
+   checked the way every corpus vector was: the configured width, unit length.
+   A query vector that is not unit length still ranks -- wrongly, and silently.
+2. **Compose** the statements with `filters_to_sql`: one per disjunction branch,
+   or a single post-filtered one past the fan-out cap.
+3. **Run** the branches one after another, on one pooled connection, inside one
+   transaction that first sets `brindle.ef_search`. Sequential, not concurrent:
+   concurrent branches would need a connection each, every connection decodes
+   its own copy of the index, and a few milliseconds saved would cost a few
+   hundred megabytes per branch.
+4. **Merge** by distance, keep each listing once, truncate to the limit.
+5. **Record** an `Attempt`: the filters, each branch's real row count and
+   latency, and whether any condition was applied after the scan.
+
+**A failure is never an empty result.** "Nothing matched" and "the database
+refused the query" look identical to the agent, which would start loosening
+filters to fix a dead connection. Every database error raises `RetrievalError`
+carrying the attempt's context, and a branch that fails discards the branches
+that already succeeded rather than returning them as if they were the answer.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Any, Final
+from weakref import WeakKeyDictionary
+
+import numpy as np
+import psycopg
+from psycopg import sql
+from psycopg.rows import DictRow, dict_row
+
+from scout.config import Settings
+from scout.data.document import plain_text
+from scout.data.embed import Encoder, check_vectors
+from scout.data.index import BRINDLE_INDEX
+from scout.retrieval.filters import Filters
+from scout.retrieval.pool import Connection, Pool
+from scout.retrieval.query import (
+    DEFAULT_SELECT_COLUMNS,
+    QueryPlan,
+    RetrievalQuery,
+    filters_to_sql,
+)
+
+
+class RetrievalError(RuntimeError):
+    """A search could not be run. Never "no results": those are an empty tuple."""
+
+
+# --- What a search returns ---------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Candidate:
+    """One listing a search returned, with what ranking and an answer need.
+
+    Enough to rank and to describe a listing without a second query per
+    listing. Long text -- the description, the embedded document, the amenity
+    array -- is fetched only for a listing that is actually cited. Lookups are
+    resolved to names, because nothing downstream should show a model or a
+    person a lookup id.
+
+    `None` means the source did not publish the value, never zero.
+    """
+
+    id: int
+    source_listing_id: int
+    name: str
+    #: Cosine distance to the semantic query; smaller is closer.
+    distance: float
+    neighbourhood: str
+    room_type: str
+    property_type: str
+    #: Offset by up to ~150 m upstream, deliberately: an area, never an address.
+    latitude: float
+    longitude: float
+    price_gbp: float | None
+    accommodates: int
+    bedrooms: int | None
+    beds: int | None
+    bathrooms: float | None
+    minimum_nights: int
+    rating: float | None
+    location_score: float | None
+    number_of_reviews: int
+    instant_bookable: bool | None
+    host_is_superhost: bool | None
+
+
+@dataclass(frozen=True, slots=True)
+class BranchRun:
+    """One statement of an attempt: which branch it pinned, and what it did."""
+
+    #: The disjunctive value the branch fixed, e.g. ``{"neighbourhood_ids": 7}``.
+    #: Empty when the filter set needed no fan-out, or exceeded the cap.
+    branch: Mapping[str, int]
+    #: Rows the statement actually returned, before the merge.
+    rows: int
+    latency_ms: float
+
+
+@dataclass(frozen=True, slots=True)
+class Attempt:
+    """The record of one search, for the trace and for the evaluation.
+
+    Everything that makes two searches incomparable is here. A post-filter or a
+    capped fan-out weakens recall; an evaluation that could not see which
+    attempts were degraded would be averaging two different things into one
+    number.
+    """
+
+    filters: Filters
+    semantic_query: str
+    #: Rows asked of each branch, which is also the most the merge keeps.
+    limit: int
+    #: `brindle.ef_search` in force for every branch.
+    ef_search: int
+    branches: tuple[BranchRun, ...]
+    #: Branches the disjunctions asked for. Exceeds `len(branches)` exactly
+    #: when `fanout_capped` forced a single post-filtered statement.
+    requested_branches: int
+    fanout_capped: bool
+    #: Columns tested after the ranked scan rather than inside it.
+    post_filter_columns: tuple[str, ...]
+    #: Nullable columns a condition was applied to, so listings missing the
+    #: value were excluded. An answer has to say so.
+    null_excluding_columns: tuple[str, ...]
+    #: Candidates returned: after the merge, the dedupe, and the truncation.
+    rows: int
+    #: No earlier branch on this connection had completed against this index,
+    #: so this attempt's first scan paid Brindle's one-time decode -- hundreds of
+    #: milliseconds where a warm search takes a few. Latency is only comparable
+    #: between attempts that agree. Two things it cannot see: a scan cancelled
+    #: partway may or may not have left the index decoded, and an index larger
+    #: than `brindle.cache_max_mb` makes every search decode again.
+    cold: bool
+    embed_ms: float
+    #: The whole attempt, embedding included.
+    latency_ms: float
+
+    @property
+    def post_filtered(self) -> bool:
+        return bool(self.post_filter_columns)
+
+
+@dataclass(frozen=True, slots=True)
+class SearchResult:
+    """Candidates in rank order, and the attempt that produced them."""
+
+    candidates: tuple[Candidate, ...]
+    attempt: Attempt
+
+
+def merge_candidates(branches: Iterable[Iterable[Candidate]], limit: int) -> tuple[Candidate, ...]:
+    """Merge the branches' results into one ranking.
+
+    Ordered by distance, ties broken by listing id, so the same rows always
+    merge into the same ranking and an evaluation run is reproducible. A
+    listing returned by more than one branch is kept once, at its smallest
+    distance. At most `limit` candidates.
+    """
+    best: dict[int, Candidate] = {}
+    for rows in branches:
+        for candidate in rows:
+            kept = best.get(candidate.id)
+            if kept is None or candidate.distance < kept.distance:
+                best[candidate.id] = candidate
+    ranked = sorted(best.values(), key=lambda candidate: (candidate.distance, candidate.id))
+    return tuple(ranked[:limit])
+
+
+# --- What a search needs to know about the database ----------------------------
+
+
+@dataclass(frozen=True)
+class Lookups:
+    """The lookup-table facts a search needs, read once per process.
+
+    `indexed_amenities` maps *every* amenity spelling that has a boolean column
+    to that column, so a filter naming any of them is pushed into the index;
+    a spelling missing from it is matched against the amenity array after the
+    scan instead. The three name maps turn the ids a row carries into names.
+
+    Read-only, like the parse vocabulary: one instance serves every search in
+    the process.
+    """
+
+    indexed_amenities: Mapping[str, str]
+    neighbourhoods: Mapping[int, str]
+    room_types: Mapping[int, str]
+    property_types: Mapping[int, str]
+
+    def __post_init__(self) -> None:
+        for field in ("indexed_amenities", "neighbourhoods", "room_types", "property_types"):
+            # Frozen, so the copy has to go round the dataclass's own guard.
+            object.__setattr__(self, field, MappingProxyType(dict(getattr(self, field))))
+
+
+_AMENITY_COLUMNS: Final = (
+    "SELECT name, indexed_column FROM amenities WHERE indexed_column IS NOT NULL"
+)
+_NEIGHBOURHOOD_NAMES: Final = "SELECT id, name FROM neighbourhoods"
+_ROOM_TYPE_NAMES: Final = "SELECT id, name FROM room_types"
+_PROPERTY_TYPE_NAMES: Final = "SELECT id, name FROM property_types"
+
+# Whether the index is valid, and its oid -- or no row when it is not on the
+# table. Resolved through the search path, as the search's own unqualified
+# `listings` is, so this checks the table a search will actually read.
+_BRINDLE_INDEX_STATE: Final = (
+    "SELECT i.indisvalid, i.indexrelid::int8 FROM pg_index AS i "
+    "WHERE i.indexrelid = to_regclass(%s) AND i.indrelid = to_regclass('listings')"
+)
+
+
+# Any: a row of `_BRINDLE_INDEX_STATE`, a bool and an int8 as psycopg adapts them.
+def _require_brindle_index(state: tuple[Any, ...] | None) -> int:
+    """Refuse to search a table the Brindle index is not on.
+
+    Without it a ranked search does not fail: the planner scans the table and
+    sorts by exact distance, which returns correct rows, slowly, with none of
+    the in-index filtering Scout exists to measure. A dropped index -- the
+    documented first step of a reload -- would otherwise turn every number
+    measured afterwards into exact search reported under Brindle's name.
+
+    `state` is the row `_BRINDLE_INDEX_STATE` returned. Returns the index's
+    oid, which changes when a rebuild swaps a new index in.
+    """
+    if state is None:
+        raise RetrievalError(
+            f"{BRINDLE_INDEX} is not on the listings table, so every search would be an "
+            f"exact scan rather than a filtered index search; run `scout data index`"
+        )
+    valid, oid = state
+    if valid is not True:
+        raise RetrievalError(
+            f"{BRINDLE_INDEX} exists but is not valid -- a build that did not finish -- "
+            f"so it cannot serve a search; run `scout data index`"
+        )
+    return int(oid)
+
+
+def _load_lookups(conn: Connection) -> Lookups:
+    def names(query: str) -> dict[int, str]:
+        return {int(row[0]): str(row[1]) for row in conn.execute(query)}
+
+    return Lookups(
+        indexed_amenities={
+            str(name): str(column) for name, column in conn.execute(_AMENITY_COLUMNS)
+        },
+        neighbourhoods=names(_NEIGHBOURHOOD_NAMES),
+        room_types=names(_ROOM_TYPE_NAMES),
+        property_types=names(_PROPERTY_TYPE_NAMES),
+    )
+
+
+def _name(names: Mapping[int, str], lookup_id: int, what: str, listing_id: int) -> str:
+    try:
+        return names[lookup_id]
+    except KeyError as exc:
+        raise RetrievalError(
+            f"listing {listing_id} has {what} id {lookup_id}, which the lookups this process "
+            f"loaded at startup do not contain; the data was reloaded under a running "
+            f"process, so restart it"
+        ) from exc
+
+
+def _float4(value: float | None) -> float | None:
+    """The value a `float4` column was written with, not its widened binary.
+
+    A rating stored as 4.7 reads back as 4.69999981. The shortest decimal that
+    rounds to the same single-precision float is the one that was written.
+    """
+    return None if value is None else float(str(np.float32(value)))
+
+
+# Any: a dict row's values are whatever psycopg adapted each column to, which
+# the schema fixes -- int2/int4/int8 to int, float4/float8 to float, and so on.
+def _candidate(row: Mapping[str, Any], lookups: Lookups) -> Candidate:
+    listing_id: int = row["id"]
+    return Candidate(
+        id=listing_id,
+        source_listing_id=row["source_listing_id"],
+        # As the embedded document does: the snapshot writes the odd `<br />` and
+        # `&amp;` into a title, and neither is part of the name.
+        name=plain_text(row["name"]),
+        distance=row["distance"],
+        neighbourhood=_name(
+            lookups.neighbourhoods, row["neighbourhood_id"], "neighbourhood", listing_id
+        ),
+        room_type=_name(lookups.room_types, row["room_type_id"], "room type", listing_id),
+        property_type=_name(
+            lookups.property_types, row["property_type_id"], "property type", listing_id
+        ),
+        latitude=row["latitude"],
+        longitude=row["longitude"],
+        price_gbp=_float4(row["price_gbp"]),
+        accommodates=row["accommodates"],
+        bedrooms=row["bedrooms"],
+        beds=row["beds"],
+        bathrooms=_float4(row["bathrooms"]),
+        minimum_nights=row["minimum_nights"],
+        rating=_float4(row["rating"]),
+        location_score=_float4(row["location_score"]),
+        number_of_reviews=row["number_of_reviews"],
+        instant_bookable=row["instant_bookable"],
+        host_is_superhost=row["host_is_superhost"],
+    )
+
+
+# --- Running a search ------------------------------------------------------------
+
+# Transaction-local (`is_local` true), so all three last exactly as long as the
+# attempt. A session-level SET would stay on the pooled connection for whoever
+# draws it next, and a session-level value someone else left behind -- an
+# EXPLAIN at a lower ef_search, say -- is overridden here rather than inherited.
+#
+# `statement_timeout` is a backstop, not the query's clock: no one statement may
+# run longer than the query's whole wall-clock budget, so a hung branch ends as
+# an error instead of blocking for ever. A search of several branches can still
+# outlast whatever is *left* of the budget; the loop that owns the clock has to
+# allow for that.
+#
+# Custom plans, always. psycopg prepares a statement on the server after it has
+# run five times, and Postgres may then switch to a generic plan, planned
+# without the query vector or the limit. On London the generic plan still takes
+# the filter as `Index Cond`, but nothing would notice the day it stopped: the
+# rows would be the same, from an exact scan. Forcing a custom plan makes the
+# plan the tests check the plan that runs, however often a shape repeats.
+_SET_ATTEMPT_LIMITS: Final = (
+    "SELECT set_config('brindle.ef_search', %s, true), "
+    "set_config('statement_timeout', %s, true), "
+    "set_config('plan_cache_mode', 'force_custom_plan', true)"
+)
+
+# Taken before the index is checked, and held until the attempt commits. A
+# reload's DROP INDEX needs an exclusive lock on the table, so from here on it
+# waits for this attempt instead of landing between the check and the first
+# branch -- where that branch would plan the exact scan the check had just
+# ruled out. The index is checked on every attempt, not only at startup,
+# because the reload that drops it can happen under a process already running.
+_LOCK_LISTINGS: Final = sql.SQL("LOCK TABLE {} IN ACCESS SHARE MODE").format(
+    sql.Identifier("listings")
+)
+
+# The index each connection has decoded, by oid. A connection that has not yet
+# searched *this* index -- a new backend, or a warm one after a rebuild swapped
+# a new index in -- pays the decode on its next search. Weak, so a connection
+# the pool closes drops out.
+_DECODED_INDEX: WeakKeyDictionary[Connection, int] = WeakKeyDictionary()
+
+# Postgres refuses a statement_timeout above INT_MAX milliseconds, about 24.8
+# days; a longer budget is the same thing as that one.
+_MAX_STATEMENT_TIMEOUT_MS: Final = 2_147_483_647
+
+
+@dataclass(frozen=True, slots=True)
+class _BranchRows:
+    query: RetrievalQuery
+    rows: list[DictRow]
+    latency_ms: float
+
+
+def _fetch_branch(cursor: psycopg.Cursor[DictRow], query: RetrievalQuery) -> list[DictRow]:
+    cursor.execute(query.statement, query.params)
+    return cursor.fetchall()
+
+
+def _elapsed_ms(since: float) -> float:
+    return (time.perf_counter() - since) * 1000.0
+
+
+class Retriever:
+    """Runs filtered vector searches on a long-lived pool.
+
+    Holds the pool, the encoder and the lookups; owns none of them. The process
+    opens the pool and loads the encoder once and keeps both -- see
+    `Retriever.from_pool`.
+    """
+
+    def __init__(
+        self, pool: Pool, encoder: Encoder, *, settings: Settings, lookups: Lookups
+    ) -> None:
+        self._pool = pool
+        self._encoder = encoder
+        self._settings = settings
+        self._lookups = lookups
+
+    @classmethod
+    def from_pool(cls, pool: Pool, encoder: Encoder, *, settings: Settings) -> Retriever:
+        """A retriever for the database behind `pool`, after checking it can serve one.
+
+        Raises:
+            RetrievalError: if the Brindle index is missing or invalid, or the
+                lookups cannot be read.
+        """
+        try:
+            with pool.connection() as conn:
+                _require_brindle_index(
+                    conn.execute(_BRINDLE_INDEX_STATE, (BRINDLE_INDEX,)).fetchone()
+                )
+                lookups = _load_lookups(conn)
+        except psycopg.Error as exc:
+            raise RetrievalError(
+                f"could not read what a search needs from the database: {exc}"
+            ) from exc
+        return cls(pool, encoder, settings=settings, lookups=lookups)
+
+    def search(
+        self, filters: Filters, semantic_query: str, *, limit: int | None = None
+    ) -> SearchResult:
+        """Rank the listings matching `filters` by closeness to `semantic_query`.
+
+        Returns at most `limit` candidates -- the configured candidate pool when
+        not given. **A short or empty result is not proof that fewer listings
+        match.** A post-filter (`attempt.post_filtered`, which a capped fan-out
+        also sets) is applied only to the at most `ef_search` rows the ranked
+        scan returned from the whole table, so it can return nothing while
+        thousands of listings match. Even fully pushed down, a selective filter
+        can leave Brindle's traversal a few matches short. The attempt records
+        the real counts; only an exact count says how many listings match.
+
+        Raises:
+            ValueError: if `semantic_query` is blank, or `limit` is below 1 or
+                above `ef_search`. A ranked scan returns at most `ef_search`
+                rows, so a larger limit would be silently cut short -- the
+                under-return an agent misreads as an over-constrained search.
+            RetrievalError: if the query cannot be embedded, the Brindle index
+                is no longer on the table, one statement runs longer than the
+                query's whole wall-clock budget, or the database fails or
+                refuses any branch.
+                Nothing is returned in that case, including the rows of branches
+                that had already succeeded.
+        """
+        limit = self._settings.candidate_pool if limit is None else limit
+        ef_search = self._settings.ef_search
+        if limit < 1:
+            raise ValueError(f"limit must be at least 1, got {limit}")
+        if limit > ef_search:
+            raise ValueError(
+                f"limit ({limit}) exceeds ef_search ({ef_search}); a ranked Brindle scan "
+                f"returns at most ef_search rows, so the rest would be silently dropped"
+            )
+        if not semantic_query.strip():
+            raise ValueError("semantic_query is blank; there is nothing to rank by")
+
+        started = time.perf_counter()
+        vector = self._embed(semantic_query)
+        embed_ms = _elapsed_ms(started)
+        plan = filters_to_sql(
+            filters,
+            indexed_amenities=self._lookups.indexed_amenities,
+            query_embedding=vector,
+            limit=limit,
+            fanout_cap=self._settings.disjunction_fanout_cap,
+            select_columns=DEFAULT_SELECT_COLUMNS,
+        )
+        branches, cold = self._run(plan, ef_search=ef_search, semantic_query=semantic_query)
+        candidates = merge_candidates(
+            ([_candidate(row, self._lookups) for row in branch.rows] for branch in branches),
+            limit,
+        )
+        attempt = Attempt(
+            filters=filters,
+            semantic_query=semantic_query,
+            limit=limit,
+            ef_search=ef_search,
+            branches=tuple(
+                BranchRun(
+                    branch=MappingProxyType(dict(branch.query.branch)),
+                    rows=len(branch.rows),
+                    latency_ms=branch.latency_ms,
+                )
+                for branch in branches
+            ),
+            requested_branches=plan.requested_branches,
+            fanout_capped=plan.fanout_capped,
+            post_filter_columns=plan.post_filter_columns,
+            null_excluding_columns=plan.null_excluding_columns,
+            rows=len(candidates),
+            cold=cold,
+            embed_ms=embed_ms,
+            latency_ms=_elapsed_ms(started),
+        )
+        return SearchResult(candidates=candidates, attempt=attempt)
+
+    def _embed(self, semantic_query: str) -> list[float]:
+        try:
+            vectors = self._encoder.encode([semantic_query])
+            (vector,) = check_vectors(vectors, expected=1, dims=self._settings.embedding_dims)
+        except (RuntimeError, ValueError, TypeError, MemoryError, OSError) as exc:
+            # EmbeddingError is a RuntimeError, so a vector that fails its
+            # check lands here too, with the reason the check gave.
+            raise RetrievalError(
+                f"could not embed the semantic query {semantic_query!r}: {exc}"
+            ) from exc
+        return vector
+
+    @property
+    def _statement_timeout_ms(self) -> str:
+        # Clamped as a float, before rounding: an infinite budget is a valid
+        # setting, and `round(inf)` raises.
+        budget_ms = min(float(_MAX_STATEMENT_TIMEOUT_MS), self._settings.query_timeout_s * 1000)
+        return str(max(1, round(budget_ms)))
+
+    def _run(
+        self, plan: QueryPlan, *, ef_search: int, semantic_query: str
+    ) -> tuple[list[_BranchRows], bool]:
+        """Every branch, in order, on one connection and in one transaction.
+
+        Returns the branches' rows, and whether the connection was cold.
+        """
+        results: list[_BranchRows] = []
+        ready = False
+        try:
+            with self._pool.connection() as conn, conn.transaction():
+                conn.execute(_SET_ATTEMPT_LIMITS, (str(ef_search), self._statement_timeout_ms))
+                conn.execute(_LOCK_LISTINGS)
+                index_oid = _require_brindle_index(
+                    conn.execute(_BRINDLE_INDEX_STATE, (BRINDLE_INDEX,)).fetchone()
+                )
+                ready = True
+                cold = _DECODED_INDEX.get(conn) != index_oid
+                with conn.cursor(row_factory=dict_row) as cursor:
+                    for query in plan.queries:
+                        started = time.perf_counter()
+                        rows = _fetch_branch(cursor, query)
+                        # The first ranked scan paid the decode, whatever a
+                        # later branch does.
+                        _DECODED_INDEX[conn] = index_oid
+                        results.append(_BranchRows(query, rows, _elapsed_ms(started)))
+        except psycopg.Error as exc:
+            total = len(plan.queries)
+            if not ready:
+                where = "before the first branch"
+            elif len(results) < total:
+                where = f"at branch {len(results) + 1} of {total}"
+            else:
+                where = "after every branch had run"
+            raise RetrievalError(
+                f"the search for {semantic_query!r} failed {where}; nothing from this "
+                f"attempt is returned: {exc}"
+            ) from exc
+        return results, cold

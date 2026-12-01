@@ -198,6 +198,73 @@ is capped (default 4). Past the cap, Scout falls back to a post-filter and
 **records in the attempt that it did**, because that weakens recall and a silent
 fallback would corrupt the evaluation.
 
+How much it weakens recall is not small. On the London index, three
+neighbourhoods by two room types (six branches, past the cap) asked for 100
+candidates and got **11**, while 5,276 listings match: the `= ANY` conditions run
+after a ranked scan that only ever returns `ef_search` rows from the whole city.
+Every recorded run gave the same 11, which is still not a measurement; the
+evaluation measures it.
+
+### The search path
+
+`scout.retrieval.search` runs a search: embed the semantic query, compose the
+branches above, run them, merge, record. The Retrieve node calls it with Parse's
+output and the `search_listings` tool calls it with the model's arguments, so it
+lives in the retrieval layer, which the tools may depend on, rather than beside
+the node, which they may not.
+
+- **One long-lived pool, grown only under real concurrency.** It opens with one
+  connection and grows towards `SCOUT_DB_POOL_SIZE` only while searches overlap.
+  psycopg's pool hands out connections first-in, first-out, so a pool opened at
+  full size would rotate a one-query-at-a-time caller through every connection,
+  paying the cold index decode on each and holding that many decoded copies. The
+  same rotation applies once a burst of overlapping searches *has* grown it:
+  later one-at-a-time searches alternate between those connections, each warming
+  its own copy, until the pool shrinks back by one connection every ten idle
+  minutes. psycopg's pool has no last-in-first-out mode to avoid that;
+  `Attempt.cold` marks each extra decode. Each checkout is checked with a round
+  trip, so a connection the server dropped is replaced instead of failing a
+  search.
+- **`brindle.ef_search` is set per attempt, transaction-locally.** A pooled
+  connection keeps session state, so a session-level `SET` would leak to the
+  next caller, and a lower value someone else left behind would quietly cap this
+  search. `set_config(..., true)` at the start of the attempt's transaction does
+  neither. A limit above `ef_search` is refused rather than silently cut short.
+  The same round trip sets `statement_timeout` to the query's wall-clock
+  budget. That is a backstop against a hung statement, not the query's clock:
+  each statement gets the whole budget, so a search of several branches can
+  still outlast what is left of it, and the loop that owns the clock has to
+  allow for that.
+- **Branches run sequentially**, on one connection, in that one transaction.
+  Running them concurrently would need a connection per branch, and each
+  connection decodes its own copy of the index: hundreds of megabytes for a few
+  milliseconds.
+- **The merge is deterministic.** Sorted by distance with ties broken on listing
+  id, each listing kept once at its smallest distance, truncated to the limit.
+- **A failure raises, never returns empty.** A database error in any branch
+  raises with the attempt's context and discards the branches that succeeded.
+  A search also refuses a table the Brindle index is not on, checked at startup
+  and again at the start of every attempt, since a reload drops the index under
+  a running process: the search would still return correct rows, from an exact
+  scan, and every number measured afterwards would be exact search under
+  Brindle's name. The attempt takes its lock on `listings` *before* that check,
+  so a `DROP INDEX` cannot land between the check and the first branch.
+
+A search returns `Candidate`s (the fields ranking and an answer need, lookups
+resolved to names) and one `Attempt`: the filters, each branch's real row count
+and latency, the post-filtered and NULL-excluding columns, whether it ran
+`cold` (the first search on its connection against this index, which paid
+the decode; a rebuild swapping a new index in makes it cold again), and
+the embedding and total time. A branch can return fewer rows than its limit while more listings
+match: on a selective filter Brindle's traversal finds fewer matches than asked
+for. On London two such searches returned 45 of 46 and 10 of 11 matching
+listings; the attempt records the real count, and `count_matches` is how the
+agent tells the two cases apart. Over three such runs the first search on a
+fresh connection took 227, 249 and 284 ms in the database and its warm repeat
+7 ms each time, which is the decode cost the pool exists to pay once. The pool still
+replaces each connection after an hour, so a long evaluation run meets cold
+searches again; `cold` is what lets it report them apart.
+
 ## 5. Schema
 
 `listings` holds one row per searchable unit. Its filterable columns are typed for
@@ -206,6 +273,16 @@ Brindle; its text columns are for display and for building `doc_text`.
 Nullability is load-bearing: **a NULL satisfies no comparison**, so `rating >= 4.5`
 silently excludes every listing with no rating. Parse and Check both have to know
 this, and the Answer node says so when a quality filter was applied.
+
+Column width is load-bearing too. `price_gbp`, `bathrooms`, `rating` and
+`location_score` are `float4`, and a Python float binds as `float8`: compared
+with one, the column is widened first, so a rating stored as 4.7 becomes
+4.69999981 and fails `rating >= 4.7`. On London that dropped all 577 listings
+rated exactly 4.70 from "4.7 or above". The filter mapping rounds a bound on a
+`float4` column to single precision before binding it, as the stored values
+were, and a test ties that column set to the table. Rounding in Python rather
+than casting with `::real` matters: the cast raises outside single precision's
+range, where the rounding saturates (a ceiling of 1e39 becomes infinity).
 
 Full column list: `migrations/0001_initial.sql`, which is the authority on the
 column types, on which columns are nullable and why, and on how much of the
