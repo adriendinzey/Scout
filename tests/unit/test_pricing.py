@@ -30,6 +30,27 @@ def test_unknown_model_raises_rather_than_reporting_zero() -> None:
         cost_usd("claude-not-a-model", Usage(input_tokens=10))
 
 
+def test_a_dated_snapshot_is_priced_as_its_alias() -> None:
+    # The API answers a request for the alias with the snapshot that served
+    # it. Pricing has to accept that, or every real call fails after billing.
+    usage = Usage(input_tokens=1_000_000, output_tokens=1_000_000)
+    assert cost_usd("claude-haiku-4-5-20251001", usage) == cost_usd("claude-haiku-4-5", usage)
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "claude-not-a-model-20251001",  # a date does not make an unknown model known
+        "claude-haiku-4-5-2025",  # not a snapshot date
+        "claude-haiku-4-5-20251001-extra",  # the date must end the ID
+        "claude-haiku-4",  # a prefix of a known alias is a different model
+    ],
+)
+def test_only_an_exact_snapshot_suffix_falls_back_to_the_alias(model: str) -> None:
+    with pytest.raises(UnknownModelError, match="no published rate"):
+        cost_usd(model, Usage(input_tokens=10))
+
+
 def test_usage_adds() -> None:
     total = Usage(input_tokens=1, output_tokens=2) + Usage(input_tokens=3, cache_read_tokens=4)
     assert total == Usage(input_tokens=4, output_tokens=2, cache_read_tokens=4)

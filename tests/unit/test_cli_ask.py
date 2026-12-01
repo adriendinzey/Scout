@@ -1,0 +1,499 @@
+"""`scout ask` from the outside: what it prints, and what it exits with.
+
+A CLI that prints an error and exits 0 breaks every script that wraps it, so
+each way a run can fail is asserted to exit non-zero with its reason on stderr
+and nothing on stdout -- `--json | jq` must see no output rather than half of
+one. The services are replaced by stand-ins (a scripted backend, a canned
+searcher), so the command runs end to end with no database, no encoder and no
+network.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import io
+import json
+import os
+import re
+import sys
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from typing import Any
+
+import psycopg
+import pytest
+import typer
+from psycopg_pool import PoolTimeout
+from typer.testing import CliRunner, Result
+
+from scout import cli
+from scout.config import Settings
+from scout.data.embed import EmbeddingError
+from scout.graph import build
+from scout.graph.parse import MAX_ATTEMPTS, Grounding, GroundingError
+from scout.graph.state import Services
+from scout.graph.trace import SCHEMA_VERSION
+from scout.llm import build_backend as real_build_backend
+from scout.llm.backend import LlmApiError, LlmBackend, LlmRequest, LlmResponse
+from scout.llm.fake_backend import FakeBackend, FakeTurn, error_turn, json_turn
+from scout.retrieval.filters import Filters
+from scout.retrieval.search import Attempt, Candidate, RetrievalError, SearchResult
+
+GROUNDING = Grounding(
+    city="London",
+    neighbourhoods={"Hackney": 7},
+    room_types={"Entire home/apt": 1},
+    property_types={"Entire rental unit": 4},
+    amenities=frozenset(),
+)
+REAL_BACKEND = Settings(  # type: ignore[call-arg]
+    _env_file=None, llm_backend="anthropic", anthropic_api_key="sk-test-not-a-real-key"
+)
+QUERY = "quiet flat in Hackney under 150"
+PARSE_BODY = {
+    "neighbourhoods": ["Hackney"],
+    "max_price": 150,
+    "semantic_query": "quiet flat",
+    "unsupported_constraints": [],
+}
+
+runner = CliRunner()
+
+
+def candidate(listing_id: int) -> Candidate:
+    return Candidate(
+        id=listing_id,
+        source_listing_id=listing_id,
+        name=f"Listing {listing_id}",
+        distance=0.5,
+        neighbourhood="Hackney",
+        room_type="Entire home/apt",
+        property_type="Entire rental unit",
+        latitude=51.5,
+        longitude=-0.1,
+        price_gbp=120.0,
+        accommodates=2,
+        bedrooms=1,
+        beds=1,
+        bathrooms=1.0,
+        minimum_nights=1,
+        rating=4.8,
+        location_score=4.9,
+        number_of_reviews=12,
+        instant_bookable=None,
+        host_is_superhost=False,
+    )
+
+
+class StubSearcher:
+    def __init__(self, rows: int = 2, error: Exception | None = None) -> None:
+        self.rows = rows
+        self.error = error
+
+    def search(self, filters: Filters, semantic_query: str) -> SearchResult:
+        if self.error is not None:
+            raise self.error
+        candidates = tuple(candidate(i) for i in range(1, self.rows + 1))
+        attempt = Attempt(
+            filters=filters,
+            semantic_query=semantic_query,
+            limit=100,
+            ef_search=100,
+            branches=(),
+            requested_branches=1,
+            fanout_capped=False,
+            post_filter_columns=(),
+            null_excluding_columns=(),
+            rows=len(candidates),
+            cold=False,
+            embed_ms=1.0,
+            latency_ms=5.0,
+        )
+        return SearchResult(candidates=candidates, attempt=attempt)
+
+
+class Stage:
+    """What the patched command did: whether the services opened, and with what."""
+
+    def __init__(self) -> None:
+        self.opened = False
+        self.closed = False
+
+
+def install(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    settings: Settings = REAL_BACKEND,
+    turns: tuple[FakeTurn, ...] = (json_turn(PARSE_BODY),),
+    searcher: StubSearcher | None = None,
+    open_error: Exception | None = None,
+    backend: LlmBackend | None = None,
+) -> Stage:
+    """Point `scout ask` at stand-ins for the settings, the backend and the services."""
+    stage = Stage()
+    chosen: LlmBackend = backend if backend is not None else FakeBackend(turns)
+
+    @contextmanager
+    def open_services(settings: Settings, backend: LlmBackend) -> Iterator[Services]:
+        stage.opened = True
+        if open_error is not None:
+            raise open_error
+        try:
+            yield Services(
+                settings=settings,
+                backend=backend,
+                grounding=GROUNDING,
+                retriever=searcher or StubSearcher(),
+            )
+        finally:
+            stage.closed = True
+
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(cli, "build_backend", lambda _settings: chosen)
+    monkeypatch.setattr(build, "open_services", open_services)
+    return stage
+
+
+def ask(*args: str) -> Result:
+    return runner.invoke(cli.app, ["ask", *args])
+
+
+# --- A run that completes ---------------------------------------------------------
+
+
+def test_a_completed_run_prints_the_trace_and_exits_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    stage = install(monkeypatch)
+
+    result = ask(QUERY)
+
+    assert result.exit_code == 0, result.output
+    assert "Parsed:      neighbourhoods=[Hackney], max_price=£150" in result.stdout
+    assert "Attempt 1:" in result.stdout
+    assert "Listing 1" in result.stdout
+    assert "Startup " in result.stdout.splitlines()[-1]
+    assert result.stderr == ""
+    assert stage.closed
+
+
+def test_json_prints_exactly_one_document_on_stdout(monkeypatch: pytest.MonkeyPatch) -> None:
+    install(monkeypatch)
+
+    result = ask(QUERY, "--json")
+
+    assert result.exit_code == 0, result.output
+    document = json.loads(result.stdout)
+    assert document["schema_version"] == SCHEMA_VERSION
+    assert document["query"] == QUERY
+    assert document["parse"]["filters"]["neighbourhoods"] == ["Hackney"]
+    assert [c["id"] for c in document["candidates"]] == [1, 2]
+
+
+def test_json_keeps_the_pound_sign_and_accents_readable(monkeypatch: pytest.MonkeyPatch) -> None:
+    install(monkeypatch)
+
+    result = ask("café near the canal under £150", "--json")
+
+    assert "café near the canal under £150" in result.stdout
+
+
+def test_no_match_is_a_completed_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    install(monkeypatch, searcher=StubSearcher(rows=0))
+
+    result = ask(QUERY)
+
+    assert result.exit_code == 0, result.output
+    assert "the search returned no listings" in result.stdout
+
+
+# --- Refused before anything loads ------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("flag", "milestone"),
+    [
+        (["--mode", "agent"], "M3"),
+        (["--mode", "fixed"], "M3"),
+        (["--no-relax"], "M3"),
+        (["--trace"], "M3.5"),
+    ],
+)
+def test_a_flag_whose_milestone_has_not_landed_exits_two(
+    monkeypatch: pytest.MonkeyPatch, flag: list[str], milestone: str
+) -> None:
+    stage = install(monkeypatch)
+
+    result = ask(QUERY, *flag)
+
+    assert result.exit_code == 2
+    assert f"lands in {milestone}" in result.stderr
+    assert result.stdout == ""
+    assert not stage.opened
+
+
+def test_a_configured_mode_that_has_not_landed_exits_two(monkeypatch: pytest.MonkeyPatch) -> None:
+    fixed = REAL_BACKEND.model_copy(update={"mode": "fixed"})
+    stage = install(monkeypatch, settings=fixed)
+
+    result = ask(QUERY)
+
+    assert result.exit_code == 2
+    assert "SCOUT_MODE=fixed is not implemented yet (lands in M3)" in result.stderr
+    assert not stage.opened
+
+
+def test_a_blank_query_exits_two(monkeypatch: pytest.MonkeyPatch) -> None:
+    stage = install(monkeypatch)
+
+    result = ask("   ")
+
+    assert result.exit_code == 2
+    assert "the query is empty" in result.stderr
+    assert not stage.opened
+
+
+def test_the_fake_backend_is_refused_before_the_encoder_loads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stage = install(monkeypatch, settings=Settings(_env_file=None, llm_backend="fake"))  # type: ignore[call-arg]
+
+    result = ask(QUERY)
+
+    assert result.exit_code == 1
+    assert "SCOUT_LLM_BACKEND is `fake`" in result.stderr
+    assert "SCOUT_LLM_BACKEND=anthropic" in result.stderr
+    assert result.stdout == ""
+    assert not stage.opened
+
+
+def test_a_missing_api_key_is_refused_before_the_encoder_loads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stage = install(monkeypatch)
+    no_key = Settings(_env_file=None, llm_backend="anthropic", anthropic_api_key=None)  # type: ignore[call-arg]
+    monkeypatch.setattr(cli, "get_settings", lambda: no_key)
+    # The real builder, so the refusal is the one a user would actually see.
+    monkeypatch.setattr(cli, "build_backend", real_build_backend)
+
+    result = ask(QUERY)
+
+    assert result.exit_code == 1
+    assert "ANTHROPIC_API_KEY is not set" in result.stderr
+    assert not stage.opened
+
+
+# --- A run that cannot complete ---------------------------------------------------
+
+OPEN_FAILURES: list[tuple[str, Exception, str]] = [
+    ("grounding", GroundingError("no snapshot is loaded"), "could not read the search vocabulary"),
+    ("pool", PoolTimeout("couldn't get a connection after 5.00 sec"), "database unreachable"),
+    (
+        "operational",
+        psycopg.OperationalError("connection refused"),
+        "database unreachable",
+    ),
+    ("encoder", EmbeddingError("needs the optional `embed` extra"), "could not load the embedding"),
+    (
+        "index",
+        RetrievalError("the Brindle index is not on the listings table"),
+        "the search path is not ready",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [(error, message) for _, error, message in OPEN_FAILURES],
+    ids=[name for name, _, _ in OPEN_FAILURES],
+)
+def test_a_service_that_cannot_open_exits_one_with_the_reason(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, message: str
+) -> None:
+    install(monkeypatch, open_error=error)
+
+    result = ask(QUERY, "--json")
+
+    assert result.exit_code == 1
+    assert message in result.stderr
+    assert str(error) in result.stderr
+    assert result.stdout == ""
+
+
+RUN_FAILURES: list[tuple[str, Callable[[], dict[str, Any]], str]] = [
+    (
+        "parse-invalid-twice",
+        lambda: {
+            "turns": tuple(json_turn({**PARSE_BODY, "min_rating": 9}) for _ in range(MAX_ATTEMPTS))
+        },
+        "parse failed",
+    ),
+    (
+        "api-error",
+        lambda: {
+            "turns": (error_turn(LlmApiError("overloaded", retryable=True, status_code=529)),)
+        },
+        "the call to Claude failed: overloaded",
+    ),
+    (
+        "search",
+        lambda: {"searcher": StubSearcher(error=RetrievalError("failed at branch 2 of 3"))},
+        "search failed: failed at branch 2 of 3",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("setup", "message"),
+    [(setup, message) for _, setup, message in RUN_FAILURES],
+    ids=[name for name, _, _ in RUN_FAILURES],
+)
+def test_a_run_that_fails_exits_one_and_prints_no_result(
+    monkeypatch: pytest.MonkeyPatch, setup: Callable[[], dict[str, Any]], message: str
+) -> None:
+    stage = install(monkeypatch, **setup())
+
+    result = ask(QUERY, "--json")
+
+    assert result.exit_code == 1
+    assert message in result.stderr
+    assert result.stdout == ""
+    assert stage.closed, "the services must be closed on the way out of a failed run"
+
+
+# --- What a failed run cost ---------------------------------------------------------
+
+
+def test_a_parse_rejected_twice_reports_both_billed_calls(monkeypatch: pytest.MonkeyPatch) -> None:
+    invalid = tuple(json_turn({**PARSE_BODY, "min_rating": 9}) for _ in range(MAX_ATTEMPTS))
+    install(monkeypatch, turns=invalid)
+
+    result = ask(QUERY)
+
+    assert result.exit_code == 1
+    assert re.search(r"spent \$0\.\d{4} on 2 calls to Claude before failing", result.stderr)
+
+
+def test_a_search_failure_after_parse_reports_the_parse_spend(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install(monkeypatch, searcher=StubSearcher(error=RetrievalError("statement timeout")))
+
+    result = ask(QUERY)
+
+    assert result.exit_code == 1
+    assert "on 1 call to Claude before failing" in result.stderr
+
+
+def test_a_call_that_was_never_billed_reports_no_spend(monkeypatch: pytest.MonkeyPatch) -> None:
+    install(monkeypatch, turns=(error_turn(LlmApiError("connection reset", retryable=True)),))
+
+    result = ask(QUERY)
+
+    assert result.exit_code == 1
+    assert "spent" not in result.stderr
+
+
+def test_a_parse_model_with_no_rate_is_refused_before_any_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unpriced = REAL_BACKEND.model_copy(update={"model_parse": "claude-unpriced-model"})
+    stage = install(monkeypatch, settings=unpriced)
+
+    result = ask(QUERY, "--json")
+
+    assert result.exit_code == 1
+    assert "SCOUT_MODEL_PARSE=claude-unpriced-model has no published rate" in result.stderr
+    assert result.stdout == ""
+    assert not stage.opened
+
+
+class RenamingBackend:
+    """Answers as the fake does, but names a different model as the one that served it."""
+
+    def __init__(self, served_by: str) -> None:
+        self.inner = FakeBackend([json_turn(PARSE_BODY)])
+        self.served_by = served_by
+
+    def complete(self, request: LlmRequest) -> LlmResponse:
+        return dataclasses.replace(self.inner.complete(request), model=self.served_by)
+
+
+def test_a_dated_snapshot_in_the_response_is_priced(monkeypatch: pytest.MonkeyPatch) -> None:
+    install(monkeypatch, backend=RenamingBackend("claude-haiku-4-5-20251001"))
+
+    result = ask(QUERY, "--json")
+
+    assert result.exit_code == 0, result.output
+    (call,) = json.loads(result.stdout)["usage"]["calls"]
+    assert call["model"] == "claude-haiku-4-5-20251001"
+    assert call["cost_usd"] > 0
+
+
+def test_a_served_model_with_no_rate_fails_cleanly(monkeypatch: pytest.MonkeyPatch) -> None:
+    install(monkeypatch, backend=RenamingBackend("claude-mystery-9"))
+
+    result = ask(QUERY, "--json")
+
+    assert result.exit_code == 1
+    assert "a call to Claude was billed but could not be priced" in result.stderr
+    assert "claude-mystery-9" in result.stderr
+    assert result.stdout == ""
+
+
+def test_an_interrupt_while_loading_says_nothing_was_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    install(monkeypatch, open_error=KeyboardInterrupt())
+
+    result = ask(QUERY)
+
+    assert result.exit_code == 130
+    assert "nothing was sent to Claude" in result.stderr
+    assert "spent" not in result.stderr
+
+
+def test_a_database_that_is_down_says_how_to_start_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    down = GroundingError("could not connect to read the parse vocabulary: connection refused")
+    down.__cause__ = psycopg.OperationalError("connection refused")
+    install(monkeypatch, open_error=down)
+
+    result = ask(QUERY)
+
+    assert result.exit_code == 1
+    assert "start the database with: docker compose up -d" in result.stderr
+
+
+def test_an_interrupt_after_parse_says_what_was_spent(monkeypatch: pytest.MonkeyPatch) -> None:
+    install(monkeypatch, searcher=StubSearcher(error=KeyboardInterrupt()))
+
+    result = ask(QUERY)
+
+    assert result.exit_code == 130
+    assert "interrupted" in result.stderr
+    assert re.search(r"spent at least \$0\.\d{4} on 1 call to Claude", result.stderr)
+    assert "a call in flight when interrupted may also have been billed" in result.stderr
+
+
+def test_a_reader_that_stops_early_ends_the_command_without_a_traceback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    read_end, write_end = os.pipe()
+    os.close(read_end)
+    closed_pipe = io.TextIOWrapper(io.FileIO(write_end, mode="w"), encoding="utf-8")
+    monkeypatch.setattr(sys, "stdout", closed_pipe)
+
+    with pytest.raises(typer.Exit) as exited:
+        cli._emit("x" * 100_000)
+
+    assert exited.value.exit_code == 141
+    closed_pipe.write("the interpreter's last flush must not raise either")
+    closed_pipe.flush()
+
+
+def test_output_is_utf8_whatever_the_locale(monkeypatch: pytest.MonkeyPatch) -> None:
+    buffer = io.BytesIO()
+    ascii_stdout = io.TextIOWrapper(buffer, encoding="ascii")
+    monkeypatch.setattr(sys, "stdout", ascii_stdout)
+
+    cli._write_utf8()
+    print("£147/night · Café")
+    ascii_stdout.flush()
+
+    assert buffer.getvalue().decode("utf-8") == "£147/night · Café\n"

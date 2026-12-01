@@ -6,7 +6,11 @@ answers "is my environment actually working?" without needing either.
 
 from __future__ import annotations
 
+import codecs
+import io
+import json
 import logging
+import os
 import sys
 import time
 from typing import Annotated
@@ -35,6 +39,12 @@ from scout.data.embed import (
 from scout.data.index import IndexBuildError, build_indexes, format_bytes
 from scout.data.load import LoadError, load_data
 from scout.data.migrate import MigrationError, run_migrations
+from scout.graph.parse import GroundingError, ParseError
+from scout.graph.state import RunResult
+from scout.graph.trace import LookupNames, render_trace, run_to_json
+from scout.llm import LlmError, UsageAccumulator, build_backend
+from scout.llm.pricing import UnknownModelError, rate_for
+from scout.retrieval.search import RetrievalError
 
 app = typer.Typer(
     name="scout",
@@ -125,17 +135,128 @@ def _check_database(settings: Settings) -> bool:
     return ok
 
 
+# Exit codes for `scout ask`, so a script wrapping it can tell the cases apart.
+# 0 is a run that completed -- including one that returned nothing, which is a
+# result. 1 is a run that could not complete. 2 is the command asked for
+# something it cannot do: a blank query, or a mode or flag whose milestone has
+# not landed. 130 is an interrupt, and 141 a reader that closed the pipe before
+# the output was written, as a process killed by SIGPIPE would report.
+_EXIT_FAILED = 1
+_EXIT_USAGE = 2
+_EXIT_INTERRUPTED = 130
+_EXIT_BROKEN_PIPE = 141
+
+
+def _fail(message: str, *, hint: str | None = None, code: int = _EXIT_FAILED) -> typer.Exit:
+    """Say what failed on stderr, and return the exit to raise.
+
+    stdout stays empty, so `--json | jq` sees no output instead of half of one.
+    """
+    typer.secho(message, fg=typer.colors.RED, err=True)
+    if hint:
+        typer.secho(hint, err=True)
+    return typer.Exit(code=code)
+
+
+def _spent(usage: UsageAccumulator, *, interrupted: bool = False) -> str | None:
+    """What a failed run had already been billed, so a failure is not mistaken for free.
+
+    An interrupt can land while a call is in flight -- billed by the API, never
+    recorded here -- so then the figure is a floor, and says so.
+    """
+    calls = usage.call_count
+    if interrupted:
+        recorded = f"${usage.total_cost_usd:.4f} on {calls} call{'' if calls == 1 else 's'}"
+        return (
+            f"spent at least {recorded} to Claude; a call in flight when interrupted "
+            f"may also have been billed"
+        )
+    if not calls:
+        return None
+    return (
+        f"spent ${usage.total_cost_usd:.4f} on {calls} call{'' if calls == 1 else 's'} "
+        f"to Claude before failing"
+    )
+
+
+def _refuse_an_unusable_backend(settings: Settings) -> None:
+    """Refuse, before anything loads or is billed, a run that cannot finish.
+
+    The fake answers only what a test scripted, so a real query would fail at
+    Parse after the encoder had loaded, for nothing. A model with no rate
+    would be billed and then fail to be priced, on every query.
+    """
+    if settings.llm_backend == "fake":
+        raise _fail(
+            "scout ask needs Claude to parse the query, and SCOUT_LLM_BACKEND is `fake`, "
+            "which only answers calls a test has scripted",
+            hint=(
+                "set SCOUT_LLM_BACKEND=anthropic and ANTHROPIC_API_KEY to run a real query; "
+                "each query makes one paid Parse call"
+            ),
+        )
+    if settings.anthropic_api_key is None:
+        raise _fail(
+            "ANTHROPIC_API_KEY is not set, and scout ask needs it to parse the query",
+            hint="set it in the environment or in .env; it is never committed",
+        )
+    try:
+        rate_for(settings.model_parse)
+    except UnknownModelError as exc:
+        raise _fail(
+            f"SCOUT_MODEL_PARSE={settings.model_parse} has no published rate, so its calls "
+            f"would be billed and then could not be priced",
+            hint="use a model in RATES (src/scout/llm/pricing.py), or add its rate there",
+        ) from exc
+
+
+def _write_utf8() -> None:
+    """Print the run as UTF-8 whatever the locale says.
+
+    Listing names are written in every script, and the output carries "£";
+    a pipe with an ASCII or cp1252 encoding would raise after the run had been
+    paid for. JSON consumers expect UTF-8 anyway.
+    """
+    stdout = sys.stdout
+    if isinstance(stdout, io.TextIOWrapper) and codecs.lookup(stdout.encoding).name != "utf-8":
+        stdout.reconfigure(encoding="utf-8")
+
+
+def _emit(text: str) -> None:
+    """Write the run to stdout, as UTF-8, and survive a reader that stops early.
+
+    `scout ask --json | head` closes the pipe after a run that has been paid
+    for. That is the reader's choice, not a failure worth a traceback; stdout
+    is pointed at /dev/null so the interpreter's own final flush stays quiet,
+    as the Python documentation recommends for SIGPIPE.
+    """
+    _write_utf8()
+    try:
+        print(text)
+        sys.stdout.flush()
+    except BrokenPipeError as exc:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        os.close(devnull)
+        raise typer.Exit(code=_EXIT_BROKEN_PIPE) from exc
+
+
 @app.command()
 def ask(
     query: Annotated[str, typer.Argument(help="What you are looking for, in plain English.")],
     mode: Annotated[
-        str,
+        str | None,
         typer.Option(
             "--mode",
-            help="agent: Claude chooses which tool to call. fixed: the hardcoded path.",
+            help=(
+                "agent: Claude chooses which tool to call. fixed: the hardcoded path. "
+                "Lands in M3; until then a query is parsed and searched once."
+            ),
         ),
-    ] = "agent",
-    json_output: Annotated[bool, typer.Option("--json", help="Machine-readable output.")] = False,
+    ] = None,
+    json_output: Annotated[
+        bool, typer.Option("--json", help="Print the run as JSON (documented, versioned shape).")
+    ] = False,
     trace: Annotated[
         bool,
         typer.Option("--trace", help="Print the step table: latency, tokens, and cost per step."),
@@ -147,9 +268,106 @@ def ask(
         ),
     ] = False,
 ) -> None:
-    """Search listings with a natural-language request."""
-    del query, mode, json_output, trace, no_relax
-    raise NotImplementedYetError("scout ask", "M2")
+    """Search listings with a natural-language request.
+
+    Parses the request into filters and a semantic query with one call to
+    Claude, runs one filtered search on the Brindle index, and prints the
+    candidates and the trace. Exits 0 when the run completes, including when
+    nothing came back; 1 when it could not; 2 for a blank query or a mode or flag
+    that is not implemented yet; 130 when interrupted while the run is loading or
+    running; 141 when the reader closes the pipe early.
+    """
+    # Refused before anything loads: silently ignoring a flag would print a
+    # run that is not the one asked for.
+    if mode is not None:
+        raise NotImplementedYetError("--mode", "M3")
+    if no_relax:
+        raise NotImplementedYetError("--no-relax", "M3")
+    if trace:
+        raise NotImplementedYetError("--trace", "M3.5")
+    if not query.strip():
+        raise _fail("the query is empty; say what you are looking for", code=_EXIT_USAGE)
+
+    settings = get_settings()
+    if settings.mode != "agent":
+        # The configured default, not a flag, but asking for it is just as
+        # explicit -- and `scout doctor` reports it as the mode in force.
+        raise NotImplementedYetError(f"SCOUT_MODE={settings.mode}", "M3")
+    _refuse_an_unusable_backend(settings)
+    backend = build_backend(settings)
+
+    # Imported here rather than at the top: LangGraph costs most of a second to
+    # import, and `scout doctor` or `scout version` should not pay for it.
+    from scout.graph.build import build_graph, open_services, run_query
+
+    usage = UsageAccumulator()
+    result: RunResult | None = None
+    startup_ms: float | None = None
+    started = time.perf_counter()
+    try:
+        with open_services(settings, backend) as services:
+            startup_ms = (time.perf_counter() - started) * 1000.0
+            result = run_query(build_graph(), query, services, usage=usage)
+    except UnknownModelError as exc:
+        # A KeyError, so it gets its own clause. The configured model was
+        # checked before the call; this is the API naming one the table lacks.
+        raise _fail(
+            f"a call to Claude was billed but could not be priced: {exc.args[0]}",
+            hint="add the model to RATES in src/scout/llm/pricing.py",
+        ) from exc
+    except GroundingError as exc:
+        # The first connection the command makes, so a database that is down
+        # surfaces here rather than at the pool.
+        unreachable = isinstance(exc.__cause__, psycopg.OperationalError)
+        raise _fail(
+            f"could not read the search vocabulary: {exc}",
+            hint=(
+                "start the database with: docker compose up -d"
+                if unreachable
+                else "check with: scout doctor"
+            ),
+        ) from exc
+    except EmbeddingError as exc:
+        raise _fail(f"could not load the embedding model: {exc}") from exc
+    except ParseError as exc:
+        raise _fail(f"parse failed: {exc}", hint=_spent(usage)) from exc
+    except LlmError as exc:
+        raise _fail(f"the call to Claude failed: {exc}", hint=_spent(usage)) from exc
+    except RetrievalError as exc:
+        if usage.call_count == 0:
+            # Raised while the services opened -- the index check or the
+            # lookups -- before any query was parsed: nothing was searched or spent.
+            raise _fail(
+                f"the search path is not ready: {exc}",
+                hint=(
+                    "check with: scout doctor. If the Brindle index is missing, "
+                    "build it with: scout data index"
+                ),
+            ) from exc
+        raise _fail(f"search failed: {exc}", hint=_spent(usage)) from exc
+    except psycopg.Error as exc:
+        # Every query inside reports its own failure and the pool's close never
+        # raises, so this is the pool failing to open.
+        raise _fail(
+            f"database unreachable: {exc}", hint="start it with: docker compose up -d"
+        ) from exc
+    except KeyboardInterrupt as exc:
+        if result is None:
+            typer.secho("interrupted", err=True)
+            if startup_ms is None:
+                # Still loading: the graph had not started, so no request was sent.
+                typer.secho("nothing was sent to Claude", err=True)
+            else:
+                typer.secho(_spent(usage, interrupted=True) or "", err=True)
+            raise typer.Exit(code=_EXIT_INTERRUPTED) from exc
+        # The run had finished and been paid for; only the clean-up was cut short.
+        typer.secho("interrupted while closing the connection pool; the run had finished", err=True)
+
+    names = LookupNames.from_grounding(services.grounding)
+    if json_output:
+        _emit(json.dumps(run_to_json(result, names), indent=2, ensure_ascii=False))
+    else:
+        _emit(render_trace(result, names, startup_ms=startup_ms))
 
 
 @app.command()

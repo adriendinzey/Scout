@@ -1,0 +1,122 @@
+"""What a run carries from node to node, and what it runs with.
+
+Two things are kept apart on purpose:
+
+- **The state** (:class:`ScoutState`) is data: the query, what Parse understood,
+  every search attempt and its candidates. It is what the trace renders and what
+  the evaluation measures, so nothing goes on it that is not a record of the run.
+- **The context** (:class:`RunContext`) is what the nodes *use*: the model
+  backend, the parse vocabulary, the search path, the settings, and the
+  accumulator this run's calls are priced into. LangGraph passes it to each node
+  alongside the state. A connection pool is not a fact about a run, and keeping
+  it off the state is what lets the state be printed, compared and stored.
+
+The state already carries ``tool_calls`` and ``stop_reason`` although the
+two-node graph never sets them. The agent loop and the fixed path slot in by
+writing to them, rather than by reshaping a state every consumer reads.
+"""
+
+from __future__ import annotations
+
+import operator
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Annotated, Any, Literal, Required, TypedDict
+
+from scout.config import Settings
+from scout.graph.parse import Grounding, ParseResult
+from scout.graph.retrieve import Searcher
+from scout.llm.backend import LlmBackend
+from scout.llm.usage import UsageAccumulator
+from scout.retrieval.search import Attempt, Candidate
+
+#: Why a run's loop ended. Anything but ``finished`` is a limit or a failure,
+#: and the answer has to say so. Named apart from :data:`scout.llm.StopReason`,
+#: which is why one *model turn* ended.
+RunStopReason = Literal[
+    "finished", "tool_budget", "search_budget", "cost_ceiling", "timeout", "error"
+]
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCall:
+    """One tool the agent asked for, with the arguments it chose.
+
+    Nothing records one yet: the two-node graph has no agent. The type is here
+    so the state's shape is settled before the loop lands; the loop adds what it
+    needs to record per call -- what came back, how long it took, any error.
+    """
+
+    name: str
+    arguments: Mapping[str, Any]
+
+
+class ScoutState(TypedDict, total=False):
+    """One run of the graph. Only ``query`` is supplied; the nodes write the rest.
+
+    ``attempts`` and ``tool_calls`` accumulate: a node returns the new entries
+    and LangGraph appends them, so a node that searches again adds an attempt
+    instead of replacing the history the evaluation reads.
+    """
+
+    query: Required[str]
+    #: Parse's output: filters, semantic query, unsupported asks, raw responses.
+    parsed: ParseResult
+    #: Wall-clock time Parse took, retries included.
+    parse_ms: float
+    #: The latest search's candidates, ranked. Empty is a result, not a failure.
+    candidates: tuple[Candidate, ...]
+    #: Every search, in order, with its real per-branch counts and latencies.
+    attempts: Annotated[list[Attempt], operator.add]
+    tool_calls: Annotated[list[ToolCall], operator.add]
+    #: ``None`` until a loop ends; the two-node graph has no loop to end.
+    stop_reason: RunStopReason | None
+
+
+@dataclass(frozen=True)
+class Services:
+    """What every run in a process shares: built once, used by every query.
+
+    The retriever holds a connection pool whose connections each decode the
+    index once, and the encoder takes seconds to load, so neither may be built
+    per query. ``retriever`` is anything that can search; the real one is
+    :class:`scout.retrieval.search.Retriever`.
+    """
+
+    settings: Settings
+    backend: LlmBackend
+    grounding: Grounding
+    retriever: Searcher
+
+
+@dataclass(frozen=True)
+class RunContext:
+    """One run's context: the shared services, and this run's own accumulator.
+
+    The accumulator is per run because a run's cost is reported per query, and
+    the per-query cost ceiling the agent loop will enforce reads it. One shared
+    across queries would charge every query for all the ones before it.
+    """
+
+    services: Services
+    usage: UsageAccumulator
+
+
+@dataclass(frozen=True)
+class RunResult:
+    """A completed run: the final state's records, what it cost, how long it took.
+
+    What the trace renders and ``--json`` serializes. Built from the final state
+    by :func:`scout.graph.build.run_query`, so it only exists for a run that
+    finished; a run that failed raised instead.
+    """
+
+    query: str
+    parsed: ParseResult
+    candidates: tuple[Candidate, ...]
+    attempts: tuple[Attempt, ...]
+    tool_calls: tuple[ToolCall, ...]
+    stop_reason: RunStopReason | None
+    usage: UsageAccumulator
+    parse_ms: float
+    elapsed_ms: float
