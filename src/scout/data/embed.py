@@ -61,9 +61,9 @@ SELECT count(*) FROM listings WHERE embedding IS NULL AND doc_text IS NOT NULL
 # FOR UPDATE claims the batch for as long as it is being encoded, so the
 # document cannot change between being read and its vector being stored, and
 # a second run cannot encode the same rows. SKIP LOCKED means this step never
-# waits on a lock: a row a running load or `scout data docs` holds is passed
+# waits on a row lock: a row a running load or `scout data docs` holds is passed
 # over, counted as still missing at the end, and picked up by the next run. A
-# step that never waits on a lock is never half of a deadlock, so it cannot
+# step that never waits on a row lock is never half of a deadlock, so it cannot
 # abort the load either.
 _NEXT_BATCH: Final = """
 SELECT id, doc_text
@@ -256,6 +256,15 @@ class EmbedReport:
         """Listings embedded per second of encoding and writing."""
         return self.embedded / self.elapsed_s if self.elapsed_s > 0 else 0.0
 
+    @property
+    def complete(self) -> bool:
+        """Every listing has a vector, and there was at least one listing.
+
+        "Nothing missing" out of nothing is not success: it is embed run before
+        load, and the index build after it would index an empty table.
+        """
+        return self.listings > 0 and self.missing == 0
+
 
 def embed_listings(
     conn: Connection,
@@ -332,7 +341,8 @@ def embed_listings(
                 counts = cur.fetchone()
     except psycopg.Error as exc:
         raise EmbeddingError(
-            f"writing embeddings failed after {embedded:,} listings (re-run to resume): {exc}"
+            f"the database refused the embed step after {embedded:,} listings were "
+            f"embedded (re-run to resume): {exc}"
         ) from exc
     if counts is None:  # count(*) always returns a row; this is for mypy
         raise EmbeddingError("counting the listings still missing an embedding returned no row")

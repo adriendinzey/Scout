@@ -407,9 +407,9 @@ def data_embed() -> None:
     wall_s = time.monotonic() - command_start
 
     if report.listings == 0:
-        # Nothing missing out of nothing is not success: embed ran before load.
-        typer.secho("no listings to embed: run `scout data load` first", fg=typer.colors.RED)
-        raise typer.Exit(code=1)
+        typer.secho(
+            "no listings to embed: run `scout data load` first", fg=typer.colors.RED, err=True
+        )
     print(f"embedded {report.embedded:,} listings in {report.batches:,} batches")
     if report.embedded:
         print(f"  model load : {format_duration(report.model_load_s)}")
@@ -433,6 +433,9 @@ def data_embed() -> None:
                 "re-run `scout data embed`",
                 err=True,
             )
+    # One rule for success, tested in the pure layer: the messages above are
+    # what a person reads, this is what a script or the index build trusts.
+    if not report.complete:
         raise typer.Exit(code=1)
     typer.secho(f"all {report.listings:,} listings have an embedding", fg=typer.colors.GREEN)
 

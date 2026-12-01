@@ -18,6 +18,7 @@ from scout.data import embed as embed_module
 from scout.data.embed import (
     NORM_TOLERANCE,
     EmbeddingError,
+    EmbedReport,
     Progress,
     check_vectors,
     format_duration,
@@ -193,3 +194,33 @@ class TestTheEncoderWrapper:
 
         with pytest.raises(EmbeddingError, match=r"listing 42's vector has norm 5\.0000"):
             embed_module._encode(OneBad(), [41, 42, 44], ["a", "b", "c"], DIMS)
+
+
+def report(*, listings: int, missing: int, missing_document: int = 0) -> EmbedReport:
+    return EmbedReport(
+        embedded=listings - missing,
+        batches=1,
+        model_load_s=0.0,
+        elapsed_s=1.0,
+        listings=listings,
+        missing=missing,
+        missing_document=missing_document,
+    )
+
+
+class TestWhatCountsAsDone:
+    """The CLI exits non-zero unless `complete`; a partial run must never pass."""
+
+    def test_every_listing_embedded_is_complete(self) -> None:
+        assert report(listings=92_633, missing=0).complete
+
+    def test_one_listing_without_a_vector_is_not(self) -> None:
+        # It would be silently absent from every ranked scan.
+        assert not report(listings=92_633, missing=1).complete
+
+    def test_a_listing_with_no_document_is_not(self) -> None:
+        assert not report(listings=10, missing=1, missing_document=1).complete
+
+    def test_an_empty_table_is_not(self) -> None:
+        # Nothing missing out of nothing: embed ran before load.
+        assert not report(listings=0, missing=0).complete

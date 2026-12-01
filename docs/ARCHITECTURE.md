@@ -375,8 +375,8 @@ fresh interpreter.
   claimed with `SELECT … FOR UPDATE SKIP LOCKED`, encoded, staged with `COPY`,
   and written with one `UPDATE`, all in one transaction. The document therefore
   cannot change between being read and its vector being stored, and a second,
-  overlapping run never encodes the same rows. The step never waits on a lock,
-  so it can never be half of a deadlock. A row that a running load holds is
+  overlapping run never encodes the same rows. The step never waits on a row lock,
+  so it can never be half of a deadlock with a load. A row that a running load holds is
   skipped, reported as missing, and embedded by the next run. A batch that was
   interrupted before its commit is encoded again on resume; nothing from it was
   stored.
