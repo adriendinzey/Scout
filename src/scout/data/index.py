@@ -404,11 +404,22 @@ def check_brindle_plan(plan: PlanNode, text: str) -> None:
 
 
 def check_pgvector_plan(plan: PlanNode, text: str) -> None:
-    """The baseline query reaches the HNSW index rather than scanning exactly."""
-    if not _scans_of(plan, PGVECTOR_INDEX):
+    """The baseline query reaches the HNSW index, and its ranking comes from it.
+
+    The filter is applied after this scan -- that is the post-filter baseline
+    -- but the distance ordering has to be the index's: an index used only to
+    fetch rows that are then sorted is exact search under another name.
+    """
+    scans = _scans_of(plan, PGVECTOR_INDEX)
+    if not scans:
         raise IndexBuildError(
             f"the pgvector baseline query did not use {PGVECTOR_INDEX}; a sequential "
             f"scan would make the baseline exact search under another name:\n{text}"
+        )
+    if "Order By" not in scans[0]:
+        raise IndexBuildError(
+            f"the pgvector baseline query used {PGVECTOR_INDEX} but not for its distance "
+            f"ordering:\n{text}"
         )
 
 
@@ -627,6 +638,11 @@ class _Pending:
     # The rows this build read, under its own lock. Each build counts its own:
     # writers may run between the two builds.
     rows_indexed: int
+    # Read back from the server inside the build's transaction, not copied
+    # from the constants that asked for them: the record states what the
+    # build ran with, so a lost set_config cannot leave a claim behind.
+    maintenance_work_mem: str
+    parallel_workers: int
 
 
 def _build_beside(
@@ -678,6 +694,13 @@ def _build_beside(
             "set_config('max_parallel_maintenance_workers', %s, true)",
             (MAINTENANCE_WORK_MEM, str(PARALLEL_WORKERS)),
         )
+        applied = _one_row(
+            conn.execute(
+                "SELECT current_setting('maintenance_work_mem'), "
+                "current_setting('max_parallel_maintenance_workers')::int4"
+            ).fetchone(),
+            "the build settings",
+        )
         columns = key_columns(checked)
         on_stage(
             f"building {index_name} ({access_method}, {len(columns)} key column"
@@ -694,6 +717,8 @@ def _build_beside(
         build_seconds=build_seconds,
         extension_version=version,
         rows_indexed=checked.listings,
+        maintenance_work_mem=str(applied[0]),
+        parallel_workers=int(str(applied[1])),
     )
     return pending, checked
 
@@ -987,8 +1012,8 @@ def _build_both(
             ef_construction=EF_CONSTRUCTION,
             ef_search=ef_search,
             dims=dims,
-            maintenance_work_mem=MAINTENANCE_WORK_MEM,
-            parallel_workers=PARALLEL_WORKERS,
+            maintenance_work_mem=pending.maintenance_work_mem,
+            parallel_workers=pending.parallel_workers,
             rows_indexed=pending.rows_indexed,
             build_seconds=pending.build_seconds,
             size_bytes=size_bytes,

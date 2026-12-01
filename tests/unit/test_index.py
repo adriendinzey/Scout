@@ -166,6 +166,7 @@ class TestDdl:
         assert (M, EF_CONSTRUCTION) == (16, 64)
 
     def test_the_baseline_is_single_threaded_like_brindle(self) -> None:
+        """The constant asked for; the integration test checks what the server ran."""
         assert PARALLEL_WORKERS == 0
 
     def test_the_baseline_indexes_the_brindle_vector_cast_to_pgvector(self) -> None:
@@ -252,6 +253,10 @@ class TestPlanChecks:
             f"        Index Cond: {CONDITION[1]}",
             f"        Order By: {ORDER[1]}",
         ]
+
+    def test_a_baseline_sorted_after_its_index_is_refused(self) -> None:
+        with pytest.raises(IndexBuildError, match="not for its distance ordering"):
+            check_pgvector_plan(_plan(index=PGVECTOR_INDEX), "plan")
 
     def test_a_baseline_on_its_index_passes(self) -> None:
         check_pgvector_plan(_plan(ORDER, index=PGVECTOR_INDEX), "plan")

@@ -414,7 +414,8 @@ in `index_builds` (`migrations/0004`). The code is `src/scout/data/index.py`.
   catch is that a query has to spell the expression exactly. Any other spelling
   plans an exact scan, and the baseline then looks perfect.
   `pgvector_embedding(dims)` is the only place the expression is written, and
-  the build fails unless a filtered baseline query reaches the index.
+  the command exits non-zero unless a filtered baseline query is ranked by the
+  index.
 - **The same parameters for both.** Both indexes use `m = 16` and
   `ef_construction = 64`. Both builds are single-threaded, and pgvector is held
   to `max_parallel_maintenance_workers = 0` to match. Both run with
@@ -464,19 +465,20 @@ in `index_builds` (`migrations/0004`). The code is `src/scout/data/index.py`.
   the build. Left alone, pgvector would search at its default of 40 while Brindle
   searched at 100. pgvector accepts 1 to 1000, so the build refuses a larger
   value before it builds anything.
-- **It checks its own result.** After both builds, the command explains a
+- **It checks its own result.** After the swap, the command explains a
   filtered query on the real table, as a JSON plan tree. It exits non-zero
   unless the Brindle scan node carries every filter column in its own
   `Index Cond`, with no `Filter` and with the distance `Order By`, and unless
-  the baseline query uses the HNSW index.
+  the baseline query is ranked by the HNSW index. The new pair is already live
+  by then, and a failed check says so.
 
 Measured on the 2026-06-19 London snapshot (92,633 listings, 384 dimensions, 8
-CPU cores, both builds single-threaded), over five complete builds. The ranges
+CPU cores, both builds single-threaded), over six complete builds. The ranges
 are run-to-run spread, not separate configurations:
 
 | Index | Key columns | Build | Size |
 |---|---|---|---|
-| `listings_embedding_brindle` (Brindle 0.0.1 @ `025b1315`) | 30 | 5m26s – 5m59s | 183.7 MiB |
+| `listings_embedding_brindle` (Brindle 0.0.1 @ `025b1315`) | 30 | 5m25s – 5m59s | 183.7 MiB |
 | `listings_embedding_hnsw` (pgvector 0.8.0) | 1 | 41s – 46s | 180.8 MiB |
 
 Brindle builds about 8× slower than pgvector on the same graph parameters. It

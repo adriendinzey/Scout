@@ -197,7 +197,7 @@ Notable changes to Scout. Format loosely follows
   record in the new `index_builds` table (`migrations/0004`). The command then
   explains a filtered query on the real table and exits non-zero unless the
   Brindle scan node carries the filter as `Index Cond`. On the London snapshot,
-  over five builds, Brindle took 5m26s–5m59s at 183.7 MiB and pgvector 41s–46s
+  over six builds, Brindle took 5m25s–5m59s at 183.7 MiB and pgvector 41s–46s
   at 180.8 MiB, on 8 CPU cores.
 - `SCOUT_EF_SEARCH` is capped at 1000, the most `hnsw.ef_search` accepts, since
   the pgvector baseline is queried at the same value as Brindle.

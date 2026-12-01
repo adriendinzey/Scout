@@ -168,6 +168,11 @@ def test_both_indexes_are_built_recorded_and_used(listings: Connection) -> None:
         (BRINDLE_INDEX, "brindle", 30, M, EF_CONSTRUCTION, EF_SEARCH, DIMS, 0, LISTINGS),
         (PGVECTOR_INDEX, "hnsw", 1, M, EF_CONSTRUCTION, EF_SEARCH, DIMS, 0, LISTINGS),
     ]
+    # Read back from the server, so these fail if the build stops setting them.
+    applied = listings.execute(
+        "SELECT DISTINCT maintenance_work_mem, parallel_workers FROM index_builds"
+    ).fetchall()
+    assert applied == [("2GB", 0)]
     for row in recorded:
         build_seconds, size_bytes = row[9], row[10]
         assert isinstance(build_seconds, float) and build_seconds >= 0
