@@ -12,6 +12,7 @@ from typing import Annotated
 
 import psycopg
 import typer
+from psycopg.rows import TupleRow
 
 from scout import __version__
 from scout.config import Settings, get_settings
@@ -21,6 +22,7 @@ from scout.data.amenities import (
     read_amenity_report,
     render_report,
 )
+from scout.data.document import DocumentError, read_document, write_documents
 from scout.data.load import LoadError, load_data
 from scout.data.migrate import MigrationError, run_migrations
 
@@ -196,6 +198,7 @@ def data_load(
         f"{report.room_types} room types, {report.property_types} property types "
         f"({report.property_types_collapsed} collapsed), {report.amenities:,} amenities"
     )
+    print(f"  documents      : {report.documents_changed:,} rewritten")
 
 
 @data_app.command("amenities")
@@ -274,6 +277,76 @@ def data_amenities(
         # commit the context manager performs on the way out.
         typer.secho(f"could not commit the amenity columns: {exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
+
+
+def _connect(settings: Settings) -> psycopg.Connection[TupleRow]:
+    """Open the configured database, or exit with the reason and the fix."""
+    try:
+        return psycopg.connect(settings.database_url, connect_timeout=5)
+    except psycopg.Error as exc:
+        typer.secho(f"database unreachable: {exc}", fg=typer.colors.RED, err=True)
+        typer.secho("start it with: docker compose up -d", err=True)
+        raise typer.Exit(code=1) from exc
+
+
+@data_app.command("docs")
+def data_docs() -> None:
+    """Rebuild every listing's document text, clearing the embedding of any that changed.
+
+    `scout data load` already does this as its last step. This is for a database
+    loaded before the template existed, or after the template changes.
+    """
+    settings = get_settings()
+    try:
+        with _connect(settings) as conn, conn.transaction():
+            report = write_documents(conn)
+    except DocumentError as exc:
+        typer.secho(f"documents failed: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    except psycopg.Error as exc:
+        typer.secho(f"could not commit the documents: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    print(f"built {report.listings:,} listing documents")
+    print(f"  rewritten      : {report.changed:,} (their embeddings cleared)")
+    print(f"  no reviews     : {report.without_reviews:,}")
+    print(f"  no description : {report.without_description:,}")
+    print(f"  longest        : {report.longest_words} words")
+
+
+@data_app.command("show-doc")
+def data_show_doc(
+    listing_id: Annotated[
+        # listings.id is int4: an id past its range is simply not a listing,
+        # and saying so beats a database error about integer types.
+        int, typer.Argument(help="Scout's listing id (listings.id).", min=1, max=2**31 - 1)
+    ],
+) -> None:
+    """Print the document Scout embeds for one listing, and whether it is stored."""
+    settings = get_settings()
+    try:
+        with _connect(settings) as conn:
+            document = read_document(conn, listing_id)
+    except DocumentError as exc:
+        typer.secho(f"show-doc failed: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    if document is None:
+        typer.secho(f"no listing has id {listing_id}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+
+    print(document.built)
+    # The status goes to stderr, so stdout is exactly the document and can be
+    # piped into a tokenizer or a diff.
+    words = len(document.built.split())
+    if document.stored is None:
+        status, colour = "not stored yet: run `scout data docs`", typer.colors.YELLOW
+    elif document.stored == document.built:
+        status, colour = "stored copy matches", typer.colors.GREEN
+    else:
+        status, colour = "stored copy is stale: run `scout data docs`", typer.colors.YELLOW
+    reviews = len(document.reviews)
+    summary = f"{words} words, {reviews} review{'' if reviews == 1 else 's'}; {status}"
+    typer.secho(f"\n-- {summary}", fg=colour, err=True)
 
 
 @data_app.command("embed")

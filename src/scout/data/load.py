@@ -45,6 +45,7 @@ from psycopg.rows import TupleRow
 
 from scout.config import Settings
 from scout.data.amenities import AmenityError, backfill_amenity_columns
+from scout.data.document import DocumentError, write_documents
 from scout.data.parsers import (
     INT8,
     OTHER_PROPERTY_TYPE,
@@ -136,12 +137,13 @@ CREATE TEMP TABLE reviews_staging (
 ) ON COMMIT DROP
 """
 
-# The upsert. Everything but the upstream id is overwritten, and doc_text and
-# the embedding are dropped when an input to the embedded document changed --
-# an embedding of text that no longer exists is worse than no embedding at all,
-# because nothing downstream can tell that it is stale. This covers the listing
-# side of the document only; review text feeds it too, and whether a changed
-# review set should invalidate an embedding is the embed step's decision.
+# The upsert. Everything but the upstream id is overwritten. doc_text and the
+# embedding are left alone here: the documents are rebuilt from the final rows
+# at the end of the same load, and a listing whose document text actually moved
+# loses its embedding there. Deciding it here instead, from whether any input
+# column changed, would re-embed a listing whose document came out identical --
+# a new ubiquitous amenity, a reordered list, an edit past the description's
+# word cap -- and would miss the reviews, which feed the document too.
 # DISTINCT ON, because a file that lists one listing twice would otherwise make
 # ON CONFLICT DO UPDATE touch the same row twice in one statement, which
 # PostgreSQL refuses -- one repeated id would fail the entire load. The first
@@ -180,21 +182,7 @@ ON CONFLICT (source_listing_id) DO UPDATE SET
     number_of_reviews = EXCLUDED.number_of_reviews,
     instant_bookable  = EXCLUDED.instant_bookable,
     host_is_superhost = EXCLUDED.host_is_superhost,
-    amenities         = EXCLUDED.amenities,
-    doc_text = CASE WHEN (
-        listings.name, listings.description, listings.neighbourhood_id,
-        listings.room_type_id, listings.property_type_id, listings.amenities
-    ) IS DISTINCT FROM (
-        EXCLUDED.name, EXCLUDED.description, EXCLUDED.neighbourhood_id,
-        EXCLUDED.room_type_id, EXCLUDED.property_type_id, EXCLUDED.amenities
-    ) THEN NULL ELSE listings.doc_text END,
-    embedding = CASE WHEN (
-        listings.name, listings.description, listings.neighbourhood_id,
-        listings.room_type_id, listings.property_type_id, listings.amenities
-    ) IS DISTINCT FROM (
-        EXCLUDED.name, EXCLUDED.description, EXCLUDED.neighbourhood_id,
-        EXCLUDED.room_type_id, EXCLUDED.property_type_id, EXCLUDED.amenities
-    ) THEN NULL ELSE listings.embedding END
+    amenities         = EXCLUDED.amenities
 """
 
 # Only listings the file no longer carries at all. A listing that is still
@@ -287,6 +275,7 @@ class LoadReport:
     property_types: int
     property_types_collapsed: int
     amenities: int
+    documents_changed: int
     elapsed_s: float
 
 
@@ -445,6 +434,20 @@ def load_into(
                 ", ".join(amenity_columns.columns_without_a_name),
             )
 
+        # Last, because a document reads the listing, its lookups, its amenity
+        # list and its reviews, and every one of those is final only now. In the
+        # same transaction, so a database never holds rows whose documents
+        # describe the previous snapshot.
+        try:
+            documents = write_documents(conn)
+        except DocumentError as exc:
+            raise LoadError(f"building the listing documents failed: {exc}") from exc
+        logger.info(
+            "documents: %d of %d listings rewritten, their embeddings cleared",
+            documents.changed,
+            documents.listings,
+        )
+
         with _stage("recording the snapshot"):
             conn.execute(_RECORD_SNAPSHOT, (snapshot_date, city, distinct, kept))
 
@@ -466,6 +469,7 @@ def load_into(
         property_types=len(vocabulary.property_types),
         property_types_collapsed=vocabulary.collapsed_property_types,
         amenities=len(vocabulary.amenities),
+        documents_changed=documents.changed,
         elapsed_s=time.monotonic() - started,
     )
 

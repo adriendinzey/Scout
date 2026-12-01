@@ -18,27 +18,28 @@ Scout turns that into structured filters plus a semantic query, and hands both t
 
 ## What works today
 
-This is the state of `main` on 2026-11-27. Anything that is not ticked here is a design note, not a claim.
+This is the state of `main` on 2026-11-30. Anything that is not ticked here is a design note, not a claim.
 
 | Component | State | Asserted by |
 |---|---|---|
 | Postgres 17 in one image with [Brindle](https://github.com/adriendinzey/Brindle) (pinned `025b1315`) and pgvector 0.8.0, plus `scout doctor` to confirm it | ✅ | `docker compose up -d --wait` and `uv run scout doctor`. This is a recorded run and not a test, because nothing in `tests/` drives the CLI |
 | Filter pushdown, the premise of the whole project. `EXPLAIN` shows `Index Cond` rather than a post-scan `Filter` for every supported predicate shape, `ef_search` bounds a ranked scan, and NULL satisfies no comparison | ✅ | `tests/integration/test_brindle_pushdown.py` |
 | The schema, the lookup tables, and the migration runner. `scout data migrate` applies migrations `0001`, `0002` and `0003` | ✅ | `tests/integration/test_schema.py`, `tests/unit/test_migrate.py` |
-| `scout data load`, which streams both CSVs into PostgreSQL. It drops host and reviewer identity during parsing into rows that have no field to hold it, caps the reviews kept per listing, replaces rather than duplicates on a reload, and refuses to run unless it is given the snapshot's release date | ✅ The London `2026-06-19` snapshot loads to 92,633 listings and 291,004 reviews, and `doc_text` and `embedding` are still NULL on every row | `tests/unit/test_load.py`, `tests/unit/test_parsers.py`, `tests/integration/test_load.py` |
+| `scout data load`, which streams both CSVs into PostgreSQL. It drops host and reviewer identity during parsing into rows that have no field to hold it, caps the reviews kept per listing, replaces rather than duplicates on a reload, and refuses to run unless it is given the snapshot's release date | ✅ The London `2026-06-19` snapshot loads to 92,633 listings and 291,004 reviews, every listing gets its `doc_text`, and `embedding` is still NULL on every row | `tests/unit/test_load.py`, `tests/unit/test_parsers.py`, `tests/integration/test_load.py` |
 | Typed settings, including the validator that refuses a candidate pool larger than `ef_search`, together with cost accounting that covers prompt-cache and Batch rates | ✅ | `tests/unit/test_config.py`, `tests/unit/test_pricing.py` |
 | The `Filters` model and the filter-to-SQL mapping. It composes parameterized filtered-vector queries, fans out disjunctions up to a cap, and reports both the post-filters it fell back to and the filters that exclude NULLs | ✅ This is pure logic that nothing calls yet | `tests/unit/test_filters_to_sql.py` |
 | The LLM boundary. It holds the backend protocol, the Anthropic client with its cacheable prefix, a deterministic fake that can script a whole tool-use conversation, and per-run token and dollar totals held in memory | ✅ | `tests/unit/test_backend.py`, `test_fake_backend.py`, `test_anthropic_backend.py`, `test_usage.py` |
 | Amenity grouping and the 13 indexed amenity boolean columns. `scout data amenities` ranks every amenity group over the loaded data and `--backfill` derives the columns from each listing's amenity list; every load derives them too | ✅ 8,735 distinct spellings in the London snapshot group into 21 amenities, 13 of which earned an index key column (30 of the 32 PostgreSQL allows) | `tests/unit/test_amenities.py`, `tests/integration/test_amenities.py`, `tests/integration/test_schema.py` |
 | The Parse node. One schema-validated call, grounded in the vocabulary the database actually holds, turns a request into `Filters`, a semantic query, and the asks no filter can express. A name outside that vocabulary is reported and never reaches SQL. An invalid answer is retried once and then raises, rather than falling back to empty filters | ✅ Nothing calls it until `scout ask` lands, and it has not been run against the real API | `tests/unit/test_parse_node.py`, `tests/integration/test_parse_grounding.py` |
-| The document template, `scout data embed`, and `scout data index` | ⬜ M1 | Nothing yet |
+| The document template and the name scrubber. `build_doc_text` turns a listing and its newest reviews into the exact text to embed, within a word-piece budget sized to the embedding model, and `scrub_personal_names` removes probable names from review text first. Every load writes the documents; `scout data docs` rebuilds them and `scout data show-doc` prints one | ✅ On the London snapshot, 98% of documents fit the model's 256 word pieces whole, and the other 2% lose a median of 6 trailing review words. The scrubber removes 96.5% of host-name mentions at about 80% precision. Both are measured in `docs/ARCHITECTURE.md` § 6 and `docs/DATA.md` § 4 | `tests/unit/test_document.py`, `tests/unit/test_scrubber.py`, `tests/unit/test_privacy_audit.py`, `tests/integration/test_load.py` |
+| `scout data embed` and `scout data index` | ⬜ M1 | Nothing yet |
 | The LangGraph wiring, the Retrieve node, and `scout ask` | ⬜ M2 | Nothing yet |
 | The agent tool loop, the five tools, the enforced budgets, and `--mode fixed` | ⬜ M3 | Nothing yet |
 | The run store, `scout trace`, `scout runs`, and the per-run cost that gets persisted and printed | ⬜ M3.5 | Nothing yet |
 | Ranking, review citations, and the Answer node | ⬜ M4 | Nothing yet |
 | The evaluation harness, and every number in the [Evaluation](#evaluation) section | ⬜ M5 | Nothing yet |
 
-709 tests pass in total, made up of 631 unit tests and 78 integration tests against the Compose database. Both `ruff` and `mypy --strict` are clean. The commands that are not implemented exit non-zero and name the milestone they land in, rather than printing nothing and returning 0.
+839 tests pass in total, made up of 752 unit tests and 87 integration tests against the Compose database. Both `ruff` and `mypy --strict` are clean. The commands that are not implemented exit non-zero and name the milestone they land in, rather than printing nothing and returning 0.
 
 ## Why this exists
 
@@ -135,7 +136,11 @@ uv run scout data load
 #    and with no flag it just prints the ranking.
 uv run scout data amenities --report
 
-# 7. Run the tests. The integration tests need the database from step 1.
+# 7. Read the text Scout will embed for a listing. `scout data load` already
+#    builds every document; `scout data docs` rebuilds them on demand.
+uv run scout data show-doc 1
+
+# 8. Run the tests. The integration tests need the database from step 1.
 uv run pytest
 ```
 
@@ -185,6 +190,7 @@ The method is written up in [docs/EVALUATION.md](docs/EVALUATION.md).
 These are known limits of the design. The ones that describe what Scout reports back depend on the Answer node, so they arrive in M4.
 
 - **One city, one snapshot.** The results do not generalize to other markets, and listing IDs are not stable across Inside Airbnb snapshots.
+- **Name scrubbing is best-effort.** Review text has probable personal names replaced with `[name]` before it is embedded. On a held-out sample of real reviews that catches 96.5% of mentions of the host's name, and about one word in five it removes is not a name. It misses names written in lower case, names that are also months or places at the start of a sentence ("June was a great host"), and names in scripts without capital letters. A host's own first name in a listing's title or description (0.6% and 0.9% of all listings, counting individual hosts rather than companies) is embedded as the host wrote it. The method and the numbers are in [docs/DATA.md](docs/DATA.md) § 4.
 - **Reviews are not searchable.** They are stored so that they can be cited, and a capped excerpt feeds the listing's embedding, but the unit of search is the listing. A query about something that only a reviewer mentioned may miss.
 - **`OR` is not pushed down.** Brindle pushes equality and ranges that are combined with `AND`. Disjunctions run one retrieval per branch and then merge, up to a cap of 4 branches. Past that cap Scout post-filters instead, and records that it did.
 - **Coordinates are approximate.** Inside Airbnb offsets listing locations for privacy, so "near the water" is a semantic hint and a bounding box instead of a real distance.

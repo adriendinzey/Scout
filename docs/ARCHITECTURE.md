@@ -237,9 +237,118 @@ type, the amenity list, and a capped amount of recent review text (~150 words).
 Host and reviewer names are removed **before** embedding, not just before display.
 
 The exact embedded string is stored in `doc_text` so embeddings can be regenerated
-and debugged. The template is **one tested function** — if the document shape
-drifts between what was indexed and what a query builds, retrieval quality decays
-in a way that is very hard to spot.
+and debugged. The template is **one tested function**, `build_doc_text` in
+`scout/data/document.py`. If the document shape drifts between what was indexed
+and what a query builds, retrieval quality decays in a way that is very hard to
+spot.
+
+### The shape, and why in this order
+
+```
+<name>
+<property type> (<room type>) in <neighbourhood>.
+<description>
+Amenities: <distinctive amenities, most asked-for first>.
+Guest reviews:
+<newest review, names scrubbed>
+<next review>
+```
+
+`all-MiniLM-L6-v2` reads **256 word pieces**, two of them its own `[CLS]` and
+`[SEP]`, and silently drops everything after that. The order is therefore a
+ranking of what tells one listing from another. The name and the kind of place
+come first because they are short and always present. The host's description
+follows, since it is the richest text and Airbnb caps it at about 100 words. The
+amenities come next, then what guests said. Reviews go last on purpose. They are
+the longest section and the most repetitive one, so when the budget runs short
+they are what gives way.
+
+Plain lines with two short headings, rather than prose or labelled fields. The
+headings cost 5 word pieces and keep the stored text readable for
+`scout data show-doc`. Labels on every field would spend pieces on words that
+appear identically in all 92,633 documents.
+
+- **Amenities are filtered and sorted.** The 32 amenities present in more than
+  30% of the snapshot's listings are left out: smoke alarms, hangers, cooking
+  basics, and wifi at 93%. They describe nearly every listing and would spend
+  the space a distinctive amenity ("Lake access", "Private hot tub") needs. They
+  stay in `listings.amenities`, and the ones guests filter on are filters. Their
+  variant spellings go with them, so "Fast wifi – 300 Mbps" and "55 inch HDTV
+  with Netflix" are left out too, because they say what "Wifi" and "TV" say. Five
+  amenities above the line are kept because they describe the kind of stay a
+  query asks about: a dedicated workspace, self check-in, a bathtub, a
+  dishwasher, and long-term stays. What remains is deduplicated and placed in
+  a fixed order, whole amenities only and never part of one, up to 60 estimated
+  word pieces. That ceiling binds for 29% of listings, so the order
+  decides what survives. Alphabetical would let the first letter decide, and a
+  "Private hot tub" would lose to anything starting with A. Amenities guests ask
+  for by name therefore come first: any spelling an amenity group claims, from
+  a hot tub to free street parking. The rest follow, shortest first, because a
+  long entry is usually a host's own description or a detailed variant of
+  something shorter. Ties are broken alphabetically, case-insensitively and
+  then exactly, so the order is total. Amenities are separated by semicolons,
+  because some carry commas of their own ("Exercise equipment: free weights,
+  yoga mat").
+- **Reviews are newest first.** Ties on date are broken on the text, so the
+  order never depends on the order the rows arrived in. Markup (`<br/>`) and
+  entities are removed, names are scrubbed (`docs/DATA.md` section 4), and the
+  excerpt stops at 150 words or at the document budget, whichever comes first.
+  The review that crosses the limit is cut at a word boundary, and older ones are
+  dropped rather than squeezed in after it. Chinese and Japanese, written without
+  spaces, are cut by character instead, or a long review would count as one
+  "word" too big to keep and take every review after it out with it.
+- **Deterministic.** The same rows give the same string, byte for byte. Nothing
+  reads the clock, the settings, or the database.
+
+### The budget, and how often the model still truncates
+
+The template has to stay pure, and the tokenizer lives behind the optional
+`embed` extra that CI does not install. So the budget is kept in **estimated**
+word pieces. `estimate_word_pieces` follows the tokenizer's first pass:
+punctuation and CJK characters count one each, digits split every few
+characters, and Hangul syllables count 2.5 each because the uncased tokenizer
+decomposes them. Latin words are costed by length from a table fitted to the
+snapshot's own text. The table was then set a little above the mean, because
+the words a listing document is full of ("dishwasher", "lockbox") and the
+French, German and Spanish reviews split further than everyday English does.
+Each section takes what it needs from one budget of **230 estimated pieces**, in
+order, which leaves 24 of the model's 254 as margin for the estimate running
+low.
+
+Measured with the model's own tokenizer over every document in the 2026-06-19
+London snapshot (92,633 documents):
+
+| | Word pieces, with `[CLS]`/`[SEP]` |
+|---|---|
+| Median | 212 |
+| 90th percentile | 230 |
+| 99th percentile | 268 |
+| Longest | 372 |
+| **Over the model's 256** | **1,966 documents (2.1%)** |
+
+In 1,965 of the 1,966, the cut lands inside the review excerpt, and in the
+other it lands in the amenity line. The model drops a median of 6 trailing
+review words (at most 46). No name, type line or description is ever cut. For
+the other 98%, `doc_text` is exactly the text the model reads. A budget of 240
+was tried while the template was being tuned: it roughly doubled the overrun, to
+4.4%, to gain about 9 pieces per document. That is not worth giving up a
+`doc_text` that matches what was embedded.
+
+How the shape was chosen matters as much as the numbers. A first version
+budgeted 190 *whitespace words* and ran 41% of documents past the limit, worst
+case 1,030 pieces, a Korean review. Word counts are not word pieces.
+
+### When documents are written
+
+`scout data load` rebuilds every document as its last step, inside the load's
+transaction, so a database never holds documents describing a previous snapshot.
+`scout data docs` does the same for a database that is already loaded. Only a
+document whose text changed is written, and **writing one clears that listing's
+embedding**. An embedding of text that no longer exists is worse than none,
+because nothing downstream can tell it is stale, while a NULL is exactly what the
+embed step looks for. This is also how a reload with new reviews re-embeds the
+listings whose excerpt moved: the listing row is unchanged, but its document is
+not. A second run writes nothing.
 
 ## 7. State, the trace, and cost
 

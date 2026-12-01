@@ -25,6 +25,13 @@ from psycopg import sql
 from psycopg.rows import TupleRow
 
 from scout.config import get_settings
+from scout.data import document as document_module
+from scout.data.document import (
+    NAME_PLACEHOLDER,
+    DocumentError,
+    read_document,
+    write_documents,
+)
 from scout.data.load import LoadError, LoadReport, load_into
 from scout.data.migrate import apply_migrations
 from scout.data.parsers import MIN_PROPERTY_TYPE_LISTINGS, OTHER_PROPERTY_TYPE
@@ -78,8 +85,9 @@ REVIEW_HEADER = ("listing_id", "id", "date", "reviewer_id", "reviewer_name", "co
 HOST_NAME = "Zephyrine"
 REVIEWER_NAME = "Quillon"
 # A name written into the body of a review, which is a different problem from a
-# name in a column: guests do it constantly, and removing it is the scrubber's
-# job, later in the pipeline. Stored raw here, deliberately.
+# name in a column: guests do it constantly. The review is stored raw, for
+# citation; the scrubber removes the name from the document that is embedded,
+# and later from anything that displays it.
 NAME_INSIDE_A_REVIEW = "Marisol"
 
 CANAL = 1
@@ -261,6 +269,14 @@ def loaded(
 ) -> tuple[LoadReport, Snapshot]:
     snapshot.write(default_listings(), default_reviews())
     return load(conn, snapshot), snapshot
+
+
+def embed(conn: psycopg.Connection[TupleRow], source_id: int) -> None:
+    """Give a listing a stand-in embedding, as the embed step would."""
+    conn.execute(
+        "UPDATE listings SET embedding = %s::real[]::brindle_vector WHERE source_listing_id = %s",
+        ([0.1, 0.2, 0.3], source_id),
+    )
 
 
 def scalar(conn: psycopg.Connection[TupleRow], query: str, *args: object) -> object:
@@ -550,14 +566,11 @@ class TestReloading:
     ) -> None:
         """Embedding is the expensive step; an idempotent reload must not redo it."""
         _, snapshot = loaded
-        conn.execute(
-            "UPDATE listings SET doc_text = %s, embedding = %s::real[]::brindle_vector "
-            "WHERE source_listing_id = %s",
-            ("Canalside studio. Quiet, two minutes from the water.", [0.1, 0.2, 0.3], CANAL),
-        )
+        embed(conn, CANAL)
 
-        load(conn, snapshot)
+        again = load(conn, snapshot)
 
+        assert again.documents_changed == 0
         assert scalar(
             conn,
             "SELECT embedding IS NOT NULL FROM listings WHERE source_listing_id = %s",
@@ -569,24 +582,204 @@ class TestReloading:
     ) -> None:
         """A stale embedding is worse than none: nothing downstream can tell."""
         _, snapshot = loaded
-        conn.execute(
-            "UPDATE listings SET doc_text = %s, embedding = %s::real[]::brindle_vector "
-            "WHERE source_listing_id = %s",
-            ("Canalside studio. Quiet, two minutes from the water.", [0.1, 0.2, 0.3], CANAL),
-        )
+        embed(conn, CANAL)
+        embed(conn, LIGHTHOUSE)
 
         renamed = [
             row | ({"name": "Canalside studio, refurbished"} if row["id"] == str(CANAL) else {})
             for row in default_listings()
         ]
         snapshot.write(renamed, default_reviews())
-        load(conn, snapshot)
+        report = load(conn, snapshot)
 
-        row = conn.execute(
+        doc_text, stale = conn.execute(
             "SELECT doc_text, embedding IS NULL FROM listings WHERE source_listing_id = %s",
             (CANAL,),
-        ).fetchone()
-        assert row == (None, True)
+        ).fetchone() or (None, None)
+        assert stale is True
+        # Rebuilt from the new name in the same load, ready for the embed step.
+        assert str(doc_text).startswith("Canalside studio, refurbished\n")
+        # The listing that did not change keeps its embedding.
+        assert report.documents_changed == 1
+        assert scalar(
+            conn,
+            "SELECT embedding IS NOT NULL FROM listings WHERE source_listing_id = %s",
+            LIGHTHOUSE,
+        )
+
+    def test_every_loaded_listing_has_its_document(
+        self, conn: psycopg.Connection[TupleRow], loaded: tuple[LoadReport, Snapshot]
+    ) -> None:
+        """A NULL document is a listing the embed step would silently never index."""
+        report, _ = loaded
+        assert scalar(conn, "SELECT count(*) FROM listings WHERE doc_text IS NULL") == 0
+        assert scalar(conn, "SELECT count(*) FROM listings") == report.listings_loaded
+
+    def test_the_stored_document_is_the_template_applied_to_the_stored_rows(
+        self, conn: psycopg.Connection[TupleRow], loaded: tuple[LoadReport, Snapshot]
+    ) -> None:
+        """Newest reviews first, within the load's cap, under the listing's own text."""
+        document = str(
+            scalar(conn, "SELECT doc_text FROM listings WHERE source_listing_id = %s", CANAL)
+        )
+        assert document == (
+            "Canalside studio\n"
+            "Entire rental unit (Entire home/apt) in Hackney.\n"
+            "Quiet, two minutes from the water.\n"
+            "Amenities: Dedicated workspace.\n"
+            "Guest reviews:\n"
+            "Most recent.\n"
+            "Second most recent."
+        )
+
+    def test_a_name_in_a_review_is_scrubbed_from_the_document_but_kept_in_the_review(
+        self, conn: psycopg.Connection[TupleRow], loaded: tuple[LoadReport, Snapshot]
+    ) -> None:
+        """Removed before embedding; the stored review stays citable until display."""
+        document = str(
+            scalar(conn, "SELECT doc_text FROM listings WHERE source_listing_id = %s", PARK_ROOM)
+        )
+        assert NAME_INSIDE_A_REVIEW not in document
+        assert f"{NAME_PLACEHOLDER} was a wonderful host." in document
+        stored = scalar(
+            conn,
+            "SELECT r.comments FROM reviews r JOIN listings l ON l.id = r.listing_id "
+            "WHERE l.source_listing_id = %s",
+            PARK_ROOM,
+        )
+        assert NAME_INSIDE_A_REVIEW in str(stored)
+
+    def test_a_listing_change_that_leaves_the_document_alone_keeps_the_embedding(
+        self, conn: psycopg.Connection[TupleRow], loaded: tuple[LoadReport, Snapshot]
+    ) -> None:
+        """Re-embedding costs time; only a change to the embedded text justifies it.
+
+        A new near-universal amenity is an input to the document that does not
+        change it, so the listing row changes and the document does not.
+        """
+        _, snapshot = loaded
+        embed(conn, CANAL)
+        listings = [
+            row
+            | (
+                {"amenities": '["Wifi", "Kitchen", "Dedicated workspace", "Hangers"]'}
+                if row["id"] == str(CANAL)
+                else {}
+            )
+            for row in default_listings()
+        ]
+        snapshot.write(listings, default_reviews())
+        report = load(conn, snapshot)
+
+        assert report.documents_changed == 0
+        assert scalar(
+            conn,
+            "SELECT embedding IS NOT NULL FROM listings WHERE source_listing_id = %s",
+            CANAL,
+        )
+
+    def test_a_new_review_invalidates_the_embedding(
+        self, conn: psycopg.Connection[TupleRow], loaded: tuple[LoadReport, Snapshot]
+    ) -> None:
+        """Reviews feed the document, and they are replaced on every load.
+
+        The listing row is unchanged, so the upsert has no reason to touch the
+        embedding -- the document rebuild is what notices the text moved.
+        """
+        _, snapshot = loaded
+        embed(conn, CANAL)
+
+        reviews = [*default_reviews(), review(CANAL, "2025-07-01", "Newest of all.")]
+        snapshot.write(default_listings(), reviews)
+        load(conn, snapshot)
+
+        doc_text, stale = conn.execute(
+            "SELECT doc_text, embedding IS NULL FROM listings WHERE source_listing_id = %s",
+            (CANAL,),
+        ).fetchone() or (None, None)
+        assert stale is True
+        assert "Guest reviews:\nNewest of all.\nMost recent." in str(doc_text)
+
+    def test_show_doc_reads_what_the_load_stored(
+        self, conn: psycopg.Connection[TupleRow], loaded: tuple[LoadReport, Snapshot]
+    ) -> None:
+        listing_id = int(
+            str(scalar(conn, "SELECT id FROM listings WHERE source_listing_id = %s", CANAL))
+        )
+        document = read_document(conn, listing_id)
+        assert document is not None
+        assert document.built == document.stored
+        assert [review.comments for review in document.reviews] == [
+            "Most recent.",
+            "Second most recent.",
+        ]
+        assert read_document(conn, -1) is None
+
+    def test_rebuilding_the_documents_twice_writes_nothing_the_second_time(
+        self, conn: psycopg.Connection[TupleRow], loaded: tuple[LoadReport, Snapshot]
+    ) -> None:
+        """`scout data docs` on a current database must not clear any embedding."""
+        embed(conn, CANAL)
+        report = write_documents(conn)
+        assert report.changed == 0
+        assert report.listings == loaded[0].listings_loaded
+        assert scalar(
+            conn,
+            "SELECT embedding IS NOT NULL FROM listings WHERE source_listing_id = %s",
+            CANAL,
+        )
+
+    def test_a_failure_partway_through_writes_no_document_at_all(
+        self,
+        conn: psycopg.Connection[TupleRow],
+        loaded: tuple[LoadReport, Snapshot],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Half-rewritten documents, with half the embeddings cleared, are worse than none.
+
+        A batch one short of the whole table, so the last listing is left for
+        the trailing write after the read loop, and a trigger refuses exactly
+        that one: the first batch has already been flushed when the failure
+        comes, so only the transaction stands between it and the database. The
+        connection is autocommit, which is the case where `write_documents` has
+        to supply the transaction itself; inside the load and `scout data docs`
+        it runs as a savepoint in theirs.
+        """
+        listings = int(str(scalar(conn, "SELECT count(*) FROM listings")))
+        monkeypatch.setattr(document_module, "_WRITE_BATCH", listings - 1)
+        conn.execute("UPDATE listings SET doc_text = NULL")
+        conn.execute(
+            """
+            CREATE FUNCTION refuse_last_document() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                IF NEW.id = (SELECT max(id) FROM listings) THEN
+                    RAISE EXCEPTION 'refused for the test';
+                END IF;
+                RETURN NEW;
+            END $$
+            """
+        )
+        conn.execute(
+            "CREATE TRIGGER refuse_last_document BEFORE UPDATE OF doc_text ON listings "
+            "FOR EACH ROW EXECUTE FUNCTION refuse_last_document()"
+        )
+        try:
+            with pytest.raises(DocumentError, match="refused for the test"):
+                write_documents(conn)
+        finally:
+            conn.execute("DROP TRIGGER refuse_last_document ON listings")
+            conn.execute("DROP FUNCTION refuse_last_document()")
+
+        assert scalar(conn, "SELECT count(*) FROM listings WHERE doc_text IS NOT NULL") == 0
+
+    def test_a_cleared_document_is_rebuilt_by_the_standalone_command(
+        self, conn: psycopg.Connection[TupleRow], loaded: tuple[LoadReport, Snapshot]
+    ) -> None:
+        """A database loaded before the template existed holds only NULLs."""
+        conn.execute("UPDATE listings SET doc_text = NULL")
+        report = write_documents(conn)
+        assert report.changed == loaded[0].listings_loaded
+        assert scalar(conn, "SELECT count(*) FROM listings WHERE doc_text IS NULL") == 0
 
     def test_the_load_derives_the_indexed_amenity_columns(
         self, conn: psycopg.Connection[TupleRow], loaded: tuple[LoadReport, Snapshot]
