@@ -350,6 +350,46 @@ embed step looks for. This is also how a reload with new reviews re-embeds the
 listings whose excerpt moved: the listing row is unchanged, but its document is
 not. A second run writes nothing.
 
+### Embedding
+
+`scout data embed` encodes `doc_text` as stored, with no further truncation,
+into a 384-dimensional `all-MiniLM-L6-v2` vector on CPU. It needs the optional
+`embed` extra, because the extra pulls in torch. `sentence_transformers` is
+imported inside one function in `scout/data/embed.py` and nowhere else, so the
+CLI, the unit tests and CI all run without it. A unit test checks this in a
+fresh interpreter.
+
+- **The work left is the data.** The step encodes every listing whose
+  `embedding IS NULL`, in primary-key order and in batches of
+  `SCOUT_EMBEDDING_BATCH_SIZE` (default 64). Each batch commits on its own. An
+  interrupt loses at most the batch in flight, and a re-run carries on from the
+  NULLs. No bookkeeping table exists, so none can disagree with the data.
+- **A vector is checked before it is stored.** Every vector must have exactly
+  `SCOUT_EMBEDDING_DIMS` finite components and a norm within 1e-3 of 1.0, and
+  the encoder must return one vector per document. If any vector fails, nothing
+  from its batch is written. The library's `normalize_embeddings=True` does the
+  normalizing, and the check is there because dropping that flag would fail
+  silently. Cosine ranking (`<=>`) over vectors that are not unit length returns
+  the wrong neighbours without an error.
+- **A vector is only stored beside the text it came from.** Each batch is
+  claimed with `SELECT … FOR UPDATE SKIP LOCKED`, encoded, staged with `COPY`,
+  and written with one `UPDATE`, all in one transaction. The document therefore
+  cannot change between being read and its vector being stored, and a second,
+  overlapping run never encodes the same rows. The step never waits on a row lock,
+  so it can never be half of a deadlock with a load. A row that a running load holds is
+  skipped, reported as missing, and embedded by the next run. A batch that was
+  interrupted before its commit is encoded again on resume; nothing from it was
+  stored.
+- **Every listing gets a vector, or the command fails.** A ranked scan skips a
+  NULL embedding without an error, so a listing with no vector is silently
+  missing from every search. The command exits non-zero unless every listing
+  has a vector. A listing with no document is reported separately, since
+  `scout data docs` fixes it.
+
+The defaults were measured on 8 CPU cores over 2,048 London documents:
+48 documents/s at batch 32, 56 at 64, 55 at 128 and 53 at 256. Throughput stops
+improving after 64, and 64 rows is about a second of work lost to an interrupt.
+
 ## 7. State, the trace, and cost
 
 Every run gets a `run_id` and a series of step records — one per node and one per

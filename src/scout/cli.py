@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import sys
+import time
 from typing import Annotated
 
 import psycopg
@@ -23,6 +24,14 @@ from scout.data.amenities import (
     render_report,
 )
 from scout.data.document import DocumentError, read_document, write_documents
+from scout.data.embed import (
+    EmbeddingError,
+    Encoder,
+    Progress,
+    embed_listings,
+    format_duration,
+    load_encoder,
+)
 from scout.data.load import LoadError, load_data
 from scout.data.migrate import MigrationError, run_migrations
 
@@ -349,10 +358,86 @@ def data_show_doc(
     typer.secho(f"\n-- {summary}", fg=colour, err=True)
 
 
+# A progress line per batch would be ~1,500 lines; one every few seconds is
+# enough to see the rate settle and the ETA fall.
+_PROGRESS_EVERY_S = 10.0
+
+
 @data_app.command("embed")
 def data_embed() -> None:
-    """Embed each listing's document text. Resumable."""
-    raise NotImplementedYetError("scout data embed", "M1")
+    """Embed every listing that has no embedding yet. Interrupt and re-run to resume.
+
+    Needs the optional `embed` extra (`uv sync --extra embed`). Exits non-zero
+    unless every listing ends with a vector: a listing without one is silently
+    absent from every search.
+    """
+    settings = get_settings()
+    command_start = time.monotonic()
+    last_report = 0.0
+
+    def report_progress(progress: Progress) -> None:
+        nonlocal last_report
+        if progress.elapsed_s - last_report >= _PROGRESS_EVERY_S:
+            last_report = progress.elapsed_s
+            typer.echo(f"  {progress.describe()}", err=True)
+
+    def make_encoder() -> Encoder:
+        typer.echo(f"loading {settings.embedding_model} ...", err=True)
+        return load_encoder(settings.embedding_model, settings.embedding_batch_size)
+
+    # Connect before loading the model, so a database that is down costs a
+    # second rather than a torch import and, the first time, a download.
+    with _connect(settings) as conn:
+        try:
+            report = embed_listings(
+                conn,
+                make_encoder,
+                dims=settings.embedding_dims,
+                batch_size=settings.embedding_batch_size,
+                on_progress=report_progress,
+            )
+        except EmbeddingError as exc:
+            typer.secho(f"embed failed: {exc}", fg=typer.colors.RED, err=True)
+            raise typer.Exit(code=1) from exc
+        except KeyboardInterrupt as exc:
+            # Every committed batch is kept; the one in flight rolls back with
+            # the connection. The NULL embeddings are the resume point.
+            typer.secho("interrupted; re-run `scout data embed` to resume", err=True)
+            raise typer.Exit(code=130) from exc
+    wall_s = time.monotonic() - command_start
+
+    if report.listings == 0:
+        typer.secho(
+            "no listings to embed: run `scout data load` first", fg=typer.colors.RED, err=True
+        )
+    print(f"embedded {report.embedded:,} listings in {report.batches:,} batches")
+    if report.embedded:
+        print(f"  model load : {format_duration(report.model_load_s)}")
+        print(f"  encode     : {format_duration(report.elapsed_s)} ({report.rate:.1f} listings/s)")
+    print(f"  wall time  : {format_duration(wall_s)} ({wall_s:.1f}s)")
+    if report.missing:
+        typer.secho(
+            f"{report.missing:,} of {report.listings:,} listings still have no embedding "
+            "and are invisible to search",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        if report.missing_document:
+            typer.secho(
+                f"  {report.missing_document:,} have no document: run `scout data docs` first",
+                err=True,
+            )
+        if report.missing > report.missing_document:
+            typer.secho(
+                "  the rest were interrupted or locked by a running load: "
+                "re-run `scout data embed`",
+                err=True,
+            )
+    # One rule for success, tested in the pure layer: the messages above are
+    # what a person reads, this is what a script or the index build trusts.
+    if not report.complete:
+        raise typer.Exit(code=1)
+    typer.secho(f"all {report.listings:,} listings have an embedding", fg=typer.colors.GREEN)
 
 
 @data_app.command("index")
