@@ -16,9 +16,10 @@ predicate shape.
 ## M1: Data loaded and indexed 🚧
 Load, embed, and index the London Inside Airbnb snapshot, with the privacy rules
 enforced and tested. **In:** the schema, the migration runner (`scout data
-migrate`), and `scout data load`, which drops host and reviewer identity while
-parsing instead of nulling it afterwards. **Not in:** the amenity columns, the
-document template, the embedder, and the index build.
+migrate`), `scout data load`, which drops host and reviewer identity while
+parsing instead of nulling it afterwards, the amenity columns, the document
+template, and `scout data embed`. **Not in:** the index build and its
+measurements.
 *Exit: every listing is embedded, the Brindle index builds, `EXPLAIN` shows
 `Index Cond`, and cold and warm latency and backend memory are measured.*
 

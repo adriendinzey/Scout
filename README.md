@@ -12,7 +12,7 @@ A query looks like this:
 
 Scout turns that into structured filters plus a semantic query, and hands both to an agent with five tools over a filter-aware vector index. The agent chooses what to do next. It can count how many listings match before spending a search, look up the median price in a neighbourhood before moving a price ceiling, search, read a listing, or pull its reviews. The design constrains the agent in code rather than in the prompt, through a tool-call budget, a search budget, a cost ceiling, and a floor on group size that it cannot cross. It then writes a short answer that cites the listings and guest reviews it used, and states what it could not satisfy.
 
-> **Status: the data loads and the amenity columns are in, but the demo does not run yet.** `scout ask` is not implemented. The Parse node is built. The document template, the embedder, the index build, the Retrieve node and the agent loop are the next milestones. The [What works today](#what-works-today) section lists everything that is built. Nothing else in this README is claimed as working, and the [Evaluation](#evaluation) section stays empty until the numbers come from a real run. Milestones are tracked in [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status: the data is loaded and embedded, but the demo does not run yet.** `scout ask` is not implemented. The Parse node, the document template and the embedder are built. The index build, the Retrieve node and the agent loop are the next milestones. The [What works today](#what-works-today) section lists everything that is built. Nothing else in this README is claimed as working, and the [Evaluation](#evaluation) section stays empty until the numbers come from a real run. Milestones are tracked in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ---
 
@@ -32,14 +32,15 @@ This is the state of `main` on 2026-11-30. Anything that is not ticked here is a
 | Amenity grouping and the 13 indexed amenity boolean columns. `scout data amenities` ranks every amenity group over the loaded data and `--backfill` derives the columns from each listing's amenity list; every load derives them too | ✅ 8,735 distinct spellings in the London snapshot group into 21 amenities, 13 of which earned an index key column (30 of the 32 PostgreSQL allows) | `tests/unit/test_amenities.py`, `tests/integration/test_amenities.py`, `tests/integration/test_schema.py` |
 | The Parse node. One schema-validated call, grounded in the vocabulary the database actually holds, turns a request into `Filters`, a semantic query, and the asks no filter can express. A name outside that vocabulary is reported and never reaches SQL. An invalid answer is retried once and then raises, rather than falling back to empty filters | ✅ Nothing calls it until `scout ask` lands, and it has not been run against the real API | `tests/unit/test_parse_node.py`, `tests/integration/test_parse_grounding.py` |
 | The document template and the name scrubber. `build_doc_text` turns a listing and its newest reviews into the exact text to embed, within a word-piece budget sized to the embedding model, and `scrub_personal_names` removes probable names from review text first. Every load writes the documents; `scout data docs` rebuilds them and `scout data show-doc` prints one | ✅ On the London snapshot, 98% of documents fit the model's 256 word pieces whole, and the other 2% lose a median of 6 trailing review words. The scrubber removes 96.5% of host-name mentions at about 80% precision. Both are measured in `docs/ARCHITECTURE.md` § 6 and `docs/DATA.md` § 4 | `tests/unit/test_document.py`, `tests/unit/test_scrubber.py`, `tests/unit/test_privacy_audit.py`, `tests/integration/test_load.py` |
-| `scout data embed` and `scout data index` | ⬜ M1 | Nothing yet |
+| `scout data embed`, which encodes every listing's `doc_text` into a normalized 384-dimensional `all-MiniLM-L6-v2` vector on CPU, in batches that each commit on their own, so an interrupt loses at most one batch and a re-run resumes from the listings still without a vector. Every vector is checked for its dimension and a unit norm before it is stored. A batch is claimed with `FOR UPDATE SKIP LOCKED`, so a vector always matches the document it came from and overlapping runs never encode the same listing. The command exits non-zero unless every listing ends with a vector | ✅ All 92,633 London listings are embedded, every vector with 384 dimensions and a norm of 1.000000. The run was interrupted once after 90 seconds and resumed. The resumed run embedded 88,281 listings in 28m45s at 51.2 listings/s on 8 CPU cores, with a peak RSS of 1.4 GB | `tests/unit/test_embed.py`, `tests/integration/test_embed.py` |
+| `scout data index` | ⬜ M1 | Nothing yet |
 | The LangGraph wiring, the Retrieve node, and `scout ask` | ⬜ M2 | Nothing yet |
 | The agent tool loop, the five tools, the enforced budgets, and `--mode fixed` | ⬜ M3 | Nothing yet |
 | The run store, `scout trace`, `scout runs`, and the per-run cost that gets persisted and printed | ⬜ M3.5 | Nothing yet |
 | Ranking, review citations, and the Answer node | ⬜ M4 | Nothing yet |
 | The evaluation harness, and every number in the [Evaluation](#evaluation) section | ⬜ M5 | Nothing yet |
 
-839 tests pass in total, made up of 752 unit tests and 87 integration tests against the Compose database. Both `ruff` and `mypy --strict` are clean. The commands that are not implemented exit non-zero and name the milestone they land in, rather than printing nothing and returning 0.
+898 tests pass in total, made up of 782 unit tests and 116 integration tests against the Compose database. Both `ruff` and `mypy --strict` are clean. The commands that are not implemented exit non-zero and name the milestone they land in, rather than printing nothing and returning 0.
 
 ## Why this exists
 
@@ -140,14 +141,18 @@ uv run scout data amenities --report
 #    builds every document; `scout data docs` rebuilds them on demand.
 uv run scout data show-doc 1
 
-# 8. Run the tests. The integration tests need the database from step 1.
+# 8. Embed every listing. Needs the optional `embed` extra (it pulls torch):
+#    `uv sync --all-extras`. About 30 minutes on 8 CPU cores; interrupt it and
+#    run it again to resume.
+uv run scout data embed
+
+# 9. Run the tests. The integration tests need the database from step 1.
 uv run pytest
 ```
 
 The remaining commands are specified but not implemented. Each one exits non-zero and names the milestone it lands in:
 
 ```bash
-uv run scout data embed    # M1
 uv run scout data index    # M1
 
 # `ask` lands in M2, and it reports that whichever flags you pass. The flags

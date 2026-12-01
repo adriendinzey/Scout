@@ -164,6 +164,24 @@ Notable changes to Scout. Format loosely follows
   with new reviews. `scout data docs` does the same for an already-loaded
   database, and `scout data show-doc <id>` prints one document and says whether
   the stored copy is current.
+- `scout data embed`, which encodes each listing's `doc_text` into a normalized
+  384-dimensional `all-MiniLM-L6-v2` vector on CPU. It resumes from the data:
+  the listings whose embedding is NULL are the work left, each batch commits on
+  its own, and an interrupt loses at most one batch. Every vector is checked
+  before it is stored, for its dimension, for finite values and for a norm
+  within 1e-3 of 1.0, since cosine ranking over vectors that are not unit
+  length returns the wrong neighbours without an error. A bad vector fails its
+  whole batch, and the error names the listing. Each batch is claimed with
+  `FOR UPDATE SKIP LOCKED`, so a document cannot change while its vector is
+  being computed, two overlapping runs never encode the same listing, and the
+  step never waits on a row lock that a load holds. The command exits non-zero
+  unless every listing ends with a vector, because a NULL embedding is silently
+  missing from every ranked scan. The model is loaded only when there is work
+  to do, and `sentence_transformers` is imported in one function, so the CLI and
+  CI never pull in torch. The default batch size of 64 is based on a
+  measurement: throughput stops improving after 64. On the London snapshot,
+  after an interrupt and a resume, all 92,633 listings are embedded (88,281 of
+  them in the resumed run's 28m45s, at 51.2 listings/s on 8 CPU cores).
 
 ### Fixed
 
