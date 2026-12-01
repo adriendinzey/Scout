@@ -126,10 +126,10 @@ stored or committed.
 
 | | |
 |---|---|
-| **Recall**: mentions of the host's first name that were removed | **96.5%** (8,961 of 9,285) |
+| **Recall**: mentions of the host's first name that were removed | **96.5%** (8,959 of 9,285) |
 | Recall, leaving out hosts whose recorded name is itself a vocabulary word ("The", "London") | 97.4% |
-| Reviews changed | 47.3% (10,560) |
-| Words removed | 17,558, of which 66.2% were the host's or the reviewer's own name |
+| Reviews changed | 47.4% (10,578) |
+| Words removed | 17,569, of which 66.3% were the host's or the reviewer's own name |
 | Of the rest, hand-labelled sample of 150 | 42% other people (co-hosts, partners, cleaners, pets), 58% not names |
 | **Estimated precision** | **about 80%**: roughly one removed word in five is not a name, about 0.15 per review |
 
@@ -137,7 +137,11 @@ Hosts with more than three listings were left out of the recall figure, because
 their "name" is usually a company ("Sonder", "Veeve"). The hand-labelled sample
 was drawn before the last three rules: a first name joined to the surname after
 it at the start of a sentence, hyphenated names ("Min-Ho"), and "thanks to
-Victoria". Together they change the unlabelled pool by 43 removals, 0.7%.
+Victoria", along with sign-offs and "Maria, thank you". Together they change
+the unlabelled pool by 21 removals, 0.4%. Every figure was measured on the raw
+review text, which is what the scrubber sees on the way to the embedding: the
+template scrubs first and strips markup after, so a `<br/>` still ends a
+sentence, and the display path will see the same thing.
 
 **What it misses**, which is the part that matters for privacy:
 
@@ -146,7 +150,8 @@ Victoria". Together they change the unlabelled pool by 43 removals, 0.7%.
   sentence ("June was a great host", "Victoria" after "to");
 - names in scripts without capital letters: Chinese, Korean, Arabic, Thai;
 - a host's name that starts a sentence with nothing person-shaped after it
-  ("Paul. Great flat.").
+  ("Paul. Great flat."), unless it is the last word of the review, where it
+  reads as a sign-off and is removed.
 
 **What it removes that it should not:** sentence-initial nouns followed by "is" or
 "and" ("Patio was", "Bedding and towels"), words in short German reviews too
@@ -157,8 +162,9 @@ removal. An experiment that would have cut about 110 false positives also cost
 1.4 points of recall, and it was dropped.
 
 **Host names outside reviews.** A host sometimes writes their own first name
-into the listing. Counting hosts with at most three listings, it appears in
-**0.87% of descriptions** and **0.58% of titles** across the snapshot, mostly
+into the listing. It appears in the description of **0.87%** and the title of
+**0.58%** of all 92,633 listings, counting only hosts with at most three
+listings, so that a company's name in its own blurb is not counted. It is mostly
 as an introduction ("Hi, I'm Sarah"), a sign-off, or "Sarah's Flat". These
 fields are the host's own text, stored since the load landed, and they are
 embedded as written. Neither fix that was measured works:

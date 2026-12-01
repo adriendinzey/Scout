@@ -34,6 +34,7 @@ from scout.data.document import (
     build_doc_text,
     estimate_word_pieces,
     plain_text,
+    scrub_personal_names,
 )
 
 
@@ -140,6 +141,14 @@ class TestTheShape:
         assert "Bright & airy. Close to the canal." in document
         assert "Great stay" in document
         assert "<br" not in document
+
+
+def test_the_embedded_excerpt_is_the_displayed_text_with_markup_removed() -> None:
+    """One call path: the document scrubs raw text, as display will, then strips markup."""
+    raw = "Thanks for having us!!<br/>-Sarah"
+    document = build_doc_text(listing(), (review("2025-01-01", raw),))
+    assert document.endswith(plain_text(scrub_personal_names(raw)))
+    assert "Sarah" not in document
 
 
 class TestDeterminism:

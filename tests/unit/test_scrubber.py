@@ -65,10 +65,24 @@ class TestTheHostsNameIsRemoved:
         assert scrub_personal_names(review) == f"Lovely room. Thanks again {N}! {N}. What a host."
 
     def test_a_line_break_ends_a_sentence(self) -> None:
-        """The snapshot writes line breaks as `<br/>`."""
-        assert scrub_personal_names("Great stay<br/>Nadia was lovely") == (
-            f"Great stay<br/>{N} was lovely"
+        """The snapshot writes line breaks as `<br/>`, and the word after one starts afresh.
+
+        "Lovely" mid-sentence would not be a name anyway, so the probe is a word
+        the vocabulary has never heard of: only the sentence rule keeps it.
+        """
+        assert scrub_personal_names("Great stay<br/>Zorblat vibes") == (
+            "Great stay<br/>Zorblat vibes"
         )
+        assert scrub_personal_names("Great stay, Zorblat vibes") == f"Great stay, {N} vibes"
+
+    def test_markup_is_not_a_word(self) -> None:
+        assert scrub_personal_names("Thanks for having us!!<br/>-Sarah") == (
+            f"Thanks for having us!!<br/>-{N}"
+        )
+        assert scrub_personal_names("Tom &amp; Sue were great") == f"{N} &amp; {N} were great"
+
+    def test_a_name_addressed_at_the_start_of_a_sentence(self) -> None:
+        assert scrub_personal_names("Maria, thank you!") == f"{N}, thank you!"
 
     def test_a_hyphenated_name(self) -> None:
         assert scrub_personal_names("Thanks Jean-Luc!") == f"Thanks {N}!"

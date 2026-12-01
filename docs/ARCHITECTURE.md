@@ -324,9 +324,9 @@ London snapshot (92,633 documents):
 | 90th percentile | 230 |
 | 99th percentile | 268 |
 | Longest | 372 |
-| **Over the model's 256** | **1,967 documents (2.1%)** |
+| **Over the model's 256** | **1,966 documents (2.1%)** |
 
-In 1,966 of the 1,967, the cut lands inside the review excerpt, and in the
+In 1,965 of the 1,966, the cut lands inside the review excerpt, and in the
 other it lands in the amenity line. The model drops a median of 6 trailing
 review words (at most 46). No name, type line or description is ever cut. For
 the other 98%, `doc_text` is exactly the text the model reads. A budget of 240

@@ -73,6 +73,7 @@ NAME_PLACEHOLDER: Final = "[name]"
 # underscores end a word.
 _WORD: Final = re.compile(r"[^\W\d_]+(?:[-'\u2019][^\W\d_]+)*")
 _POSSESSIVE: Final = re.compile(r"(?P<stem>.+?)(?P<suffix>['\u2019]s)?", re.DOTALL)
+_MARKUP: Final = re.compile(r"<[^>]*>|&#?\w+;")
 _APOSTROPHE: Final = re.compile(r"['\u2019]")
 
 # What ends a sentence or opens a clause, as seen in the gap before a word.
@@ -165,7 +166,11 @@ def _contraction_known(part: str) -> bool:
 def _words(text: str) -> list[_Word]:
     words: list[_Word] = []
     previous_end = 0
-    for match in _WORD.finditer(text):
+    # Words are read from a copy with markup blanked out, so the `br` in a
+    # `<br/>` and the `amp` in `&amp;` are not words -- while the gaps are read
+    # from the original, where a `<br/>` still ends a sentence.
+    masked = _MARKUP.sub(lambda markup: " " * len(markup.group()), text)
+    for match in _WORD.finditer(masked):
         token = match.group(0)
         split = _POSSESSIVE.fullmatch(token)
         stem = split.group("stem") if split else token
@@ -275,9 +280,21 @@ def _name_indexes(text: str, words: Sequence[_Word]) -> set[int]:
         before = words[index - 1].text.lower() if index > 0 else ""
         after = words[index + 1].text.lower() if index + 1 < len(words) else ""
         # "&" is not a word to the tokenizer, so look at the gap for it.
-        if index + 1 < len(words) and text[word.end : words[index + 1].start].strip() == "&":
+        gap_after = (
+            html.unescape(text[word.end : words[index + 1].start]).strip()
+            if index + 1 < len(words)
+            else ""
+        )
+        if gap_after == "&":
             after = "&"
         followed_by_a_person_verb = after in PERSON_FOLLOWERS or word.possessive
+        # A sign-off: the last word of a review, alone in its sentence
+        # ("Thanks for having us! -Sarah", "Great flat. Paul.").
+        if word.initial and index == len(words) - 1:
+            followed_by_a_person_verb = True
+        # "Maria, thank you!": a name addressed at the start of a sentence.
+        if index + 1 < len(words) and gap_after == "," and after in _THANKS:
+            followed_by_a_person_verb = True
         # "Maria Lopez was lovely": a first name followed by a surname. The
         # surname is mid-sentence and caught on its own; the first name is
         # caught as the start of the same proper noun when the pair is followed
@@ -633,7 +650,9 @@ def _review_excerpts(reviews: Iterable[ReviewText], budget: _Budget) -> list[str
     excerpts: list[str] = []
     words_left = MAX_REVIEW_WORDS
     for review in ordered:
-        text = scrub_personal_names(plain_text(review.comments))
+        # Scrubbed before the markup goes, so a `<br/>` still ends a sentence
+        # for the scrubber -- the same text the display path will scrub.
+        text = plain_text(scrub_personal_names(review.comments))
         if not text:
             continue
         excerpt = budget.take_words(text, max_words=words_left)

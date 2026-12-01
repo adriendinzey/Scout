@@ -39,7 +39,7 @@ This is the state of `main` on 2026-11-30. Anything that is not ticked here is a
 | Ranking, review citations, and the Answer node | ⬜ M4 | Nothing yet |
 | The evaluation harness, and every number in the [Evaluation](#evaluation) section | ⬜ M5 | Nothing yet |
 
-835 tests pass in total, made up of 748 unit tests and 87 integration tests against the Compose database. Both `ruff` and `mypy --strict` are clean. The commands that are not implemented exit non-zero and name the milestone they land in, rather than printing nothing and returning 0.
+838 tests pass in total, made up of 751 unit tests and 87 integration tests against the Compose database. Both `ruff` and `mypy --strict` are clean. The commands that are not implemented exit non-zero and name the milestone they land in, rather than printing nothing and returning 0.
 
 ## Why this exists
 
@@ -190,7 +190,7 @@ The method is written up in [docs/EVALUATION.md](docs/EVALUATION.md).
 These are known limits of the design. The ones that describe what Scout reports back depend on the Answer node, so they arrive in M4.
 
 - **One city, one snapshot.** The results do not generalize to other markets, and listing IDs are not stable across Inside Airbnb snapshots.
-- **Name scrubbing is best-effort.** Review text has probable personal names replaced with `[name]` before it is embedded. On a held-out sample of real reviews that catches 96.5% of mentions of the host's name, and about one word in five it removes is not a name. It misses names written in lower case, names that are also months or places at the start of a sentence ("June was a great host"), and names in scripts without capital letters. A host's own first name in a listing's title or description (0.6% and 0.9% of listings) is embedded as the host wrote it. The method and the numbers are in [docs/DATA.md](docs/DATA.md) § 4.
+- **Name scrubbing is best-effort.** Review text has probable personal names replaced with `[name]` before it is embedded. On a held-out sample of real reviews that catches 96.5% of mentions of the host's name, and about one word in five it removes is not a name. It misses names written in lower case, names that are also months or places at the start of a sentence ("June was a great host"), and names in scripts without capital letters. A host's own first name in a listing's title or description (0.6% and 0.9% of all listings, counting individual hosts rather than companies) is embedded as the host wrote it. The method and the numbers are in [docs/DATA.md](docs/DATA.md) § 4.
 - **Reviews are not searchable.** They are stored so that they can be cited, and a capped excerpt feeds the listing's embedding, but the unit of search is the listing. A query about something that only a reviewer mentioned may miss.
 - **`OR` is not pushed down.** Brindle pushes equality and ranges that are combined with `AND`. Disjunctions run one retrieval per branch and then merge, up to a cap of 4 branches. Past that cap Scout post-filters instead, and records that it did.
 - **Coordinates are approximate.** Inside Airbnb offsets listing locations for privacy, so "near the water" is a semantic hint and a bounding box instead of a real distance.
