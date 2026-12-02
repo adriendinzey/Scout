@@ -32,8 +32,10 @@ deterministic fake, and usage and cost accounting, together with the
 filter-to-SQL mapping, the Parse node, and the Retrieve node, over a search path
 the agent's search tool is meant to reuse, plus the hand-written graph that wires
 them together behind `scout ask`, with a readable trace and a documented `--json`
-shape. **Not in:** an end-to-end integration test of the whole graph, which is the
-last piece of the milestone.
+shape, and an end-to-end test that runs the whole graph on a synthetic database
+with Claude faked. **Not in:** a Parse call against the real API. Every run on
+the real index so far scripted Parse's answer, because no API key was used, so
+the exit below is not met yet.
 *Exit: `scout ask` returns filtered results from Brindle for a real query.*
 
 ## M3: Agent tool loop ⬜ *(priority)*
