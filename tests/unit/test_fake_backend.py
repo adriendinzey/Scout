@@ -13,7 +13,9 @@ from scout.llm.backend import (
     LlmResponseError,
     LlmSchemaError,
     Message,
+    RedactedThinkingBlock,
     TextBlock,
+    ThinkingBlock,
     ToolDefinition,
     ToolResultBlock,
     ToolUseBlock,
@@ -278,6 +280,87 @@ def test_a_failed_turn_still_reports_the_tokens_it_burned() -> None:
 def test_an_empty_turn_raises() -> None:
     with pytest.raises(LlmEmptyResponseError):
         FakeBackend([empty_turn()]).complete(ask())
+
+
+THINKING_ONLY = (
+    ThinkingBlock(thinking="", signature="sig-omitted"),
+    RedactedThinkingBlock(data="opaque-ciphertext"),
+)
+
+
+def test_a_turn_of_thinking_alone_is_empty_as_the_real_backend_says() -> None:
+    """Returned as finished, it would read as an answer that said nothing."""
+    backend = FakeBackend([FakeTurn(content=THINKING_ONLY)])
+
+    with pytest.raises(LlmEmptyResponseError, match="only thinking") as caught:
+        backend.complete(ask())
+    assert caught.value.usage == DEFAULT_FAKE_USAGE
+
+
+def test_a_turn_cut_short_while_thinking_names_why_it_stopped() -> None:
+    backend = FakeBackend([FakeTurn(content=THINKING_ONLY, stop_reason="max_tokens")])
+
+    with pytest.raises(LlmResponseError, match="max_tokens") as caught:
+        backend.complete(ask())
+    assert not isinstance(caught.value, LlmEmptyResponseError)
+
+
+def test_thinking_and_a_blank_text_block_is_still_an_empty_answer() -> None:
+    backend = FakeBackend([FakeTurn(content=(*THINKING_ONLY, TextBlock("  ")))])
+
+    with pytest.raises(LlmEmptyResponseError, match="only thinking"):
+        backend.complete(ask())
+
+
+def test_a_structured_turn_of_thinking_alone_is_a_missing_body() -> None:
+    """The schema path's own error, which a caller such as Parse may retry."""
+    backend = FakeBackend([FakeTurn(content=THINKING_ONLY)])
+
+    with pytest.raises(LlmSchemaError, match="empty body"):
+        backend.complete(ask(response_schema={"type": "object"}))
+
+
+def test_thinking_beside_a_tool_call_is_a_turn_with_something_in_it() -> None:
+    backend = FakeBackend(
+        [
+            FakeTurn(
+                content=(THINKING_ONLY[0], ToolUseBlock("", "count_matches", {})),
+                stop_reason="tool_use",
+            )
+        ]
+    )
+
+    assert backend.complete(ask(tools=(SEARCH_TOOL,))).wants_tools
+
+
+def test_an_effort_level_for_a_model_not_listed_is_refused_as_the_real_backend_does() -> None:
+    """Haiku 4.5 would answer `output_config.effort` with a 400; neither backend sends it."""
+    backend = FakeBackend([text_turn("ok")])
+    request = LlmRequest(
+        model="claude-haiku-4-5",
+        system="You are Scout.",
+        messages=(Message.user("hi"),),
+        effort="low",
+    )
+
+    with pytest.raises(LlmApiError, match="effort") as caught:
+        backend.complete(request)
+    assert not caught.value.retryable
+    assert backend.pending == 1
+    # Unsent, as the real backend leaves it, so call counts agree between the two.
+    assert backend.calls == []
+
+
+def test_an_effort_level_for_a_model_that_takes_one_is_answered() -> None:
+    backend = FakeBackend([text_turn("ok")])
+    request = LlmRequest(
+        model="claude-haiku-5-5",
+        system="You are Scout.",
+        messages=(Message.user("hi"),),
+        effort="low",
+    )
+
+    assert backend.complete(request).text == "ok"
 
 
 # --- Usage and routing -----------------------------------------------------

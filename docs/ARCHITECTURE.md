@@ -154,6 +154,21 @@ counts against the tool budget.
 Model IDs come from settings (`model_parse`, `model_agent`, `model_answer`), never
 from a node.
 
+Parse and the agent default to Claude Haiku 5.5, which thinks before it answers
+unless told not to. Both kinds of thinking block the API returns, `thinking` and
+the safety-redacted `redacted_thinking`, are kept verbatim, and nothing reads an
+answer from them: the text and the decoded body come from text blocks alone. How
+much a model thinks is set by an optional effort level on the request, sent as
+`output_config.effort` beside the response format. With no level set no field is
+sent, because a model without effort levels rejects it. The boundary keeps the
+list of models that take one, and both backends refuse a level for any other
+before the call. Parse asks for `low` on every request to a model that takes
+a level, a constant rather than a setting: its output budget is sized for that
+level, and the API renders the level into the prompt, so one that moved could
+cost the cache. Its retry quotes the rejected answer in a new user turn rather
+than replaying it as an assistant turn, so the retry never carries a thinking
+block or an answer stripped of the thinking that produced it.
+
 ## 4. Retrieval
 
 ### Why the filters go *into* the index
@@ -790,19 +805,19 @@ disagree on any key.
     "calls": [
       {
         "label": "parse",
-        "model": "claude-haiku-4-5-20251001",
-        "input_tokens": 1412,
-        "output_tokens": 96,
-        "cache_read_tokens": 0,
+        "model": "claude-haiku-5-5",
+        "input_tokens": 24,
+        "output_tokens": 128,
+        "cache_read_tokens": 1736,
         "cache_write_tokens": 0,
-        "cost_usd": 0.001892
+        "cost_usd": 8.376000000000001e-05
       }
     ],
-    "input_tokens": 1412,
-    "output_tokens": 96,
-    "cache_read_tokens": 0,
+    "input_tokens": 24,
+    "output_tokens": 128,
+    "cache_read_tokens": 1736,
     "cache_write_tokens": 0,
-    "cost_usd": 0.001892
+    "cost_usd": 8.376000000000001e-05
   },
   "elapsed_ms": 1204.7
 }
@@ -820,4 +835,4 @@ disagree on any key.
 | `candidates[].distance` | Cosine distance to the semantic query, where smaller is closer. `null` in any other candidate field means the source did not publish the value |
 | `tool_calls`, `stop_reason` | `[]` and `null` until the agent loop lands. The element shape of `tool_calls` is defined then |
 | `redacted` | `false` here. With `--redact`, `true`, and the document is built from the allowlist `POSTABLE` in `src/scout/graph/trace.py`. Each candidate keeps only its rank (its position), distance and the fields a filter tests. Each tool call keeps its tool name and the arguments named in the filter vocabulary, with their values as the agent wrote them. Coordinates and every attempt's and tool call's search text are left out (Parse's is kept as `parse.semantic_query`), as is any key, at any depth, that the allowlist does not name. A list item it cannot keep stays as `null`, so positions hold. It keeps the same `schema_version` and is that shape *minus* what was left out, so a consumer checks `redacted` before relying on a field |
-| `usage` | Every priced call, then the totals. All counts come from the API response, never from an estimate. A call's `model` is the one the API says served it, which for an alias such as `claude-haiku-4-5` is the dated snapshot |
+| `usage` | Every priced call, then the totals. All counts come from the API response, never from an estimate, and `output_tokens` includes any thinking. A call's `model` is the one the API says served it. For an alias such as `claude-haiku-4-5` that is the dated snapshot. `claude-haiku-5-5` has no dated snapshot. The figures in the example show the shape of a call that read Parse's prefix from the cache, priced at Haiku 5.5's rates. They are not a recorded run, and no real call has yet reported a cache read. Costs are printed as Python floats, so small ones appear in exponent form |

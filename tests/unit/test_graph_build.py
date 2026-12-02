@@ -52,7 +52,7 @@ GROUNDING = Grounding(
     property_types={"Entire rental unit": 4},
     amenities=frozenset({"Dedicated workspace"}),
 )
-SETTINGS = Settings(_env_file=None, model_parse="claude-haiku-4-5")  # type: ignore[call-arg]
+SETTINGS = Settings(_env_file=None, model_parse="claude-haiku-5-5")  # type: ignore[call-arg]
 
 QUERY = "quiet flat for two in Hackney or Islington under 150 a night"
 PARSE_BODY = {

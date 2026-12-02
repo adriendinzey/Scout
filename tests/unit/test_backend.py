@@ -11,6 +11,7 @@ from pydantic import SecretStr
 from scout.config import Settings
 from scout.llm import build_backend
 from scout.llm.backend import (
+    EFFORT_MODELS,
     FINISHED_STOP_REASONS,
     LlmBackend,
     LlmEmptyResponseError,
@@ -27,9 +28,10 @@ from scout.llm.backend import (
     ToolUseBlock,
     decode_json_output,
     structured_output,
+    takes_effort,
 )
 from scout.llm.fake_backend import FakeBackend
-from scout.llm.pricing import Usage
+from scout.llm.pricing import RATES, Usage
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "scout"
 
@@ -117,6 +119,49 @@ def test_a_request_with_the_same_prefix_compares_equal() -> None:
 
     assert first.system == second.system
     assert first != second
+
+
+def test_a_request_sends_no_effort_unless_asked_and_compares_on_it() -> None:
+    """None means no field on the wire; a level is part of what two requests share."""
+    plain = LlmRequest(model="m", system="grounding", messages=(Message.user("a"),))
+    low = LlmRequest(model="m", system="grounding", messages=(Message.user("a"),), effort="low")
+
+    assert plain.effort is None
+    assert low == LlmRequest(
+        model="m", system="grounding", messages=(Message.user("a"),), effort="low"
+    )
+    assert low != plain
+    assert hash(low) == hash(
+        LlmRequest(model="m", system="grounding", messages=(Message.user("a"),), effort="low")
+    )
+
+
+#: The models in the rate table that reject `output_config.effort`. Haiku 4.5
+#: answers it with a 400; the effort documentation lists every other one.
+NO_EFFORT_LEVELS = frozenset({"claude-haiku-4-5"})
+
+
+def test_every_priced_model_is_placed_on_one_side_of_the_effort_line() -> None:
+    """A model added to the rate table fails here until someone checks whether it
+    takes an effort level, rather than being sent one it rejects, or never
+    being sent one it takes."""
+    assert EFFORT_MODELS.isdisjoint(NO_EFFORT_LEVELS)
+    assert set(RATES) == EFFORT_MODELS | NO_EFFORT_LEVELS
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("claude-haiku-5-5", True),
+        ("claude-sonnet-5", True),
+        ("claude-haiku-4-5", False),
+        ("claude-haiku-4-5-20251001", False),
+        ("claude-unknown-model", False),  # unknown: send nothing, which always works
+        ("claude-haiku-5-5-preview", False),  # not a snapshot date, so not an alias
+    ],
+)
+def test_whether_a_model_takes_effort(model: str, expected: bool) -> None:
+    assert takes_effort(model) is expected
 
 
 def test_tool_results_go_back_as_one_user_turn() -> None:

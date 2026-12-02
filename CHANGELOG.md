@@ -123,9 +123,8 @@ Notable changes to Scout. Format loosely follows
   filters, which would search the whole corpus and present the result as an
   answer. Parse emits no area filter, because coordinates recalled for a
   landmark would be a guess. The system prompt and the response schema are
-  byte-stable across queries, though at an estimated 1.3K tokens the prefix is
-  under the 4,096-token minimum `claude-haiku-4-5` needs before it caches.
-  Nothing calls the node until `scout ask` lands.
+  byte-stable across queries, so the prefix can be cached once the model's
+  minimum is met (see Changed). Nothing calls the node until `scout ask` lands.
 - Documentation: architecture, data licensing and privacy rules, development
   setup, evaluation method, coding standards, and roadmap.
 - A privacy audit for the two hard constraints that fail silently — no personal
@@ -273,6 +272,52 @@ Notable changes to Scout. Format loosely follows
   connection is opened through Python's socket module, where the Anthropic
   SDK's HTTP client or a model download would open one. The database is reached
   through libpq, below that module.
+
+### Changed
+
+- Parse and the agent default to **Claude Haiku 5.5** (`claude-haiku-5-5`)
+  instead of Claude Haiku 4.5. It costs a tenth as much ($0.10 and $0.50 per
+  million input and output tokens), and a prompt prefix caches from 512 tokens
+  rather than 4,096, so Parse's grounding block, an estimated 1.7K tokens, is
+  now expected to cache. That stays an expectation until a real call reports a
+  cache read. Haiku 5.5 thinks before it answers unless told not to, and its
+  thinking is billed as output and drawn from `max_tokens`, so the switch is
+  more than a new model ID:
+  - A request can carry an effort level, sent as `output_config.effort` beside
+    the response format. A request without one sends no field. Both backends
+    refuse, before the call, a level for a model not on the boundary's list of
+    those that take one, because Haiku 4.5 rejects the field with a 400. A
+    test fails until every model in the rate table is on one side of that line
+    or the other.
+  - Parse asks for `low` effort on every request, and keeps `max_tokens` at
+    4,096, now as a budget of its own with the arithmetic beside it: the
+    largest answer worth planning for, counted at a pessimistic two characters
+    a token, leaves more than 2,000 tokens for thinking. The level is a
+    constant, not a setting, because the budget is sized for it and for no
+    other, and because one level for every request keeps the cached prefix
+    still. A call that still runs out fails loudly, as before.
+  - Parse's retry quotes the rejected answer in a new user turn instead of
+    replaying it as an assistant turn. A replayed turn would either carry
+    thinking blocks, which stay valid only beside the exact turn they came
+    with, or drop them and leave the model an answer without its reasoning.
+  - `redacted_thinking` blocks, which the API sends when part of the reasoning
+    was safety-redacted, are kept and replayed like `thinking` blocks. One had
+    been an error, which on a model that thinks by default would have failed a
+    turn whose answer was readable. A turn of thinking alone, with no text and
+    no tool call, now raises as an empty response rather than reading as a
+    finished answer that said nothing; on a schema-constrained request it is a
+    missing body, which Parse retries. A turn cut short before it finished, at
+    `max_tokens` or the context window, is reported under that reason instead,
+    and is never retried as a schema mistake: asking again would stop in the
+    same place. Only a truncation at `max_tokens` had been told apart before,
+    and a schema request answered with no blocks at all now gets Parse's one
+    retry too, like one answered with thinking alone. The fake backend applies
+    the same rules.
+  - Over 100,000 prompt tokens, cache reads and writes included, Haiku 5.5
+    bills the whole call at five times its rates. The rate table models that
+    second rate card, so a long call is never priced at the short rate the cost
+    ceiling reads. All rates were checked against the published prices on
+    2026-12-01.
 
 ### Fixed
 

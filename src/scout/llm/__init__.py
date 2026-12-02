@@ -10,8 +10,10 @@ from __future__ import annotations
 from scout.config import Settings, get_settings
 from scout.llm.backend import (
     DEFAULT_MAX_TOKENS,
+    EFFORT_MODELS,
     FINISHED_STOP_REASONS,
     ContentBlock,
+    Effort,
     LlmApiError,
     LlmBackend,
     LlmEmptyResponseError,
@@ -22,12 +24,14 @@ from scout.llm.backend import (
     LlmResponseError,
     LlmSchemaError,
     Message,
+    RedactedThinkingBlock,
     StopReason,
     TextBlock,
     ThinkingBlock,
     ToolDefinition,
     ToolResultBlock,
     ToolUseBlock,
+    takes_effort,
 )
 from scout.llm.fake_backend import (
     FakeBackend,
@@ -42,9 +46,11 @@ from scout.llm.usage import CallRecord, UsageAccumulator
 
 __all__ = [
     "DEFAULT_MAX_TOKENS",
+    "EFFORT_MODELS",
     "FINISHED_STOP_REASONS",
     "CallRecord",
     "ContentBlock",
+    "Effort",
     "FakeBackend",
     "FakeTurn",
     "LlmApiError",
@@ -57,6 +63,7 @@ __all__ = [
     "LlmResponseError",
     "LlmSchemaError",
     "Message",
+    "RedactedThinkingBlock",
     "StopReason",
     "TextBlock",
     "ThinkingBlock",
@@ -69,6 +76,7 @@ __all__ = [
     "cost_usd",
     "error_turn",
     "json_turn",
+    "takes_effort",
     "text_turn",
     "tool_use_turn",
 ]

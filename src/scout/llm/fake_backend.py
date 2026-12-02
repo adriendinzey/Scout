@@ -28,7 +28,6 @@ from typing import Any
 
 from scout.llm.backend import (
     ContentBlock,
-    LlmEmptyResponseError,
     LlmError,
     LlmRefusalError,
     LlmRequest,
@@ -36,6 +35,8 @@ from scout.llm.backend import (
     StopReason,
     TextBlock,
     ToolUseBlock,
+    check_effort,
+    require_an_answer,
     structured_output,
 )
 from scout.llm.pricing import Usage
@@ -164,6 +165,9 @@ class FakeBackend:
 
     def complete(self, request: LlmRequest) -> LlmResponse:
         """Hand back the next scripted turn, applying the protocol's contract."""
+        # Before recording the call: the real backend refuses it unsent, so a
+        # test counting calls sees the same number against either.
+        check_effort(request)
         self.calls.append(request)
         turn = self._next_turn(request)
         if turn.error is not None:
@@ -177,12 +181,13 @@ class FakeBackend:
                 model=request.model,
                 usage=turn.usage,
             )
-        if not content:
-            raise LlmEmptyResponseError(
-                "the model returned no content blocks",
-                model=request.model,
-                usage=turn.usage,
-            )
+        require_an_answer(
+            content,
+            stop_reason=turn.stop_reason,
+            structured=request.response_schema is not None,
+            model=request.model,
+            usage=turn.usage,
+        )
 
         json_output = None
         if request.response_schema is not None:

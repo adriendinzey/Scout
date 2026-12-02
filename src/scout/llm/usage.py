@@ -113,7 +113,12 @@ class UsageAccumulator:
         return totals
 
     def usage_by_model(self) -> dict[str, Usage]:
-        """Tokens per model, so a cheap Parse is not averaged into a costly Answer."""
+        """Tokens per model, so a cheap Parse is not averaged into a costly Answer.
+
+        Counts only: never price these totals with ``cost_usd``. A long-prompt
+        rate card is chosen per call, so a sum of short calls would be priced as
+        one long one. Each call's cost is already in :attr:`calls`.
+        """
         totals: dict[str, Usage] = {}
         for record in self._calls:
             totals[record.model] = totals.get(record.model, Usage()) + record.usage
