@@ -37,8 +37,8 @@ class Settings(BaseSettings):
     llm_backend: LlmBackend = "fake"
     anthropic_api_key: SecretStr | None = Field(default=None, validation_alias="ANTHROPIC_API_KEY")
 
-    model_parse: str = "claude-haiku-4-5"
-    model_agent: str = "claude-haiku-4-5"
+    model_parse: str = "claude-haiku-5-5"
+    model_agent: str = "claude-haiku-5-5"
     model_answer: str = "claude-sonnet-5"
 
     # Ceiling on a whole evaluation run, checked against projected spend before

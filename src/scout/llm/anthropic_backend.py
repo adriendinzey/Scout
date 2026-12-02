@@ -24,7 +24,7 @@ their own error. Nothing here returns an empty result.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any, cast, get_args
+from typing import Any, assert_never, cast, get_args
 
 import anthropic
 from anthropic import transform_schema
@@ -43,18 +43,22 @@ from pydantic import SecretStr
 
 from scout.llm.backend import (
     ContentBlock,
+    Effort,
     LlmApiError,
-    LlmEmptyResponseError,
     LlmRefusalError,
     LlmRequest,
     LlmResponse,
     LlmResponseError,
     Message,
+    RedactedThinkingBlock,
     StopReason,
     TextBlock,
     ThinkingBlock,
     ToolDefinition,
+    ToolResultBlock,
     ToolUseBlock,
+    check_effort,
+    require_an_answer,
     structured_output,
 )
 from scout.llm.pricing import Usage
@@ -98,9 +102,10 @@ class AnthropicBackend:
 
     def complete(self, request: LlmRequest) -> LlmResponse:
         """Run one turn against the API."""
+        check_effort(request)
         system = to_system_blocks(request.system, cache=request.cache_prefix)
         tools = to_tool_params(request.tools)
-        output_config = to_output_config(request.response_schema)
+        output_config = to_output_config(request.response_schema, effort=request.effort)
 
         # TODO: the agent loop may want at most one tool call per turn
         # (tool_choice with disable_parallel_tool_use) so the tool-call budget
@@ -171,8 +176,10 @@ def to_tool_params(tools: Sequence[ToolDefinition]) -> list[ToolParam]:
     ]
 
 
-def to_output_config(response_schema: Mapping[str, Any] | None) -> OutputConfigParam | None:
-    """The structured-output request, or ``None`` when none was asked for.
+def to_output_config(
+    response_schema: Mapping[str, Any] | None, *, effort: Effort | None = None
+) -> OutputConfigParam | None:
+    """The response format and effort level, or ``None`` when neither was asked for.
 
     The schema compiler takes a subset of JSON Schema: no numeric or length
     constraints, and every object must close itself with
@@ -181,10 +188,19 @@ def to_output_config(response_schema: Mapping[str, Any] | None) -> OutputConfigP
     which, better than dropping the constraints, restates them in each field's
     description so the model still sees them as guidance. The Pydantic model
     then re-applies them for real when the response is validated.
+
+    No effort means no ``effort`` key, not ``null``: a model without effort
+    levels rejects the field, and one with them runs at its own default.
     """
-    if response_schema is None:
-        return None
-    return {"format": {"type": "json_schema", "schema": transform_schema(dict(response_schema))}}
+    config: OutputConfigParam = {}
+    if response_schema is not None:
+        config["format"] = {
+            "type": "json_schema",
+            "schema": transform_schema(dict(response_schema)),
+        }
+    if effort is not None:
+        config["effort"] = effort
+    return config or None
 
 
 def to_message_params(messages: Sequence[Message]) -> list[MessageParam]:
@@ -210,6 +226,8 @@ def _to_block_param(block: ContentBlock) -> ContentBlockParam:
             "thinking": block.thinking,
             "signature": block.signature,
         }
+    if isinstance(block, RedactedThinkingBlock):
+        return {"type": "redacted_thinking", "data": block.data}
     if isinstance(block, ToolUseBlock):
         return {
             "type": "tool_use",
@@ -217,12 +235,16 @@ def _to_block_param(block: ContentBlock) -> ContentBlockParam:
             "name": block.name,
             "input": dict(block.arguments),
         }
-    return {
-        "type": "tool_result",
-        "tool_use_id": block.tool_use_id,
-        "content": block.content,
-        "is_error": block.is_error,
-    }
+    if isinstance(block, ToolResultBlock):
+        return {
+            "type": "tool_result",
+            "tool_use_id": block.tool_use_id,
+            "content": block.content,
+            "is_error": block.is_error,
+        }
+    # A block type added to the union and missed here fails type-checking,
+    # rather than going out on the wire as whatever the last branch built.
+    assert_never(block)
 
 
 # --- Translation, back -----------------------------------------------------
@@ -260,12 +282,13 @@ def to_response(message: AnthropicMessage, *, response_schema: Any | None = None
     content = tuple(
         _from_block(block, model=message.model, usage=usage) for block in message.content
     )
-    if not content:
-        raise LlmEmptyResponseError(
-            f"the model returned no content blocks (stop reason {stop_reason!r})",
-            model=message.model,
-            usage=usage,
-        )
+    require_an_answer(
+        content,
+        stop_reason=stop_reason,
+        structured=response_schema is not None,
+        model=message.model,
+        usage=usage,
+    )
 
     json_output = None
     if response_schema is not None:
@@ -293,14 +316,17 @@ def _from_block(block: AnthropicContentBlock, *, model: str, usage: Usage) -> Co
     call's cost rides along, because the turn was billed whether or not Scout
     could read it.
 
-    The block Scout is most likely to meet here is ``redacted_thinking``, which
-    extended thinking emits when the reasoning is flagged. Nothing turns thinking
-    on today; the node that does has to handle it.
+    Both kinds of thinking block are kept. Haiku 5.5 thinks unless told not to,
+    so either can arrive in a turn whose text is a perfectly good answer, and
+    ``redacted_thinking`` is what the API sends when part of the reasoning was
+    safety-redacted.
     """
     if block.type == "text":
         return TextBlock(block.text)
     if block.type == "thinking":
         return ThinkingBlock(thinking=block.thinking, signature=block.signature)
+    if block.type == "redacted_thinking":
+        return RedactedThinkingBlock(data=block.data)
     if block.type == "tool_use":
         return ToolUseBlock(
             id=block.id, name=block.name, arguments=dict(cast(Mapping[str, Any], block.input))

@@ -43,12 +43,13 @@ from scout.config import Settings
 from scout.data.parsers import OTHER_PROPERTY_TYPE
 from scout.graph.prompts.parse import render_vocabulary, retry_feedback, system_prompt
 from scout.llm.backend import (
+    Effort,
     LlmBackend,
     LlmRequest,
     LlmResponseError,
     LlmSchemaError,
     Message,
-    TextBlock,
+    takes_effort,
 )
 from scout.llm.usage import UsageAccumulator
 from scout.retrieval.filters import Filters
@@ -63,6 +64,27 @@ MAX_ATTEMPTS: Final = 2
 
 #: The label this node's calls are priced under.
 USAGE_LABEL: Final = "parse"
+
+#: How much the parse model thinks. Parse is extraction into a schema, the case
+#: `low` is for, and Haiku 5.5 can skip thinking at it altogether. A constant
+#: rather than a setting, because the output budget below is reasoned for this
+#: level and no other: a higher one would be free to spend the budget thinking
+#: and fail every query at `max_tokens`. One level for every parse also keeps
+#: the cached prefix still, since the API renders the level into the prompt.
+#: Sent only to a model that takes it (see :func:`build_request`).
+PARSE_EFFORT: Final[Effort] = "low"
+
+#: The ceiling on one parse call's output, thinking included. The answer is one
+#: small JSON object: a large realistic parse of a London request is about 1,700
+#: characters, and one setting every filter and naming every neighbourhood, room
+#: type, property type and amenity is about 4,000. Even at a pessimistic two
+#: characters a token that is under half the budget, so more than 2,000 tokens
+#: are left for thinking at `low` effort, where the model often skips it. How
+#: long Haiku 5.5 actually thinks on these prompts is unmeasured until the first
+#: paid run, which records each call's output tokens, thinking included. A call
+#: that runs out meanwhile stops with `max_tokens`, which raises, is priced, and
+#: is not retried, so too small a budget fails loudly rather than truncating.
+PARSE_MAX_TOKENS: Final = 4096
 
 _CONNECT_TIMEOUT_S: Final = 5
 
@@ -345,30 +367,40 @@ def response_schema(grounding: Grounding) -> dict[str, Any]:
 def build_request(query: str, grounding: Grounding, *, model: str) -> LlmRequest:
     """The first parse call for ``query``.
 
-    Everything but the one user message is a function of the grounding alone,
-    so two queries against the same database share their cacheable prefix byte
-    for byte.
+    Everything but the one user message is a function of the grounding and the
+    model alone, so two queries against the same database share their
+    cacheable prefix byte for byte.
+
+    :data:`PARSE_EFFORT` goes only to a model that takes an effort level. Any
+    other is sent none: Haiku 4.5, a valid override, rejects the field with a
+    400, and does not think unless asked, so the budget holds for it as well.
     """
     return LlmRequest(
         model=model,
         system=system_prompt(grounding.render()),
         messages=(Message.user(query),),
         response_schema=response_schema(grounding),
+        max_tokens=PARSE_MAX_TOKENS,
+        effort=PARSE_EFFORT if takes_effort(model) else None,
     )
 
 
 def with_feedback(request: LlmRequest, *, raw_output: str, problem: str) -> LlmRequest:
-    """``request`` with the rejected answer and the reason it was rejected appended.
+    """``request`` with one more user turn: the rejected answer, and what was wrong.
 
-    System prompt and schema are untouched, so the retry reuses the first call's
-    cached prefix. A blank answer is left out rather than replayed: the API
-    refuses an empty text block, and there is nothing in it to correct.
+    The rejected answer is quoted in that user turn, never replayed as an
+    assistant turn. A model that thinks returns its reasoning as thinking
+    blocks, which stay valid only beside the exact turn they came with; replaying
+    the text without them hands the model an answer it cannot see its own
+    reasoning for, and replaying them ties the retry to the rules that keep a
+    thinking block valid. A user turn needs neither. It also works the same for
+    a body that was not JSON at all, where only the raw text survives.
+
+    System prompt, schema and effort are untouched, so the retry reuses the
+    first call's cached prefix.
     """
-    turns = list(request.messages)
-    if raw_output.strip():
-        turns.append(Message.assistant(TextBlock(raw_output)))
-    turns.append(Message.user(retry_feedback(problem)))
-    return replace(request, messages=tuple(turns))
+    feedback = Message.user(retry_feedback(problem, rejected=raw_output))
+    return replace(request, messages=(*request.messages, feedback))
 
 
 def describe_validation_error(exc: ValidationError) -> str:
@@ -522,9 +554,11 @@ def parse_query(
             validation.
         LlmApiError: if the call itself failed. The client has already applied
             its own retry policy, so this one is not retried again here.
-        LlmResponseError: if the model refused, returned nothing, or ran out of
-            tokens mid-answer. Each would recur on an identical retry, so none
-            is retried.
+        LlmResponseError: if the model refused, or stopped before finishing
+            -- out of tokens mid-answer or mid-thought, say. Each would recur
+            on an identical retry, so neither is retried. A finished turn with
+            no body, whether it held thinking or nothing at all, is the model's
+            mistake and gets the one retry.
     """
     if not query.strip():
         raise ValueError("the query is empty; there is nothing to parse")

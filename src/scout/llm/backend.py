@@ -32,12 +32,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol, runtime_checkable
 
-from scout.llm.pricing import Usage
+from scout.llm.pricing import Usage, model_alias
 
 # Generous enough for a parse, a tool call, or a short cited answer without
-# truncating mid-JSON; a caller that needs more passes its own. Note that on a
-# model with thinking on, reasoning is drawn from the same budget — a node using
-# one should raise this rather than discover it as a `max_tokens` stop reason.
+# truncating mid-JSON; a caller that needs more passes its own. The default
+# models think unless told not to -- Haiku 5.5 at `medium` effort when sent no
+# level -- and reasoning is drawn from this same budget, so a node sets its own
+# budget and effort together, as Parse does, rather than discover the default
+# as a `max_tokens` stop reason.
 DEFAULT_MAX_TOKENS = 4096
 
 # Mirrors the API's own set. Scout does not collapse these into a bool, because
@@ -56,6 +58,25 @@ StopReason = Literal[
 
 #: Stop reasons that mean the model said what it wanted to say.
 FINISHED_STOP_REASONS: frozenset[str] = frozenset({"end_turn", "stop_sequence"})
+
+# How much the model thinks before it answers, sent as `output_config.effort`.
+# Not every model takes it -- Haiku 4.5 rejects the field with a 400 -- so a
+# request carries `None` unless its caller chose a level, and then nothing is
+# sent. The level is rendered into the prompt, so changing it between requests
+# can invalidate the cache -- on some models the cached system prompt too -- and
+# a node fixes one level for every request it makes.
+Effort = Literal["low", "medium", "high", "xhigh", "max"]
+
+#: The models in Scout's rate table that take an effort level. An allowlist,
+#: because the safe failure runs the other way: a model left off it is sent no
+#: level and thinks at its own default, while a model wrongly on it rejects
+#: every request. A test fails until each model in the rate table is placed.
+EFFORT_MODELS: frozenset[str] = frozenset({"claude-haiku-5-5", "claude-sonnet-5", "claude-opus-5"})
+
+
+def takes_effort(model: str) -> bool:
+    """Whether ``model``, alias or dated snapshot, accepts ``output_config.effort``."""
+    return model_alias(model) in EFFORT_MODELS
 
 
 # --- Errors ----------------------------------------------------------------
@@ -134,7 +155,13 @@ class LlmRefusalError(LlmResponseError):
 
 
 class LlmEmptyResponseError(LlmResponseError):
-    """The assistant turn contained no content blocks at all."""
+    """The model finished its turn with nothing to act on.
+
+    Either no content blocks at all, or thinking alone: Haiku 5.5 sometimes
+    writes its whole answer into its thinking and ends the turn with no text
+    and no tool call. A turn cut short before any answer is not this error; it
+    is reported under the reason it stopped (see :func:`require_an_answer`).
+    """
 
 
 # --- Content blocks --------------------------------------------------------
@@ -165,6 +192,19 @@ class ThinkingBlock:
 
 
 @dataclass(frozen=True, slots=True)
+class RedactedThinkingBlock:
+    """Reasoning the API returned encrypted, because part of it was safety-redacted.
+
+    Opaque, and kept verbatim for the same reason as :class:`ThinkingBlock`. A
+    model that thinks by default can return one in any turn, and dropping it
+    would make the turn unreplayable; raising on it would fail a turn whose
+    answer is perfectly readable.
+    """
+
+    data: str
+
+
+@dataclass(frozen=True, slots=True)
 class ToolUseBlock:
     """The model asking for a tool, with the arguments it chose."""
 
@@ -187,7 +227,7 @@ class ToolResultBlock:
     is_error: bool = False
 
 
-ContentBlock = TextBlock | ThinkingBlock | ToolUseBlock | ToolResultBlock
+ContentBlock = TextBlock | ThinkingBlock | RedactedThinkingBlock | ToolUseBlock | ToolResultBlock
 
 Role = Literal["user", "assistant"]
 
@@ -256,6 +296,9 @@ class LlmRequest:
     # cached; the user's query sits after it in `messages` and never is. Turn
     # this off only to measure what caching is worth.
     cache_prefix: bool = True
+    # `None` sends no effort at all, so the model runs at its own default and a
+    # model without effort levels is not sent a field it would reject.
+    effort: Effort | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -304,10 +347,91 @@ class LlmBackend(Protocol):
         Raises:
             LlmApiError: the call failed; ``retryable`` says whether to try again.
             LlmRefusalError: the model declined.
-            LlmEmptyResponseError: the turn came back with no content.
+            LlmEmptyResponseError: the turn finished with no content, or with
+                thinking alone. On a schema-constrained request a missing body
+                is an ``LlmSchemaError`` instead.
             LlmSchemaError: a schema was requested and the body did not match it.
         """
         ...
+
+
+def check_effort(request: LlmRequest) -> None:
+    """Refuse, before the call, an effort level for a model not listed as taking one.
+
+    Shared by both backends, so the boundary enforces :data:`EFFORT_MODELS`
+    rather than trusting each node to have asked :func:`takes_effort`. The API
+    answers Haiku 4.5 with a 400; a model Scout has no rate for could not be
+    priced anyway.
+    """
+    if request.effort is not None and not takes_effort(request.model):
+        raise LlmApiError(
+            f"{request.model} is not listed as taking an effort level, and the request "
+            f"set {request.effort!r}; send none, or add the model to EFFORT_MODELS",
+            retryable=False,
+        )
+
+
+def require_an_answer(
+    content: tuple[ContentBlock, ...],
+    *,
+    stop_reason: str,
+    structured: bool,
+    model: str,
+    usage: Usage,
+) -> None:
+    """Raise unless the turn holds something a caller can act on.
+
+    Shared by both backends, like :func:`structured_output`. A turn of thinking
+    alone is as empty as no blocks at all: Haiku 5.5 sometimes writes its whole
+    answer in its thinking and ends the turn with no visible text, and returned
+    as finished it would read as an answer that said nothing. But a turn that
+    was cut short while thinking -- at ``max_tokens``, most often -- did not
+    finish empty, and an identical retry would be cut short the same way, so it
+    is reported under the reason it stopped. A structured request is left to
+    :func:`structured_output`, which draws the same line for its body, so a
+    finished turn with no body is a schema mistake there whether it held
+    thinking or nothing at all.
+    """
+    if structured:
+        return
+    if not content:
+        raise LlmEmptyResponseError(
+            f"the model returned no content blocks (stop reason {stop_reason!r})",
+            model=model,
+            usage=usage,
+        )
+    if not any(isinstance(block, (TextBlock, ToolUseBlock)) for block in content):
+        if stop_reason not in FINISHED_STOP_REASONS:
+            raise _cut_short(stop_reason, "while still thinking, before any answer", model, usage)
+        raise LlmEmptyResponseError(
+            f"the model returned only thinking, with no text and no tool call "
+            f"(stop reason {stop_reason!r})",
+            model=model,
+            usage=usage,
+        )
+
+
+#: What a caller can do about a turn that stopped for each reason short of
+#: finishing. Running out of room recurs on an identical retry; the other two
+#: are turns Scout does not continue at this point, not a broken call.
+_CUT_SHORT_REMEDY: Mapping[str, str] = {
+    "max_tokens": "an identical retry stops in the same place, so raise max_tokens "
+    "or lower the effort level",
+    "model_context_window_exceeded": "an identical retry stops in the same place, "
+    "so shorten the conversation",
+}
+
+
+def _cut_short(stop_reason: str, when: str, model: str, usage: Usage) -> LlmResponseError:
+    """The error for a turn that stopped for a reason other than finishing."""
+    remedy = _CUT_SHORT_REMEDY.get(
+        stop_reason, "Scout does not continue a turn that stopped this way here"
+    )
+    return LlmResponseError(
+        f"the model stopped with {stop_reason!r} {when}; {remedy}",
+        model=model,
+        usage=usage,
+    )
 
 
 def structured_output(
@@ -321,14 +445,13 @@ def structured_output(
     A body cut off at ``max_tokens`` is not the model getting the schema wrong,
     and it gets its own error: the retry-once path feeds the validation failure
     back and asks again, which would truncate at exactly the same place. The
-    caller has to raise the ceiling instead.
+    caller has to raise the ceiling instead. The same holds for any turn that
+    stopped for a reason other than finishing, such as the context window
+    running out: only a finished turn's body can be the model's mistake.
     """
-    if stop_reason == "max_tokens":
-        raise LlmResponseError(
-            "the model hit max_tokens before finishing a schema-constrained response; "
-            "retrying the same request truncates identically, so raise max_tokens instead",
-            model=model,
-            usage=usage,
+    if stop_reason not in FINISHED_STOP_REASONS:
+        raise _cut_short(
+            stop_reason, "before finishing a schema-constrained response", model, usage
         )
     return decode_json_output(text, model=model, usage=usage)
 

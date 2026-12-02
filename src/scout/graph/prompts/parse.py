@@ -14,6 +14,7 @@ cacheable:
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from typing import Final
 
@@ -119,14 +120,32 @@ def system_prompt(vocabulary: str) -> str:
     return f"{INSTRUCTIONS}\n{vocabulary}\n"
 
 
-def retry_feedback(problem: str) -> str:
+def retry_feedback(problem: str, *, rejected: str) -> str:
     """The follow-up turn after a response that failed validation.
 
-    Says that nothing was searched, so the model does not read the rejection as
-    an empty result and start loosening filters to fix it.
+    Quotes the rejected response, because the retry sends it back in this user
+    turn rather than as an assistant turn (see the Parse node's
+    ``with_feedback``). Says that nothing was searched, so the model does not
+    read the rejection as an empty result and start loosening filters to fix it.
     """
+    if rejected.strip():
+        fence = _fence_for(rejected)
+        quoted = f"Your previous response was:\n{fence}\n{rejected}\n{fence}\n"
+    else:
+        quoted = "Your previous response was empty.\n"
     return (
+        f"{quoted}"
         "That response was rejected before anything was searched. "
         f"The problem: {problem}\n"
         "Reply again with one JSON object that follows the schema and fixes it."
     )
+
+
+def _fence_for(text: str) -> str:
+    """A run of backticks longer than any inside ``text``, so the quote cannot close early.
+
+    The quoted answer is shown to the model exactly as it was given, never
+    escaped, and a fence it already contains would end the quote partway through.
+    """
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    return "`" * max(3, longest + 1)

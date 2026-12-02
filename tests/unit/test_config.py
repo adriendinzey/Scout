@@ -61,3 +61,16 @@ def test_ef_search_is_bounded_by_what_both_indexes_accept() -> None:
     with pytest.raises(ValidationError):
         Settings(_env_file=None, ef_search=1_001)
     assert Settings(_env_file=None, ef_search=1_000, candidate_pool=100).ef_search == 1_000
+
+
+def test_parse_and_the_agent_default_to_haiku_5_5_and_answer_is_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # `_env_file=None` still reads exported variables; this is about the defaults.
+    for name in ("SCOUT_MODEL_PARSE", "SCOUT_MODEL_AGENT", "SCOUT_MODEL_ANSWER"):
+        monkeypatch.delenv(name, raising=False)
+    settings = Settings(_env_file=None)
+
+    assert settings.model_parse == "claude-haiku-5-5"
+    assert settings.model_agent == "claude-haiku-5-5"
+    assert settings.model_answer == "claude-sonnet-5"

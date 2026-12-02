@@ -8,12 +8,13 @@ ANTHROPIC_API_KEY unset.
 from __future__ import annotations
 
 import json
-from typing import Any, cast
+from typing import Any, cast, get_args, get_type_hints
 
 import anthropic
 import pytest
 from anthropic.types import Message as SdkMessage
-from anthropic.types import RefusalStopDetails
+from anthropic.types import OutputConfigParam, RefusalStopDetails
+from anthropic.types import RedactedThinkingBlock as SdkRedactedThinkingBlock
 from anthropic.types import TextBlock as SdkTextBlock
 from anthropic.types import ThinkingBlock as SdkThinkingBlock
 from anthropic.types import ToolUseBlock as SdkToolUseBlock
@@ -33,6 +34,7 @@ from scout.llm.anthropic_backend import (
     to_usage,
 )
 from scout.llm.backend import (
+    Effort,
     LlmApiError,
     LlmEmptyResponseError,
     LlmRefusalError,
@@ -40,6 +42,7 @@ from scout.llm.backend import (
     LlmResponseError,
     LlmSchemaError,
     Message,
+    RedactedThinkingBlock,
     TextBlock,
     ThinkingBlock,
     ToolDefinition,
@@ -312,6 +315,89 @@ def _has_unsupported(node: object) -> bool:
     return False
 
 
+# --- Effort ----------------------------------------------------------------
+
+PRICE_SCHEMA = {"type": "object", "properties": {"max_price": {"type": "number"}}}
+
+
+def test_an_effort_level_goes_out_next_to_the_format() -> None:
+    config = to_output_config(PRICE_SCHEMA, effort="low")
+
+    assert config is not None
+    assert config["effort"] == "low"
+    assert config["format"]["type"] == "json_schema"
+
+
+def test_no_effort_sends_no_effort_key_at_all() -> None:
+    """A model without effort levels rejects the field outright, even as null."""
+    config = to_output_config(PRICE_SCHEMA)
+
+    assert config is not None
+    assert "effort" not in config
+
+
+def test_an_effort_level_is_sent_without_a_format() -> None:
+    assert to_output_config(None, effort="high") == {"effort": "high"}
+
+
+def test_effort_reaches_the_call_on_a_real_request() -> None:
+    backend, stub = backend_for(
+        sdk_message(content=[SdkTextBlock(type="text", text='{"max_price": 90}')])
+    )
+    backend.complete(request(model="claude-haiku-5-5", response_schema=PRICE_SCHEMA, effort="low"))
+
+    sent = stub.messages.kwargs["output_config"]
+    assert sent["effort"] == "low"
+    assert sent["format"]["schema"]["properties"] == PRICE_SCHEMA["properties"]
+
+
+def test_a_request_without_effort_sends_none_on_a_real_request() -> None:
+    backend, stub = backend_for(
+        sdk_message(content=[SdkTextBlock(type="text", text='{"max_price": 90}')])
+    )
+    backend.complete(request(response_schema=PRICE_SCHEMA))
+
+    assert "effort" not in stub.messages.kwargs["output_config"]
+
+
+def test_an_effort_level_for_a_model_not_listed_is_refused_before_the_call() -> None:
+    """The boundary enforces the list; a node that forgot to ask is stopped here."""
+    backend, stub = backend_for(sdk_message())
+
+    with pytest.raises(LlmApiError, match="effort") as caught:
+        backend.complete(request(model="claude-haiku-4-5", effort="low"))
+    assert not caught.value.retryable
+    assert stub.messages.kwargs == {}  # nothing was sent, so nothing was billed
+
+
+def test_scouts_effort_levels_are_the_ones_the_sdk_accepts() -> None:
+    """A level the SDK does not know would reach the API and come back a 400."""
+    optional_levels = get_type_hints(OutputConfigParam)["effort"]
+    (sdk_levels,) = (arg for arg in get_args(optional_levels) if arg is not type(None))
+
+    assert set(get_args(Effort)) == set(get_args(sdk_levels))
+
+
+def test_two_requests_at_one_effort_send_one_output_config() -> None:
+    """Effort is rendered into the prompt: if it moved, the cache would miss."""
+    backend, stub = backend_for(
+        sdk_message(content=[SdkTextBlock(type="text", text='{"max_price": 90}')])
+    )
+    sent = []
+    for query in ("quiet place near the water", "a loft for eight"):
+        backend.complete(
+            request(
+                model="claude-haiku-5-5",
+                messages=(Message.user(query),),
+                response_schema=PRICE_SCHEMA,
+                effort="low",
+            )
+        )
+        sent.append(json.dumps(stub.messages.kwargs["output_config"]))
+
+    assert sent[0] == sent[1]
+
+
 def test_a_schema_request_comes_back_decoded() -> None:
     body = json.dumps({"max_price": 200})
     backend, _ = backend_for(sdk_message(content=[SdkTextBlock(type="text", text=body)]))
@@ -386,6 +472,47 @@ def test_a_tool_call_comes_back_with_its_arguments_and_stop_reason() -> None:
     assert response.tool_uses == (
         ToolUseBlock(id="toolu_9", name="field_stats", arguments={"f": "price"}),
     )
+
+
+def test_a_redacted_thinking_block_comes_back_and_is_replayed_verbatim() -> None:
+    """A model that thinks by default can send one in any turn; raising on it
+    would fail a turn whose answer is perfectly readable."""
+    message = sdk_message(
+        content=[
+            SdkRedactedThinkingBlock(type="redacted_thinking", data="opaque-ciphertext"),
+            SdkTextBlock(type="text", text="three places fit"),
+        ]
+    )
+
+    response = to_response(message)
+
+    assert response.content == (
+        RedactedThinkingBlock("opaque-ciphertext"),
+        TextBlock("three places fit"),
+    )
+    assert to_message_params((response.as_message(),))[0]["content"] == [
+        {"type": "redacted_thinking", "data": "opaque-ciphertext"},
+        {"type": "text", "text": "three places fit"},
+    ]
+
+
+@pytest.mark.parametrize(
+    "thinking",
+    [
+        # Haiku 5.5's default: the reasoning is omitted, and only its signature comes back.
+        SdkThinkingBlock(type="thinking", thinking="", signature="sig-omitted"),
+        SdkRedactedThinkingBlock(type="redacted_thinking", data="opaque-ciphertext"),
+    ],
+)
+def test_thinking_ahead_of_a_schema_answer_leaves_the_answer_intact(thinking: Any) -> None:
+    """The decoded body and the text come from text blocks alone."""
+    body = json.dumps({"max_price": 120})
+    message = sdk_message(content=[thinking, SdkTextBlock(type="text", text=body)])
+
+    response = to_response(message, response_schema=PRICE_SCHEMA)
+
+    assert response.json_output == {"max_price": 120}
+    assert response.text == body
 
 
 def test_text_and_thinking_come_back_as_scouts_own_blocks() -> None:
@@ -506,6 +633,77 @@ def test_an_empty_turn_raises_rather_than_returning_no_content() -> None:
         backend.complete(request())
 
 
+THINKING_ONLY = [
+    SdkThinkingBlock(type="thinking", thinking="", signature="sig-omitted"),
+    SdkRedactedThinkingBlock(type="redacted_thinking", data="opaque-ciphertext"),
+]
+
+
+def test_a_turn_of_thinking_alone_raises_rather_than_reading_as_an_empty_answer() -> None:
+    """Haiku 5.5 sometimes puts its whole answer in its thinking and ends the turn."""
+    message = sdk_message(
+        content=list(THINKING_ONLY), usage=SdkUsage(input_tokens=900, output_tokens=60)
+    )
+
+    with pytest.raises(LlmEmptyResponseError, match="only thinking") as caught:
+        to_response(message)
+    assert caught.value.usage == Usage(input_tokens=900, output_tokens=60)
+
+
+def test_a_structured_turn_of_thinking_alone_is_a_missing_body() -> None:
+    with pytest.raises(LlmSchemaError, match="empty body"):
+        to_response(sdk_message(content=list(THINKING_ONLY)), response_schema=PRICE_SCHEMA)
+
+
+def test_running_out_while_thinking_on_a_structured_request_names_max_tokens() -> None:
+    message = sdk_message(content=list(THINKING_ONLY), stop_reason="max_tokens")
+
+    with pytest.raises(LlmResponseError, match="max_tokens") as caught:
+        to_response(message, response_schema=PRICE_SCHEMA)
+    assert not isinstance(caught.value, LlmSchemaError)
+
+
+@pytest.mark.parametrize("stop_reason", ["max_tokens", "model_context_window_exceeded"])
+def test_a_turn_cut_short_while_thinking_is_reported_under_why_it_stopped(
+    stop_reason: str,
+) -> None:
+    """Not an empty answer: an identical retry would be cut short the same way."""
+    message = sdk_message(content=list(THINKING_ONLY), stop_reason=stop_reason)
+
+    with pytest.raises(LlmResponseError, match=stop_reason) as caught:
+        to_response(message)
+    assert not isinstance(caught.value, LlmEmptyResponseError)
+
+
+def test_a_structured_turn_with_no_blocks_at_all_is_a_missing_body() -> None:
+    """The same mistake as a turn of thinking alone, and retried the same way."""
+    with pytest.raises(LlmSchemaError, match="empty body"):
+        to_response(sdk_message(content=[]), response_schema=PRICE_SCHEMA)
+
+
+@pytest.mark.parametrize("stop_reason", ["tool_use", "pause_turn"])
+def test_a_turn_scout_does_not_continue_is_not_called_a_retry_that_would_fail(
+    stop_reason: str,
+) -> None:
+    message = sdk_message(content=list(THINKING_ONLY), stop_reason=stop_reason)
+
+    with pytest.raises(LlmResponseError, match="does not continue") as caught:
+        to_response(message)
+    assert "same place" not in str(caught.value)
+
+
+def test_a_structured_turn_that_did_not_finish_is_not_a_schema_mistake() -> None:
+    """Only a finished turn's body can be the model's mistake; Parse retries those."""
+    message = sdk_message(
+        content=[SdkTextBlock(type="text", text='{"max_pr')],
+        stop_reason="model_context_window_exceeded",
+    )
+
+    with pytest.raises(LlmResponseError, match="model_context_window_exceeded") as caught:
+        to_response(message, response_schema=PRICE_SCHEMA)
+    assert not isinstance(caught.value, LlmSchemaError)
+
+
 def test_an_unrecognised_stop_reason_raises_rather_than_reading_as_finished() -> None:
     """A stop reason the API grows later must not silently read as 'finished'."""
     message = sdk_message(usage=SdkUsage(input_tokens=40_000, output_tokens=2_000))
@@ -531,7 +729,7 @@ def test_a_truncated_turn_reports_max_tokens_rather_than_looking_complete() -> N
 
 def test_an_unreadable_content_block_raises_rather_than_being_dropped() -> None:
     class UnknownBlock:
-        type = "redacted_thinking"
+        type = "server_tool_use"
 
     message = sdk_message(usage=SdkUsage(input_tokens=40_000, output_tokens=2_000))
     message.content = cast(Any, [UnknownBlock()])

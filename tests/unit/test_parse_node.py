@@ -17,6 +17,8 @@ from pydantic import ValidationError
 from scout.config import Settings
 from scout.graph.parse import (
     MAX_ATTEMPTS,
+    PARSE_EFFORT,
+    PARSE_MAX_TOKENS,
     PASSTHROUGH_FIELDS,
     USAGE_LABEL,
     Grounding,
@@ -30,21 +32,28 @@ from scout.graph.parse import (
     ground,
     parse_query,
     response_schema,
+    with_feedback,
 )
-from scout.graph.prompts.parse import INSTRUCTIONS, render_vocabulary
+from scout.graph.prompts.parse import INSTRUCTIONS, render_vocabulary, retry_feedback
+from scout.llm.anthropic_backend import to_output_config, to_system_blocks
 from scout.llm.backend import (
+    ContentBlock,
     LlmApiError,
     LlmRefusalError,
     LlmRequest,
     LlmResponse,
     LlmResponseError,
+    LlmSchemaError,
     Message,
+    RedactedThinkingBlock,
     TextBlock,
+    ThinkingBlock,
 )
 from scout.llm.fake_backend import (
     DEFAULT_FAKE_USAGE,
     FakeBackend,
     FakeTurn,
+    empty_turn,
     error_turn,
     json_turn,
     refusal_turn,
@@ -68,7 +77,7 @@ GROUNDING = Grounding(
 # The column each indexed amenity would have, as the query builder is told it.
 INDEXED_AMENITY_COLUMNS = {"Wifi": "has_wifi", "Dedicated workspace": "has_workspace"}
 
-PARSE_MODEL = "claude-haiku-4-5"
+PARSE_MODEL = "claude-haiku-5-5"
 SETTINGS = Settings(_env_file=None, model_parse=PARSE_MODEL)  # type: ignore[call-arg]
 
 QUERY = "quiet flat for two in Hackney under 150 a night with wifi"
@@ -187,6 +196,38 @@ class TestTheRequest:
 
         assert backend.calls[0].model == "claude-sonnet-5"
 
+    def test_asks_haiku_5_5_for_low_effort(self) -> None:
+        _, backend, _ = run(json_turn(body()))
+
+        assert PARSE_EFFORT == "low"
+        assert backend.calls[0].effort == "low"
+
+    @pytest.mark.parametrize(
+        ("model", "effort"),
+        [
+            ("claude-sonnet-5", "low"),
+            # Rejects the field with a 400, and does not think unless asked.
+            ("claude-haiku-4-5", None),
+            ("claude-haiku-4-5-20251001", None),
+        ],
+    )
+    def test_sends_effort_only_to_a_model_that_takes_it(
+        self, model: str, effort: str | None
+    ) -> None:
+        custom = Settings(_env_file=None, model_parse=model)  # type: ignore[call-arg]
+        backend = FakeBackend([json_turn(body())])
+
+        parse_query(
+            QUERY, backend=backend, grounding=GROUNDING, settings=custom, usage=UsageAccumulator()
+        )
+
+        assert backend.calls[0].effort == effort
+
+    def test_carries_the_parse_output_budget(self) -> None:
+        _, backend, _ = run(json_turn(body()))
+
+        assert backend.calls[0].max_tokens == PARSE_MAX_TOKENS
+
     def test_is_one_user_turn_with_a_schema_and_no_tools(self) -> None:
         _, backend, _ = run(json_turn(body()))
         request = backend.calls[0]
@@ -257,9 +298,17 @@ def shuffled_grounding() -> Grounding:
     )
 
 
-def prefix(request: LlmRequest) -> tuple[str, str]:
-    """Everything a request sends ahead of its messages, as the bytes on the wire."""
-    return request.system, json.dumps(request.response_schema)
+def prefix(request: LlmRequest) -> tuple[str, str, str]:
+    """Everything a request sends ahead of its messages, as the bytes on the wire.
+
+    The output config carries the schema and the effort level, and the API
+    renders both into the prompt, so it is compared as the backend would send it.
+    """
+    return (
+        json.dumps(to_system_blocks(request.system, cache=request.cache_prefix)),
+        json.dumps(request.response_schema),
+        json.dumps(to_output_config(request.response_schema, effort=request.effort)),
+    )
 
 
 class TestThePrefixIsByteStable:
@@ -276,12 +325,20 @@ class TestThePrefixIsByteStable:
 
         assert prefix(first) == prefix(second)
 
-    def test_two_queries_share_one_prefix(self) -> None:
+    def test_two_queries_share_one_prefix_effort_included(self) -> None:
         first = build_request(QUERY, GROUNDING, model=PARSE_MODEL)
         second = build_request("a loft in Camden", GROUNDING, model=PARSE_MODEL)
 
         assert prefix(first) == prefix(second)
+        assert '"effort": "low"' in prefix(first)[2]
         assert first.messages != second.messages
+
+    def test_every_parse_in_a_process_sends_the_same_prefix(self) -> None:
+        """Through the node, not the builder, so a level chosen per call would show."""
+        _, first, _ = run(json_turn(body()), query=QUERY)
+        _, second, _ = run(json_turn(body()), query="a loft in Camden")
+
+        assert prefix(first.calls[0]) == prefix(second.calls[0])
 
     def test_names_are_rendered_in_sorted_order(self) -> None:
         rendered = GROUNDING.render()
@@ -526,10 +583,10 @@ class TestInvalidThenValid:
         retry = backend.calls[1].messages
 
         assert retry[0] == Message.user(QUERY)
-        assert retry[1] == Message.assistant(TextBlock(bad))
-        assert retry[2].role == "user"
-        feedback = retry[2].content[0]
+        assert [message.role for message in retry] == ["user", "user"]
+        feedback = retry[1].content[0]
         assert isinstance(feedback, TextBlock)
+        assert bad in feedback.text
         assert "min_rating" in feedback.text
         assert "before anything was searched" in feedback.text
 
@@ -558,12 +615,169 @@ class TestInvalidThenValid:
         retry = backend.calls[1].messages
 
         assert [message.role for message in retry] == ["user", "user"]
+        feedback = retry[1].content[0]
+        assert isinstance(feedback, TextBlock)
+        assert "previous response was empty" in feedback.text
 
     def test_both_calls_are_priced(self) -> None:
         """A rejected answer was billed, and the cost ceiling has to see it."""
         _, _, usage = run(json_turn("{not json"), json_turn(body()))
 
         assert [record.label for record in usage.calls] == [USAGE_LABEL, USAGE_LABEL]
+
+
+def thinking_then(text: str, *thinking: ContentBlock) -> FakeTurn:
+    """A turn from a model that thinks first, as Haiku 5.5 does unless told not to."""
+    blocks = thinking or (ThinkingBlock(thinking="", signature="sig-omitted"),)
+    return FakeTurn(content=(*blocks, TextBlock(text)))
+
+
+THOUGHT = ThinkingBlock(thinking="", signature="sig-omitted")
+REDACTED = RedactedThinkingBlock(data="opaque-ciphertext")
+
+
+class TestARetryAfterThinking:
+    """A rejected answer that came with thinking blocks is quoted, never replayed.
+
+    Thinking blocks stay valid only beside the exact turn they came with, and an
+    assistant turn replayed without them is the text alone, reasoning lost. The
+    retry sends neither: no assistant turn at all.
+    """
+
+    @pytest.mark.parametrize(
+        "rejected",
+        [
+            json.dumps(body(min_rating=7)),  # parses, then fails validation
+            "{not json",  # never parses: only the raw text survives
+        ],
+    )
+    @pytest.mark.parametrize("thinking", [(THOUGHT,), (THOUGHT, REDACTED)])
+    def test_no_assistant_turn_and_no_thinking_block_is_sent_back(
+        self, rejected: str, thinking: tuple[ContentBlock, ...]
+    ) -> None:
+        _, backend, _ = run(thinking_then(rejected, *thinking), json_turn(body()))
+        retry = backend.calls[1]
+
+        assert [message.role for message in retry.messages] == ["user", "user"]
+        assert retry.messages[0] == backend.calls[0].messages[0]
+        sent = [block for message in retry.messages for block in message.content]
+        assert all(isinstance(block, TextBlock) for block in sent)
+        feedback = sent[-1]
+        assert isinstance(feedback, TextBlock)
+        assert rejected in feedback.text
+
+    def test_with_feedback_appends_exactly_one_user_turn(self) -> None:
+        first = build_request(QUERY, GROUNDING, model=PARSE_MODEL)
+
+        retry = with_feedback(first, raw_output='{"min_rating": 7}', problem="min_rating: <= 5")
+
+        assert retry.messages[:-1] == first.messages
+        assert retry.messages[-1].role == "user"
+        assert prefix(retry) == prefix(first)
+        assert retry.max_tokens == first.max_tokens
+
+
+@pytest.mark.parametrize(
+    ("rejected", "fence"),
+    [
+        ('{"semantic_query": "loft"}', "```"),
+        ('{"semantic_query": "a ```quoted``` loft"}', "````"),
+        ('{"semantic_query": "````"}', "`````"),
+    ],
+)
+def test_a_quoted_answer_cannot_close_its_own_quote(rejected: str, fence: str) -> None:
+    """Quoted verbatim, inside a fence longer than any run of backticks it holds."""
+    feedback = retry_feedback("min_rating: <= 5", rejected=rejected)
+
+    assert f"\n{fence}\n{rejected}\n{fence}\n" in feedback
+    assert f"{fence}`" not in feedback
+
+
+class TestAnAnswerAfterThinking:
+    """Thinking blocks ahead of the answer change nothing about how it is read."""
+
+    def test_a_turn_with_no_blocks_at_all_is_retried_the_same_way(self) -> None:
+        result, backend, _ = run(empty_turn(), json_turn(body(max_price=90)))
+
+        assert result.filters.max_price == 90
+        assert len(backend.calls) == 2
+
+    def test_a_turn_of_thinking_alone_is_retried_as_an_empty_answer(self) -> None:
+        """The model sometimes writes its whole answer in its thinking."""
+        result, backend, usage = run(
+            FakeTurn(content=(THOUGHT, REDACTED)), json_turn(body(max_price=90))
+        )
+
+        assert result.filters.max_price == 90
+        feedback = backend.calls[1].messages[-1].content[0]
+        assert isinstance(feedback, TextBlock)
+        assert "previous response was empty" in feedback.text
+        assert usage.call_count == 2
+
+    @pytest.mark.parametrize("thinking", [(THOUGHT,), (REDACTED,), (THOUGHT, REDACTED)])
+    def test_the_answer_is_read_from_its_text(self, thinking: tuple[ContentBlock, ...]) -> None:
+        answer = json.dumps(body(max_price=120))
+
+        result, _, _ = run(thinking_then(answer, *thinking))
+
+        assert result.filters.max_price == 120
+        assert result.attempts[-1].raw_output == answer
+
+
+# --- The output budget -----------------------------------------------------
+
+#: A pessimistic floor. Prose and JSON both run nearer three or four characters
+#: a token, even on Haiku 5.5's tokenizer, which counts about 30% more than 4.5's.
+CHARS_PER_TOKEN_FLOOR = 2
+
+#: What `PARSE_MAX_TOKENS` promises to leave for thinking after the largest answer.
+THINKING_ROOM = 2_000
+
+
+def london_shaped_vocabulary(count: int, length: int, stem: str) -> list[str]:
+    """``count`` distinct names averaging ``length`` characters, as London's do."""
+    return [f"{stem}{i:02d}".ljust(length, "x") for i in range(count)]
+
+
+def test_the_largest_answer_leaves_room_to_think() -> None:
+    """Thinking draws on the same budget as the answer.
+
+    The largest body worth planning for names every neighbourhood, room type,
+    property type and amenity a London-sized vocabulary holds (33, 4, 25 and 13,
+    at their mean lengths of 10, 12, 19 and 12 characters), sets every filter,
+    and lists a dozen unsupported asks. A budget that leaves less than
+    ``THINKING_ROOM`` beside it, even counted pessimistically, is one a
+    reasoning model can spend before it starts answering.
+    """
+    largest = ParseOutput(
+        neighbourhoods=tuple(london_shaped_vocabulary(33, 10, "n")),
+        room_types=tuple(london_shaped_vocabulary(4, 12, "r")),
+        property_types=tuple(london_shaped_vocabulary(25, 19, "p")),
+        amenities=tuple(london_shaped_vocabulary(13, 12, "a")),
+        min_price=80.0,
+        max_price=200.0,
+        min_accommodates=4,
+        min_bedrooms=2,
+        min_beds=2,
+        min_bathrooms=1.5,
+        max_minimum_nights=7,
+        min_rating=4.5,
+        min_location_score=4.5,
+        min_reviews=10,
+        instant_bookable=True,
+        host_is_superhost=True,
+        semantic_query=" ".join(["quiet"] * 60),
+        unsupported_constraints=tuple(
+            UnsupportedConstraint(
+                constraint="within a ten minute walk of King's Cross St Pancras station",
+                reason="Scout has no map, so it cannot place a station or measure walking time",
+            )
+            for _ in range(12)
+        ),
+    )
+    answer_tokens = len(json.dumps(largest.model_dump(mode="json"))) / CHARS_PER_TOKEN_FLOOR
+
+    assert PARSE_MAX_TOKENS - answer_tokens >= THINKING_ROOM
 
 
 class TestInvalidTwice:
@@ -651,6 +865,19 @@ class TestFailuresThatAreNotRetried:
                 usage=UsageAccumulator(),
             )
         assert len(backend.calls) == 1
+
+    @pytest.mark.parametrize("stop_reason", ["max_tokens", "model_context_window_exceeded"])
+    def test_a_turn_cut_short_while_thinking_is_not_retried(self, stop_reason: str) -> None:
+        """Out of room before any answer: asking again stops in the same place."""
+        cut_short = FakeTurn(content=(THOUGHT,), stop_reason=stop_reason)  # type: ignore[arg-type]
+        backend = FakeBackend([cut_short, json_turn(body())])
+        usage = UsageAccumulator()
+
+        with pytest.raises(LlmResponseError, match=stop_reason) as caught:
+            parse_query(QUERY, backend=backend, grounding=GROUNDING, settings=SETTINGS, usage=usage)
+        assert not isinstance(caught.value, LlmSchemaError)
+        assert len(backend.calls) == 1
+        assert usage.call_count == 1
 
     def test_a_transport_failure_is_passed_on_unretried(self) -> None:
         """The client has already applied its own retries; a second layer would
