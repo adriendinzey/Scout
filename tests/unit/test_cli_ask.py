@@ -471,6 +471,27 @@ def test_an_interrupt_after_parse_says_what_was_spent(monkeypatch: pytest.Monkey
     assert "a call in flight when interrupted may also have been billed" in result.stderr
 
 
+def test_an_interrupt_while_the_pool_closes_still_prints_the_finished_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install(monkeypatch)
+    real_open_services = build.open_services
+
+    @contextmanager
+    def interrupted_on_close(settings: Settings, backend: LlmBackend) -> Iterator[Services]:
+        with real_open_services(settings, backend) as services:
+            yield services
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(build, "open_services", interrupted_on_close)
+
+    result = ask(QUERY, "--json")
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["query"] == QUERY
+    assert "interrupted while closing the connection pool; the run had finished" in result.stderr
+
+
 def test_a_reader_that_stops_early_ends_the_command_without_a_traceback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

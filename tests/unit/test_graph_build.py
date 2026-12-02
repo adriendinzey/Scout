@@ -38,7 +38,10 @@ from scout.retrieval.search import (
     SearchResult,
 )
 
-SRC = Path(__file__).resolve().parents[2] / "src" / "scout"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+#: Every directory of Python the repository ships or runs: the package, its
+#: tests, and the operator scripts and evaluation harness as they grow.
+SCANNED = ("src", "tests", "scripts", "eval")
 
 HACKNEY, ISLINGTON = 7, 9
 ENTIRE_HOME = 1
@@ -436,10 +439,21 @@ def test_the_scan_finds_a_planted_prebuilt_agent(planted: str) -> None:
     assert prebuilt_uses(planted)
 
 
-def test_no_module_in_scout_uses_a_prebuilt_agent_helper() -> None:
+def python_files() -> list[Path]:
+    return sorted(path for directory in SCANNED for path in (REPO_ROOT / directory).rglob("*.py"))
+
+
+def test_the_scan_reaches_every_part_of_the_codebase() -> None:
+    # A scan that silently found no files would pass forever.
+    scanned = {path.relative_to(REPO_ROOT).parts[0] for path in python_files()}
+    assert {"src", "tests"} <= scanned
+    assert REPO_ROOT / "src" / "scout" / "graph" / "build.py" in python_files()
+
+
+def test_nothing_in_the_codebase_uses_a_prebuilt_agent_helper() -> None:
     offenders = {
-        str(path.relative_to(SRC)): uses
-        for path in sorted(SRC.rglob("*.py"))
+        str(path.relative_to(REPO_ROOT)): uses
+        for path in python_files()
         if (uses := prebuilt_uses(path.read_text(encoding="utf-8")))
     }
 
