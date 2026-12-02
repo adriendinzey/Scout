@@ -12,7 +12,12 @@ import json
 import logging
 import os
 import sys
+import threading
 import time
+import warnings
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from typing import Annotated
 
 import psycopg
@@ -158,6 +163,66 @@ def _fail(message: str, *, hint: str | None = None, code: int = _EXIT_FAILED) ->
     return typer.Exit(code=code)
 
 
+def _reason(what: str, exc: BaseException, *, redact: bool, detail: str | None = None) -> str:
+    """What failed, with the error's own text -- or under --redact, only its type.
+
+    An error's text can quote the query, the search text, or a value the
+    database rejected, and under the agent loop the search text is the agent's,
+    written after it read listing titles. --redact promises output that can be
+    posted, so it withholds every error's text, not only the ones known today to
+    quote something: the type and the step say what failed, and a rerun without
+    the flag shows the rest locally.
+    """
+    if redact:
+        return (
+            f"{what} ({type(exc).__name__}; details withheld under --redact, "
+            f"rerun without it to read them)"
+        )
+    return f"{what}: {exc if detail is None else detail}"
+
+
+@contextmanager
+def _stderr_withheld(redact: bool) -> Iterator[None]:
+    """Under --redact, keep everything Python itself prints off stderr, then restore it.
+
+    Log lines are written by every layer and can quote what a layer was handed,
+    and the agent loop will log its own. Warnings bypass logging, and so do the
+    tracebacks Python prints for an exception in a background thread or one it
+    had to ignore. Under --redact log lines and warnings are dropped, cleanup
+    warnings included, and the two kinds of traceback print only the error's
+    type. That keeps the guarantee from depending on every future log call. A
+    library writing to stderr directly, such as the embedding model's progress
+    bar, is outside it; none of those carries a listing.
+    """
+    if not redact:
+        yield
+        return
+    previous = (logging.root.manager.disable, threading.excepthook, sys.unraisablehook)
+    logging.disable(logging.CRITICAL)
+    threading.excepthook = _type_only_thread_exception
+    sys.unraisablehook = _type_only_unraisable
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            yield
+    finally:
+        logging.disable(previous[0])
+        threading.excepthook = previous[1]
+        sys.unraisablehook = previous[2]
+
+
+def _type_only_thread_exception(args: threading.ExceptHookArgs) -> None:
+    sys.stderr.write(
+        f"{args.exc_type.__name__} in a background thread (details withheld under --redact)\n"
+    )
+
+
+def _type_only_unraisable(unraisable: sys.UnraisableHookArgs) -> None:
+    sys.stderr.write(
+        f"{type(unraisable.exc_value).__name__} ignored (details withheld under --redact)\n"
+    )
+
+
 def _spent(usage: UsageAccumulator, *, interrupted: bool = False) -> str | None:
     """What a failed run had already been billed, so a failure is not mistaken for free.
 
@@ -263,7 +328,8 @@ def ask(
             "--redact",
             help=(
                 "Leave out listing names and listing ids, for pasting into a public "
-                "issue or PR. Works with or without --json."
+                "issue or PR. Works with or without --json. Errors then show only "
+                "the step and the error's type, and log output is withheld."
             ),
         ),
     ] = False,
@@ -287,6 +353,55 @@ def ask(
     that is not implemented yet; 130 when interrupted while the run is loading or
     running; 141 when the reader closes the pipe early.
     """
+    # Under --redact the whole command is guarded, setup and output included:
+    # rendering handles the most listing text, and an error raised there --
+    # or a log line -- must not reach stderr any more than one from the run.
+    progress = _Progress()
+    with _stderr_withheld(redact):
+        try:
+            _ask(
+                query,
+                progress=progress,
+                mode=mode,
+                json_output=json_output,
+                redact=redact,
+                trace=trace,
+                no_relax=no_relax,
+            )
+        except typer.Exit:
+            raise
+        except Exception as exc:  # re-raised untouched without --redact
+            if not redact:
+                raise
+            raise _fail(
+                _reason(f"scout ask failed unexpectedly while {progress.step}", exc, redact=True),
+                hint=_spent(progress.usage),
+            ) from exc
+
+
+@dataclass
+class _Progress:
+    """How far `scout ask` got, for the --redact guard to report a failure by.
+
+    The guard sits outside the body, so it cannot see the body's locals: the
+    step it failed in, and what it had spent before failing.
+    """
+
+    step: str = "reading the settings"
+    usage: UsageAccumulator = field(default_factory=UsageAccumulator)
+
+
+def _ask(
+    query: str,
+    *,
+    progress: _Progress,
+    mode: str | None,
+    json_output: bool,
+    redact: bool,
+    trace: bool,
+    no_relax: bool,
+) -> None:
+    """The body of `scout ask`, apart from the guard --redact puts around it."""
     # Refused before anything loads: silently ignoring a flag would print a
     # run that is not the one asked for.
     if mode is not None:
@@ -303,6 +418,7 @@ def ask(
         # The configured default, not a flag, but asking for it is just as
         # explicit -- and `scout doctor` reports it as the mode in force.
         raise NotImplementedYetError(f"SCOUT_MODE={settings.mode}", "M3")
+    progress.step = "checking the configuration"
     _refuse_an_unusable_backend(settings)
     backend = build_backend(settings)
 
@@ -310,7 +426,8 @@ def ask(
     # import, and `scout doctor` or `scout version` should not pay for it.
     from scout.graph.build import build_graph, open_services, run_query
 
-    usage = UsageAccumulator()
+    progress.step = "running the query"
+    usage = progress.usage
     result: RunResult | None = None
     startup_ms: float | None = None
     started = time.perf_counter()
@@ -322,7 +439,12 @@ def ask(
         # A KeyError, so it gets its own clause. The configured model was
         # checked before the call; this is the API naming one the table lacks.
         raise _fail(
-            f"a call to Claude was billed but could not be priced: {exc.args[0]}",
+            _reason(
+                "a call to Claude was billed but could not be priced",
+                exc,
+                detail=str(exc.args[0]),
+                redact=redact,
+            ),
             hint="add the model to RATES in src/scout/llm/pricing.py",
         ) from exc
     except GroundingError as exc:
@@ -330,7 +452,7 @@ def ask(
         # surfaces here rather than at the pool.
         unreachable = isinstance(exc.__cause__, psycopg.OperationalError)
         raise _fail(
-            f"could not read the search vocabulary: {exc}",
+            _reason("could not read the search vocabulary", exc, redact=redact),
             hint=(
                 "start the database with: docker compose up -d"
                 if unreachable
@@ -338,28 +460,31 @@ def ask(
             ),
         ) from exc
     except EmbeddingError as exc:
-        raise _fail(f"could not load the embedding model: {exc}") from exc
+        raise _fail(_reason("could not load the embedding model", exc, redact=redact)) from exc
     except ParseError as exc:
-        raise _fail(f"parse failed: {exc}", hint=_spent(usage)) from exc
+        raise _fail(_reason("parse failed", exc, redact=redact), hint=_spent(usage)) from exc
     except LlmError as exc:
-        raise _fail(f"the call to Claude failed: {exc}", hint=_spent(usage)) from exc
+        raise _fail(
+            _reason("the call to Claude failed", exc, redact=redact), hint=_spent(usage)
+        ) from exc
     except RetrievalError as exc:
         if usage.call_count == 0:
             # Raised while the services opened -- the index check or the
             # lookups -- before any query was parsed: nothing was searched or spent.
             raise _fail(
-                f"the search path is not ready: {exc}",
+                _reason("the search path is not ready", exc, redact=redact),
                 hint=(
                     "check with: scout doctor. If the Brindle index is missing, "
                     "build it with: scout data index"
                 ),
             ) from exc
-        raise _fail(f"search failed: {exc}", hint=_spent(usage)) from exc
+        raise _fail(_reason("search failed", exc, redact=redact), hint=_spent(usage)) from exc
     except psycopg.Error as exc:
         # Every query inside reports its own failure and the pool's close never
         # raises, so this is the pool failing to open.
         raise _fail(
-            f"database unreachable: {exc}", hint="start it with: docker compose up -d"
+            _reason("database unreachable", exc, redact=redact),
+            hint="start it with: docker compose up -d",
         ) from exc
     except KeyboardInterrupt as exc:
         if result is None:
@@ -372,7 +497,20 @@ def ask(
             raise typer.Exit(code=_EXIT_INTERRUPTED) from exc
         # The run had finished and been paid for; only the clean-up was cut short.
         typer.secho("interrupted while closing the connection pool; the run had finished", err=True)
+    except Exception as exc:
+        # An error no clause above expected is a bug, and its text could quote
+        # anything. Without --redact it propagates untouched, traceback and all.
+        # With it, it still ends the run non-zero, but only its type is printed:
+        # --redact promises output that can be posted, and that has to include
+        # the failures nobody anticipated.
+        if not redact:
+            raise
+        raise _fail(
+            _reason("scout ask failed unexpectedly while running the query", exc, redact=True),
+            hint=_spent(usage),
+        ) from exc
 
+    progress.step = "printing the output"
     names = LookupNames.from_grounding(services.grounding)
     if json_output:
         document = run_to_json(result, names)

@@ -252,7 +252,11 @@ Notable changes to Scout. Format loosely follows
 
 - `scout ask --redact`, for output pasted into a public issue or PR: listing
   names, listing ids and coordinates left out of the trace and the JSON, which
-  is built from an allowlist that fails closed. Details under Fixed.
+  is built from an allowlist that fails closed. A failure names only the step
+  and the error's type, unexpected errors included, from reading the settings to
+  printing the output, and it still says what a paid run cost. Log output and
+  warnings are withheld, and a background thread's or an ignored exception's
+  traceback prints only its type. Details under Fixed.
 
 ### Fixed
 

@@ -72,8 +72,10 @@ body:
       label: Relevant log output
       description: >
         A `scout ask` trace lists listing names unless it was run with
-        `--redact`, as the note at the top says. Error messages are not
-        redacted, and some quote the search text: read them before pasting.
+        `--redact`, as the note at the top says. With `--redact`, an error
+        names only the step that failed and its type, and log lines are
+        withheld. Output from any other command, or from a run without
+        `--redact`, is not redacted: read it before pasting.
       render: shell
 
   - type: checkboxes
