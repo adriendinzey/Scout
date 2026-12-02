@@ -641,6 +641,11 @@ pays it once, so folding it into the run would make neither number true. For the
 same reason, every `scout ask` search runs cold: a new process means a new
 connection, and that connection decodes the index first.
 
+`--redact` prints the same trace with each listing's name and any `near` filter's
+point left out, and makes
+`--json` leave out names and ids. It is what gets pasted into a public issue or
+PR (`docs/DATA.md` § 4).
+
 It exits `0` when the run completes, including when the search returned
 nothing, since an empty result is a result. It exits `1` when the run cannot
 complete: the database or the index is missing, the encoder cannot load, Parse
@@ -667,15 +672,16 @@ embedding extra costs nothing at the API either.
 
 `--json` prints the same run as a stable, public shape rather than the graph's
 internal state. The evaluation harness will read it. The bug-report template
-asks for it with each candidate's `name`, `id` and `source_listing_id` removed,
-because titles are host-written, some carry the host's first name, the source id
-leads back to the listing, and Scout's `id` follows the same order on a fresh
-load (`docs/DATA.md` § 4). `schema_version` changes whenever a key is removed or
-renamed or changes meaning. Adding a key does not change it. Lookups appear as
-names, never ids. Every filter field is present in every filter set, as `null`
-or `[]` when unconstrained, so a consumer reads the same keys from every run.
-Each candidate's coordinates are left out. Inside Airbnb offsets them so a
-listing cannot be pinpointed, and a pasted bug report is no place for them.
+asks for it run with `--redact`, which leaves out each listing's name and both
+its ids and marks the document `"redacted": true`. Titles are host-written, some
+carry the host's first name, and either id leads back to the listing. That
+redaction is built from allowlists, so it fails closed (`docs/DATA.md` § 4).
+`schema_version` changes whenever a key is removed or renamed or changes
+meaning. Adding a key does not change it. Lookups appear as names, never ids.
+Every filter field is present in every filter set, as `null` or `[]` when
+unconstrained, so a consumer reads the same keys from every run. Each
+candidate's coordinates are left out. Inside Airbnb offsets them so a listing
+cannot be pinpointed, and a pasted bug report is no place for them.
 `tests/unit/test_trace.py` fails if the example below and the real output
 disagree on any key.
 
@@ -683,6 +689,7 @@ disagree on any key.
 {
   "schema_version": 1,
   "scout_version": "0.0.1",
+  "redacted": false,
   "query": "quiet flat for two in Hackney or Islington under 150 a night with wifi",
   "parse": {
     "filters": {
@@ -811,4 +818,5 @@ disagree on any key.
 | `attempts[].cold` | This attempt's first scan decoded the index on its connection. Compare latencies only between attempts that agree |
 | `candidates[].distance` | Cosine distance to the semantic query, where smaller is closer. `null` in any other candidate field means the source did not publish the value |
 | `tool_calls`, `stop_reason` | `[]` and `null` until the agent loop lands. The element shape of `tool_calls` is defined then |
+| `redacted` | `false` here. With `--redact`, `true`, and the document is built from the allowlist `POSTABLE` in `src/scout/graph/trace.py`. Each candidate keeps only its rank (its position), distance and the fields a filter tests. Each tool call keeps its tool name and its filter-vocabulary arguments. Coordinates and every attempt's and tool call's search text are left out (Parse's is kept as `parse.semantic_query`), as is any key, at any depth, that the allowlist does not name. A list item it cannot keep stays as `null`, so positions hold. It keeps the same `schema_version` and is that shape *minus* what was left out, so a consumer checks `redacted` before relying on a field |
 | `usage` | Every priced call, then the totals. All counts come from the API response, never from an estimate. A call's `model` is the one the API says served it, which for an alias such as `claude-haiku-4-5` is the dated snapshot |

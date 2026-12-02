@@ -183,30 +183,47 @@ embedded as written. Neither fix that was measured works:
 So host-written fields are not scrubbed. **Decided on 2026-12-01: titles are
 displayed, but kept out of anything posted publicly.** `scout ask` prints
 listing titles in the terminal and in `--json`. They are the host's own
-published copy, and results without them cannot be read. Two templates ask for
-Scout's output to be posted in public, and both ask for listing names to be
-removed first: the bug-report template, in a note at its top, in its trace and
-log fields, and in its privacy checkbox; and the PR template, where verification
-output is pasted, in its instructions and its privacy checkbox. The bug-report
-template gives a `jq` command and a Python one-liner that remove them from
-`--json` output, and every listing id with them. `source_listing_id` is Airbnb's
-own room id, and `airbnb.com/rooms/<id>` is the very `listing_url` the table
-above drops because it resolves back to a profile. Scout's own `id` is no safer
-to post. The load inserts listings in Airbnb-id order into an identity column,
-so on a fresh load `id` follows the Airbnb-id order of the listings that loaded.
-With the snapshot date the template asks for, that comes close to a lookup: only
-the few rows the load rejected shift it. Scout stores both ids, to match reviews
-to listings and reloads to rows, and nothing posted needs either. What remains
--- each candidate's rank, distance, price, the filters and every attempt -- is
-what a bug report needs. **This keeps names and identifiers out of the issue
-text. It is not anonymisation.** A listing's remaining fields (neighbourhood,
-price, rooms, rating, review count) usually match a single row of the public
-Inside Airbnb file for the stated snapshot. The listing itself is public data,
-so anyone who deliberately re-identifies it learns what is already published.
-What the template asks reporters to keep out is a host's name, or a one-step
-path to it, in a public issue for anyone skimming it. It asks, and the required
-checkbox is the reporter's own word: nothing can enforce what a person pastes. A redaction that removed the
-details as well would leave a bug report with nothing to debug.
+published copy, and results without them cannot be read. **`scout ask
+--redact`** produces what may be posted instead, as a trace or with `--json`: no
+listing names, and no listing ids. `source_listing_id` is Airbnb's own room id,
+and `airbnb.com/rooms/<id>` is the very `listing_url` the table above drops
+because it resolves back to a profile. Scout's own `id` is no safer to post. The
+load inserts listings in Airbnb-id order into an identity column, so on a fresh
+load `id` follows the Airbnb-id order of the listings that loaded. With the
+snapshot date the bug report asks for, that comes close to a lookup: only the
+few rows the load rejected shift it. Scout stores both ids, to match reviews to
+listings and reloads to rows, and nothing posted needs either. **The JSON
+redaction fails closed.** `redact_for_posting` in `src/scout/graph/trace.py`
+builds the redacted document from one allowlist over the whole of it, rather
+than deleting the fields known to be risky. A key the output gains later, at any
+depth -- a tool call's listing id, a listing description, an answer that quotes
+a title -- is left out until someone decides it is safe to post, and so is a
+value of a shape the allowlist does not expect. Search text in an attempt or a
+tool call is left out too, because in the agent loop the agent writes it after
+reading titles (Parse's, which never sees a listing, is kept), and so is every
+coordinate: a `near` filter keeps only its radius. The plain trace cannot fail
+closed the same way, because it is drawn by code rather than built from the
+allowlist. With `--redact` it leaves out listing names and a `near` filter's
+point, and it prints no ids either way. A test renders it for a run carrying a
+title with a host's name, a search around a listing's point and a tool call by
+listing id, so a section that prints any of them without honouring `--redact`
+fails. Error messages on stderr are not redacted, and some quote the search
+text; the bug-report template says so. What remains -- each candidate's rank,
+distance and price, the filters and every attempt -- is what a bug report needs.
+Two templates ask for Scout's output to be posted in public, and both ask for
+`--redact`: the bug-report template, in a note at its top, in its trace and log
+fields, and in its privacy checkbox; and the PR template, where verification
+output is pasted, in its instructions and its privacy checkbox. **This keeps
+names and identifiers out of the issue text. It is not anonymisation.** A
+listing's remaining fields (neighbourhood, price, rooms, rating, review count)
+usually match a single row of the public Inside Airbnb file for the stated
+snapshot. The listing itself is public data, so anyone who deliberately
+re-identifies it learns what is already published. What the templates ask
+contributors to keep out is a host's name, or a one-step path to it, in a public
+issue or PR for anyone skimming it. They ask, and the required checkbox is the
+poster's own word: nothing can enforce what a person pastes, and a trace run
+without `--redact` still names listings. A redaction that removed the details as
+well would leave a bug report with nothing to debug.
 Descriptions are not displayed anywhere yet, and the first feature that shows
 one, such as the cited answer, revisits this for them.
 
@@ -256,9 +273,10 @@ Three paths, all deliberate:
    from.
 3. **What a person pastes into a public issue or PR.** The bug-report template
    asks for `scout ask --json`, and the PR template for verification output.
-   Both ask for listing names and listing ids to be removed first (§ 4).
-   What remains can still be matched against the public Inside Airbnb data. It
-   is manual, and only ever sent by the person posting it.
+   Both ask for it to be run with `--redact`, which leaves out listing names and
+   listing ids (§ 4). What remains can still be matched against the public
+   Inside Airbnb data. It is manual, and only ever sent by the person posting
+   it.
 
 Nothing else sends data anywhere. Scout does not fetch from Inside Airbnb at
 runtime, and it has no telemetry.
@@ -297,14 +315,16 @@ with no Postgres, alongside the schema-level check below, which needs one.
   git itself, not of a reimplementation of its rules — nothing under them is
   tracked, and no tracked file is corpus-shaped.
 - The PR template keeps its privacy checkbox, which names listing titles and
-  listing ids. The bug-report template keeps its box asking reporters not to
-  paste personal data, which names the same two, and its two commands for `scout
-  ask --json`. The audit reads the fields the `jq` command deletes and checks
-  them against real `run_to_json` output, so a renamed or moved field fails
-  instead of leaving the command deleting nothing. The output's top-level keys
-  and each candidate's keys are held to an allowlist, so a new one fails until
-  someone classifies it as postable or adds it to the commands. It also runs the
-  Python one-liner on that output.
+  listing ids and points at `--redact`. The bug-report template keeps its box
+  asking reporters not to paste personal data, which names the same two and asks
+  whether they ran `--redact`, and asks for `--redact` in its note, its trace
+  field and its log field. `redact_for_posting` is attacked with output shaped
+  like the future -- a tool call carrying a listing id, a listing description,
+  an answer quoting a title, values of unexpected shapes -- and none of it may
+  come through. The key paths a fully populated document loses must be exactly
+  the deliberate removals, so a key added anywhere fails until someone
+  classifies it, rather than quietly vanishing from what is posted. The redacted
+  trace is checked against the same run.
 - **The name scrubber removes names from real-shaped review text** before it
   is embedded (`tests/unit/test_scrubber.py`), a name written into a review
   never reaches a stored document (`tests/unit/test_privacy_audit.py` and
@@ -319,13 +339,6 @@ Each of these needs the thing it would test, and none of them exists yet.
 - **No personal name reaches the run store**, and **no API key appears in a
   run's stored settings snapshot**. The run store owns both; there is no
   `runs` table and no stored snapshot to assert against today.
-- **`tool_calls` in `scout ask --json` carries no listing id.** The bug-report
-  template's commands clean only `candidates`, and the audit allows
-  `tool_calls` as a top-level key because it is always empty today. The agent
-  loop fills it, and `get_listing` and `get_reviews` take a listing id, so the
-  loop has to extend both commands and the audit's allowlist to its entries
-  before any trace with tool calls is posted. Raised by the independent review
-  of #78.
 
 If you find personal data stored anywhere in Scout, that is a **bug with priority
 over feature work**, not a cleanup task.

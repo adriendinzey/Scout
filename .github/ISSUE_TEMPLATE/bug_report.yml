@@ -5,15 +5,15 @@ body:
   - type: markdown
     attributes:
       value: >
-        **Before you paste Scout's output anywhere below:** remove listing
-        names, which hosts write and some sign with their own first name, and
-        listing ids. Airbnb's (`source_listing_id`) leads straight back to the
-        listing and its host, and Scout's own `id` follows the same order, so
-        with the snapshot date it comes close to the same lookup. Ranks, distances,
-        prices and filters can stay. They carry no name. Like any listing's
-        details, though, they can be matched against the public Inside Airbnb
-        data. This keeps names out of the issue; it does not make a listing
-        anonymous.
+        **Before you paste Scout's output anywhere below:** run `scout ask`
+        with `--redact`. It leaves out listing names, which hosts write and some
+        sign with their own first name, and listing ids, Airbnb's and Scout's,
+        which lead back to the listing and its host. With `--json` it keeps only
+        what it knows is safe to post, so a field newer than this template is
+        left out too. What remains -- ranks, distances, prices, filters --
+        carries no name. Like any listing's details, though, it can be matched
+        against the public Inside Airbnb data. This keeps names out of the
+        issue; it does not make a listing anonymous.
 
   - type: textarea
     id: what-happened
@@ -39,16 +39,10 @@ body:
     attributes:
       label: Trace
       description: >
-        Output of `scout ask --json`, if the problem is in a search, with each
-        listing's `name`, `id` and `source_listing_id` removed first (see the
-        note at the top). With jq, in a POSIX shell:
-        `uv run scout ask "..." --json | jq '.candidates |= map(del(.name, .id, .source_listing_id))'`.
-        Without jq, or on Windows, with the Python Scout runs on:
-        `uv run scout ask "..." --json | uv run python -c "import json,sys; d=json.loads(sys.stdin.buffer.read().decode('utf-8-sig','replace')); [c.pop(k,None) for c in d['candidates'] for k in ('name','id','source_listing_id')]; print(json.dumps(d,indent=2))"`.
-        In PowerShell before 7.4, run it from `cmd`, or non-ASCII text in the
-        output is corrupted. What remains carries the parsed filters, every
-        attempt, and each listing's rank, distance and price, which is usually
-        enough to find the cause without reproducing your data.
+        Output of `uv run scout ask "..." --json --redact`, if the problem is
+        in a search (see the note at the top). It carries the parsed filters,
+        every attempt, and each listing's rank, distance and price, which is
+        usually enough to find the cause without reproducing your data.
       render: json
 
   - type: input
@@ -77,8 +71,9 @@ body:
     attributes:
       label: Relevant log output
       description: >
-        A pasted `scout ask` trace lists listing names: remove them first, as
-        the note at the top says.
+        A `scout ask` trace lists listing names unless it was run with
+        `--redact`, as the note at the top says. Error messages are not
+        redacted, and some quote the search text: read them before pasting.
       render: shell
 
   - type: checkboxes
@@ -87,7 +82,8 @@ body:
       label: Before you post
       options:
         - label: >
-            I have not pasted personal data into this issue: no host or reviewer
-            names or IDs, no listing names, which hosts write and sometimes sign
-            with their own name, and no listing ids, Airbnb's or Scout's.
+            If I pasted `scout ask` output, I ran it with `--redact`; and I have
+            not pasted personal data into this issue: no host or reviewer names
+            or IDs, no listing names, which hosts write and sometimes sign with
+            their own name, and no listing ids, Airbnb's or Scout's.
           required: true

@@ -351,6 +351,13 @@ def test_only_the_first_few_candidates_are_printed() -> None:
     assert f"{SHOWN_CANDIDATES + 1:>4}   " not in text
 
 
+def test_a_redacted_trace_points_at_the_redacted_json() -> None:
+    many = tuple(candidate(i, i / 100) for i in range(1, 31))
+    text = " ".join(render_trace(run(candidates=many), NAMES, redact=True).split())
+
+    assert f"Showing {SHOWN_CANDIDATES}; --json --redact has all." in text
+
+
 def test_a_full_candidate_pool_is_not_presented_as_a_count_of_matches() -> None:
     full = tuple(candidate(i, i / 1000) for i in range(1, 101))
     text = " ".join(render_trace(run(candidates=full), NAMES).split())
@@ -456,6 +463,7 @@ def test_the_trace_is_byte_identical_for_the_same_run() -> None:
 TOP_LEVEL_KEYS = [
     "schema_version",
     "scout_version",
+    "redacted",
     "query",
     "parse",
     "attempts",

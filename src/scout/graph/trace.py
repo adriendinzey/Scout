@@ -10,14 +10,11 @@ The JSON is a **stable public shape**, not a dump of the state. The bug-report
 template asks for it and the evaluation harness will read it, so it changes only
 with :data:`SCHEMA_VERSION`, and ``docs/ARCHITECTURE.md`` documents it. It
 names lookups rather than carrying their ids, and it leaves out each listing's
-coordinates, which are an offset area rather than an address and have no place
-in a pasted bug report. The template has reporters remove each candidate's
-``name``, ``id`` and ``source_listing_id`` too (``docs/DATA.md`` § 4). The privacy
-audit holds the candidate keys to an allowlist, so a candidate field added here
-fails until it is classified: safe to post, or added to the template's
-commands. The audit holds the top-level keys to an allowlist the same way, so
-a new one, such as an answer that quotes titles, fails until it is classified
-too.
+coordinates, which are an offset area rather than an address.
+
+What is pasted in public goes through :func:`redact_for_posting` first
+(``scout ask --redact``): listing names and ids out, built from allowlists so
+that a field added here later is left out until someone classifies it.
 
 Both are pure functions of a :class:`~scout.graph.state.RunResult`, so neither
 needs a database or a model to test.
@@ -30,7 +27,7 @@ import textwrap
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from scout import __version__
 from scout.graph.parse import Grounding
@@ -53,6 +50,9 @@ WIDTH: Final = 100
 #: a listing cannot be pinpointed; Scout uses them only as an area, never shows
 #: them as an address, and a bug report is no place for them.
 OMITTED_CANDIDATE_FIELDS: Final = frozenset({"latitude", "longitude"})
+
+#: Shown in place of a listing's name in a redacted trace.
+REDACTED_NAME: Final = "(name removed)"
 
 _LABEL_WIDTH: Final = 13
 _PRICE_FIELDS: Final = frozenset({"min_price", "max_price"})
@@ -113,8 +113,18 @@ class LookupNames:
 # --- The human trace ---------------------------------------------------------
 
 
-def render_trace(run: RunResult, names: LookupNames, *, startup_ms: float | None = None) -> str:
+def render_trace(
+    run: RunResult,
+    names: LookupNames,
+    *,
+    startup_ms: float | None = None,
+    redact: bool = False,
+) -> str:
     """The run as a person reads it: what was asked, done, found, and spent.
+
+    ``redact`` leaves out each listing's name, for a trace pasted into a public
+    issue or PR (``docs/DATA.md`` § 4). The trace shows no listing ids either
+    way. Anything later added to it that quotes a listing has to honour this.
 
     ``startup_ms`` is what the process spent before the run could start --
     loading the embedding model, opening the pool. It is reported apart from the
@@ -125,7 +135,7 @@ def render_trace(run: RunResult, names: LookupNames, *, startup_ms: float | None
     parsed = run.parsed
     lines = [
         *_labelled("Query:", run.query),
-        *_labelled("Parsed:", describe_filters(parsed.filters, names)),
+        *_labelled("Parsed:", describe_filters(parsed.filters, names, redact=redact)),
         *_labelled("Semantic:", parsed.semantic_query),
     ]
     for position, item in enumerate(parsed.unsupported_constraints):
@@ -136,8 +146,8 @@ def render_trace(run: RunResult, names: LookupNames, *, startup_ms: float | None
             "Parse:", f"answer {position} was rejected and retried: {rejected.error}"
         )
     for number, attempt in enumerate(run.attempts, start=1):
-        lines += _render_attempt(number, attempt, parsed.filters, names)
-    lines += _render_results(run.candidates, run.attempts)
+        lines += _render_attempt(number, attempt, parsed.filters, names, redact=redact)
+    lines += _render_results(run.candidates, run.attempts, redact=redact)
     lines += ["", _render_totals(run)]
     if startup_ms is not None:
         lines.append(
@@ -147,8 +157,12 @@ def render_trace(run: RunResult, names: LookupNames, *, startup_ms: float | None
     return "\n".join(_printable(line) for line in lines)
 
 
-def describe_filters(filters: Filters, names: LookupNames) -> str:
-    """Every constrained field, in the model's field order, named rather than numbered."""
+def describe_filters(filters: Filters, names: LookupNames, *, redact: bool = False) -> str:
+    """Every constrained field, in the model's field order, named rather than numbered.
+
+    ``redact`` leaves out a ``near`` filter's point, as the redacted JSON does:
+    when the agent searches around a listing, it is that listing's point.
+    """
     parts: list[str] = []
     for field in Filters.model_fields:
         value = getattr(filters, field)
@@ -159,17 +173,15 @@ def describe_filters(filters: Filters, names: LookupNames) -> str:
         elif field == "amenities":
             parts.append(f"amenities=[{', '.join(value)}]")
         elif field == "near":
-            parts.append(
-                f"near={value.latitude:.4f},{value.longitude:.4f} "
-                f"within {_number(value.radius_km)} km"
-            )
+            point = "(point removed)" if redact else f"{value.latitude:.4f},{value.longitude:.4f}"
+            parts.append(f"near={point} within {_number(value.radius_km)} km")
         else:
             parts.append(f"{field}={_scalar(field, value)}")
     return ", ".join(parts) if parts else "nothing constrained: every listing is a candidate"
 
 
 def _render_attempt(
-    number: int, attempt: Attempt, parsed: Filters, names: LookupNames
+    number: int, attempt: Attempt, parsed: Filters, names: LookupNames, *, redact: bool
 ) -> list[str]:
     branches = len(attempt.branches)
     summary = (
@@ -179,7 +191,8 @@ def _render_attempt(
     )
     lines = _labelled(f"Attempt {number}:", summary)
     if attempt.filters != parsed:
-        lines += _labelled("", f"searched {describe_filters(attempt.filters, names)}")
+        searched = describe_filters(attempt.filters, names, redact=redact)
+        lines += _labelled("", f"searched {searched}")
     if branches > 1:
         for branch_run in attempt.branches:
             lines += _labelled(
@@ -222,7 +235,9 @@ _NAME_COLUMN: Final = _RANK_WIDTH + 2 + _DISTANCE_WIDTH + 2
 _NO_BREAK: Final = "\u00a0"
 
 
-def _render_results(candidates: Sequence[Candidate], attempts: Sequence[Attempt]) -> list[str]:
+def _render_results(
+    candidates: Sequence[Candidate], attempts: Sequence[Attempt], *, redact: bool
+) -> list[str]:
     last = attempts[-1] if attempts else None
     if not candidates:
         caveat = ""
@@ -240,14 +255,15 @@ def _render_results(candidates: Sequence[Candidate], attempts: Sequence[Attempt]
         # A full pool is the search's ceiling, not a count of what matches.
         summary += f" {last.limit} is the most one search returns, so more may match."
     if len(candidates) > SHOWN_CANDIDATES:
-        summary += f" Showing {SHOWN_CANDIDATES}; --json has all."
+        everything = "--json --redact" if redact else "--json"
+        summary += f" Showing {SHOWN_CANDIDATES}; {everything} has all."
     lines = [*_labelled("Results:", summary), ""]
     for rank, candidate in enumerate(candidates[:SHOWN_CANDIDATES], start=1):
-        lines += _render_candidate(rank, candidate)
+        lines += _render_candidate(rank, candidate, redact=redact)
     return lines
 
 
-def _render_candidate(rank: int, candidate: Candidate) -> list[str]:
+def _render_candidate(rank: int, candidate: Candidate, *, redact: bool) -> list[str]:
     """Two lines: rank, distance and name, then the fields a filter can test."""
     head = f"{rank:>{_RANK_WIDTH}}  {candidate.distance:>{_DISTANCE_WIDTH}.3f}  "
     details = [
@@ -273,7 +289,7 @@ def _render_candidate(rank: int, candidate: Candidate) -> list[str]:
         subsequent_indent=" " * _NAME_COLUMN,
     )
     return [
-        head + _fit(candidate.name, WIDTH - _NAME_COLUMN),
+        head + (REDACTED_NAME if redact else _fit(candidate.name, WIDTH - _NAME_COLUMN)),
         *(line.replace(_NO_BREAK, " ") for line in wrapped),
     ]
 
@@ -360,6 +376,7 @@ def run_to_json(run: RunResult, names: LookupNames) -> dict[str, Any]:
     return {
         "schema_version": SCHEMA_VERSION,
         "scout_version": __version__,
+        "redacted": False,
         "query": run.query,
         "parse": {
             "filters": filters_to_json(parsed.filters, names),
@@ -459,3 +476,206 @@ def _usage_to_json(run: RunResult) -> dict[str, Any]:
         **dataclasses.asdict(total),
         "cost_usd": run.usage.total_cost_usd,
     }
+
+
+# --- Redaction, for posting in public ------------------------------------------
+#
+# Listing titles are host-written, and some carry the host's first name; a
+# listing id, Airbnb's or Scout's, leads back to the listing and its host
+# (docs/DATA.md section 4). `redact_for_posting` builds what may be pasted into
+# a public issue or PR from one allowlist over the whole document, rather than
+# deleting the fields known to be risky: it fails closed. A key the JSON gains
+# later, at any depth -- a tool call's listing id, an answer quoting titles, a
+# per-attempt list of result ids -- is left out until someone decides it is
+# safe to post and lists it here. So is a value of a shape the allowlist did not
+# expect: a leaf must be a string, number, boolean or null.
+#
+# Search text in an attempt or a tool call is not kept: in the agent loop it is
+# the agent's own words, written after it has read the titles. Every attempt's
+# is left out, the first included, because the first is `parse.semantic_query`,
+# which is kept: Parse never sees a listing. No coordinate is kept either.
+
+
+#: A leaf the allowlist keeps as it is: a string, number, boolean or null.
+SCALAR: Final = "scalar"
+#: A leaf that is a list of those.
+SCALARS: Final = "scalars"
+
+
+@dataclass(frozen=True, slots=True)
+class Each:
+    """Every item of a list, each kept by ``spec``."""
+
+    spec: Spec
+
+
+Spec = Literal["scalar", "scalars"] | Mapping[str, "Spec"] | Each
+
+#: A filter set, as `filters_to_json` writes it, listed by hand rather than
+#: derived from `Filters`, so a filter added there is not posted until someone
+#: classifies it here. `near` keeps its radius but not its centre: that is a
+#: point, and when the agent searches around a listing, that listing's point.
+_FILTERS: Final[Mapping[str, Spec]] = {
+    "neighbourhoods": SCALARS,
+    "room_types": SCALARS,
+    "property_types": SCALARS,
+    "min_price": SCALAR,
+    "max_price": SCALAR,
+    "min_accommodates": SCALAR,
+    "min_bedrooms": SCALAR,
+    "min_beds": SCALAR,
+    "min_bathrooms": SCALAR,
+    "max_minimum_nights": SCALAR,
+    "min_rating": SCALAR,
+    "min_location_score": SCALAR,
+    "min_reviews": SCALAR,
+    "instant_bookable": SCALAR,
+    "host_is_superhost": SCALAR,
+    "amenities": SCALARS,
+    "near": {"radius_km": SCALAR},
+}
+
+#: The whole allowlist. A key it does not name, at any depth, is left out.
+POSTABLE: Final[Mapping[str, Spec]] = {
+    "schema_version": SCALAR,
+    "scout_version": SCALAR,
+    "redacted": SCALAR,
+    "query": SCALAR,
+    "parse": {
+        "filters": _FILTERS,
+        "semantic_query": SCALAR,
+        "unsupported_constraints": Each({"constraint": SCALAR, "reason": SCALAR}),
+        "ungrounded": Each({"field": SCALAR, "value": SCALAR}),
+        "responses": Each({"raw_output": SCALAR, "error": SCALAR}),
+        "latency_ms": SCALAR,
+    },
+    "attempts": Each(
+        {
+            "filters": _FILTERS,
+            "limit": SCALAR,
+            "ef_search": SCALAR,
+            "branches": Each(
+                {
+                    "branch": {spec.branch_key: SCALAR for spec in _ID_FIELDS.values()},
+                    "rows": SCALAR,
+                    "latency_ms": SCALAR,
+                }
+            ),
+            "requested_branches": SCALAR,
+            "fanout_capped": SCALAR,
+            "post_filter_columns": SCALARS,
+            "null_excluding_columns": SCALARS,
+            "rows": SCALAR,
+            "cold": SCALAR,
+            "embed_ms": SCALAR,
+            "latency_ms": SCALAR,
+        }
+    ),
+    # How close each listing ranked, and the fields a filter tests. Not its
+    # name, not Scout's id, not Airbnb's.
+    "candidates": Each(
+        dict.fromkeys(
+            (
+                "distance",
+                "neighbourhood",
+                "room_type",
+                "property_type",
+                "price_gbp",
+                "accommodates",
+                "bedrooms",
+                "beds",
+                "bathrooms",
+                "minimum_nights",
+                "rating",
+                "location_score",
+                "number_of_reviews",
+                "instant_bookable",
+                "host_is_superhost",
+            ),
+            SCALAR,
+        )
+    ),
+    # Which tool, and the arguments that are filter vocabulary. Not a listing
+    # id, whatever a tool calls it, and not the agent's own search text.
+    "tool_calls": Each(
+        {"name": SCALAR, "arguments": {**_FILTERS, "limit": SCALAR, "field": SCALAR}}
+    ),
+    "stop_reason": SCALAR,
+    "usage": {
+        "calls": Each(
+            {
+                "label": SCALAR,
+                "model": SCALAR,
+                "input_tokens": SCALAR,
+                "output_tokens": SCALAR,
+                "cache_read_tokens": SCALAR,
+                "cache_write_tokens": SCALAR,
+                "cost_usd": SCALAR,
+            }
+        ),
+        "input_tokens": SCALAR,
+        "output_tokens": SCALAR,
+        "cache_read_tokens": SCALAR,
+        "cache_write_tokens": SCALAR,
+        "cost_usd": SCALAR,
+    },
+    "elapsed_ms": SCALAR,
+}
+
+
+class _Dropped:
+    """A value the allowlist does not keep."""
+
+
+_DROPPED: Final = _Dropped()
+
+
+def redact_for_posting(document: Mapping[str, Any]) -> dict[str, Any]:
+    """``document`` (from :func:`run_to_json`) cut down to what may be posted in public.
+
+    Built from :data:`POSTABLE`, so it fails closed: a key it does not name, at
+    any depth, is left out, and so is a value of a shape it did not expect. A
+    list item left out stays as ``None``, so positions -- ranks -- hold.
+    Marks the result ``"redacted": true``. A redacted document is the same
+    shape *minus* what was left out, under the same ``schema_version``, so a
+    consumer checks ``redacted`` before relying on a field. Pure: the result
+    shares nothing with ``document``.
+    """
+    redacted = _redact(POSTABLE, document)
+    kept: dict[str, Any] = {} if isinstance(redacted, _Dropped) else redacted
+    kept["redacted"] = True
+    return kept
+
+
+# Any: JSON-shaped input of unknown structure is exactly what this checks.
+def _redact(spec: Spec, value: Any) -> Any:
+    if spec == SCALAR:
+        return value if _is_scalar(value) else _DROPPED
+    if spec == SCALARS:
+        if isinstance(value, list) and all(_is_scalar(item) for item in value):
+            return list(value)
+        return _DROPPED
+    if isinstance(spec, Each):
+        if not isinstance(value, list):
+            return _DROPPED
+        # An item left out keeps its place as a null, so positions -- a
+        # candidate's rank, an attempt's number -- stay true.
+        items = (_redact(spec.spec, item) for item in value)
+        return [None if isinstance(item, _Dropped) else item for item in items]
+    if value is None:
+        # An absent object, such as no `near` filter, says something a bug
+        # report needs and carries nothing to leave out.
+        return None
+    if not isinstance(value, Mapping):
+        return _DROPPED
+    kept: dict[str, Any] = {}
+    for key, item in value.items():
+        if key in spec:
+            redacted = _redact(spec[key], item)
+            if not isinstance(redacted, _Dropped):
+                kept[key] = redacted
+    return kept
+
+
+def _is_scalar(value: object) -> bool:
+    return value is None or isinstance(value, str | int | float | bool)
