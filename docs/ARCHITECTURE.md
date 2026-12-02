@@ -666,13 +666,16 @@ embedding extra costs nothing at the API either.
 #### The `--json` shape
 
 `--json` prints the same run as a stable, public shape rather than the graph's
-internal state. The bug-report template asks for it and the evaluation harness
-reads it. `schema_version` changes whenever a key is removed or renamed or
-changes meaning. Adding a key does not change it. Lookups appear as names, never
-ids. Every filter field is present in every filter set, as `null` or `[]` when
-unconstrained, so a consumer reads the same keys from every run. Each
-candidate's coordinates are left out. Inside Airbnb offsets them so a listing
-cannot be pinpointed, and a pasted bug report is no place for them.
+internal state. The evaluation harness will read it. The bug-report template
+asks for it with each candidate's `name`, `id` and `source_listing_id` removed,
+because titles are host-written, some carry the host's first name, the source id
+leads back to the listing, and Scout's `id` follows the same order on a fresh
+load (`docs/DATA.md` § 4). `schema_version` changes whenever a key is removed or
+renamed or changes meaning. Adding a key does not change it. Lookups appear as
+names, never ids. Every filter field is present in every filter set, as `null`
+or `[]` when unconstrained, so a consumer reads the same keys from every run.
+Each candidate's coordinates are left out. Inside Airbnb offsets them so a
+listing cannot be pinpointed, and a pasted bug report is no place for them.
 `tests/unit/test_trace.py` fails if the example below and the real output
 disagree on any key.
 

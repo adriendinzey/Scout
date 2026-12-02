@@ -180,8 +180,34 @@ embedded as written. Neither fix that was measured works:
   name only 42% and 5% of the time. In titles they mostly catch places
   ("King's Cross", "Earl's Court").
 
-So host-written fields are not scrubbed. That is an open decision for whoever
-owns the privacy rules, recorded here rather than left implicit.
+So host-written fields are not scrubbed. **Decided on 2026-12-01: titles are
+displayed, but kept out of anything posted publicly.** `scout ask` prints
+listing titles in the terminal and in `--json`. They are the host's own
+published copy, and results without them cannot be read. Two templates ask for
+Scout's output to be posted in public, and both ask for listing names to be
+removed first: the bug-report template, in a note at its top, in its trace and
+log fields, and in its privacy checkbox; and the PR template, where verification
+output is pasted, in its instructions and its privacy checkbox. The bug-report
+template gives a `jq` command and a Python one-liner that remove them from
+`--json` output, and every listing id with them. `source_listing_id` is Airbnb's
+own room id, and `airbnb.com/rooms/<id>` is the very `listing_url` the table
+above drops because it resolves back to a profile. Scout's own `id` is no safer
+to post. The load inserts listings in Airbnb-id order into an identity column,
+so on a fresh load `id` follows the Airbnb-id order of the listings that loaded.
+With the snapshot date the template asks for, that comes close to a lookup: only
+the few rows the load rejected shift it. Scout stores both ids, to match reviews
+to listings and reloads to rows, and nothing posted needs either. What remains
+-- each candidate's rank, distance, price, the filters and every attempt -- is
+what a bug report needs. **This keeps names and identifiers out of the issue
+text. It is not anonymisation.** A listing's remaining fields (neighbourhood,
+price, rooms, rating, review count) usually match a single row of the public
+Inside Airbnb file for the stated snapshot. The listing itself is public data,
+so anyone who deliberately re-identifies it learns what is already published.
+What the template prevents is a host's name, or a one-step path to it, showing
+up in a public issue for anyone skimming it. A redaction that removed the
+details as well would leave a bug report with nothing to debug.
+Descriptions are not displayed anywhere yet, and the first feature that shows
+one, such as the cited answer, revisits this for them.
 
 ### Coordinates
 
@@ -217,7 +243,7 @@ See `docs/ARCHITECTURE.md` § Schema for the full table definitions. In summary:
 
 ### Data that leaves the machine
 
-Two paths, both deliberate:
+Three paths, all deliberate:
 
 1. **The Anthropic API.** The query, the grounding block, tool definitions, and
    tool results — which include listing fields and scrubbed review excerpts — are
@@ -227,6 +253,11 @@ Two paths, both deliberate:
    receives the same scrubbed, truncated summaries the local trace holds — never
    more. It is a convenience view, never the record a published number is drawn
    from.
+3. **What a person pastes into a public issue or PR.** The bug-report template
+   asks for `scout ask --json`, and the PR template for verification output.
+   Both ask for listing names and listing ids to be removed first (§ 4).
+   What remains can still be matched against the public Inside Airbnb data. It
+   is manual, and only ever sent by the person posting it.
 
 Nothing else sends data anywhere. Scout does not fetch from Inside Airbnb at
 runtime, and it has no telemetry.
@@ -264,8 +295,15 @@ with no Postgres, alongside the schema-level check below, which needs one.
 - `data/`, `eval/labels/` and `SCOUT_TRACE_DIR` are ignored by git — asked of
   git itself, not of a reimplementation of its rules — nothing under them is
   tracked, and no tracked file is corpus-shaped.
-- The PR template keeps its privacy checkbox, and the bug-report template keeps
-  its box asking reporters not to paste personal data.
+- The PR template keeps its privacy checkbox, which names listing titles and
+  listing ids. The bug-report template keeps its box asking reporters not to
+  paste personal data, which names the same two, and its two commands for `scout
+  ask --json`. The audit reads the fields the `jq` command deletes and checks
+  them against real `run_to_json` output, so a renamed or moved field fails
+  instead of leaving the command deleting nothing. The output's top-level keys
+  and each candidate's keys are held to an allowlist, so a new one fails until
+  someone classifies it as postable or adds it to the commands. It also runs the
+  Python one-liner on that output.
 - **The name scrubber removes names from real-shaped review text** before it
   is embedded (`tests/unit/test_scrubber.py`), a name written into a review
   never reaches a stored document (`tests/unit/test_privacy_audit.py` and

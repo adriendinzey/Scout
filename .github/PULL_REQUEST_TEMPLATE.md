@@ -15,7 +15,11 @@
 
 ## How each acceptance criterion was verified
 
-<!-- Paste the actual command output. "Should work" is not verification. -->
+<!-- Paste the actual command output. "Should work" is not verification.
+     Before pasting Scout's output, remove listing names and listing ids, both
+     Airbnb's `source_listing_id` and Scout's `id`: hosts write the names, some
+     sign them with their own first name, and either id leads back to the
+     listing. See docs/DATA.md § 4. -->
 
 ## Checklist
 
@@ -23,7 +27,7 @@
 - [ ] Self-review done (e.g. `/code-review`) and findings addressed
 - [ ] New or changed behavior is covered by tests
 - [ ] No silent `except`: every caught error is handled or re-raised with context
-- [ ] No personal data stored or displayed (host/reviewer names and IDs) — see `docs/DATA.md`
+- [ ] No personal data stored or displayed (host/reviewer names and IDs), and no listing names or listing ids pasted into this PR — see `docs/DATA.md` § 4
 - [ ] No Inside Airbnb data, derived data, or embeddings added to the repo
 - [ ] No test calls the real Anthropic API
 - [ ] Docs updated if behavior or design changed (`docs/*.md`, `CHANGELOG.md`)

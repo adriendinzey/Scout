@@ -28,9 +28,12 @@ fail still reads like coverage.
 from __future__ import annotations
 
 import ast
+import json
+import os
 import re
 import shutil
 import subprocess
+import sys
 from collections.abc import Iterator
 from datetime import date
 from pathlib import Path
@@ -46,6 +49,12 @@ from scout.data.document import NAME_PLACEHOLDER, ListingText, ReviewText, build
 # failure -- quieter than a scan that silently stops matching anything.
 from scout.data.load import _LISTING_COLUMNS, _REVIEW_COLUMNS
 from scout.data.parsers import DROPPED_PERSONAL_COLUMNS
+from scout.graph.parse import ParseResult
+from scout.graph.state import RunResult
+from scout.graph.trace import LookupNames, run_to_json
+from scout.llm.usage import UsageAccumulator
+from scout.retrieval.filters import Filters
+from scout.retrieval.search import Candidate
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC = REPO_ROOT / "src" / "scout"
@@ -527,12 +536,185 @@ class TestThePrivacyAffordancesSurviveAnEdit:
     """
 
     def test_the_pull_request_template_asks_about_personal_data(self) -> None:
-        template = PR_TEMPLATE.read_text(encoding="utf-8")
+        template = " ".join(PR_TEMPLATE.read_text(encoding="utf-8").split())
         assert "No personal data stored or displayed" in template
         assert "No Inside Airbnb data" in template
+        # Verification output is pasted into a public PR body, so the same
+        # listing-name rule as the bug report applies (docs/DATA.md section 4).
+        assert "no listing names or listing ids pasted into this PR" in template
+        assert "remove listing names and listing ids" in template
 
     def test_the_bug_report_template_asks_reporters_not_to_paste_names(self) -> None:
-        assert "I have not pasted personal data" in BUG_TEMPLATE.read_text(encoding="utf-8")
+        template = " ".join(BUG_TEMPLATE.read_text(encoding="utf-8").split())
+        assert "I have not pasted personal data" in template
+        assert "no listing names" in template
+        assert "no listing ids, Airbnb's or Scout's" in template
+        assert "Before you paste Scout's output anywhere below" in template
+
+    def test_the_bug_report_command_removes_what_docs_data_says_to(self) -> None:
+        """The template's `jq` command, applied to real `--json` output.
+
+        Titles are host-written and some carry the host's name; Airbnb's
+        listing id leads back to the listing (docs/DATA.md section 4). The
+        command has to name fields the output really carries, under the key it
+        really uses: a renamed or moved field would leave it deleting nothing
+        while still looking right, so this reads the fields out of the template
+        and checks them against `run_to_json`, not against a copy.
+        """
+        template = " ".join(BUG_TEMPLATE.read_text(encoding="utf-8").split())
+        # Every path needs its leading dot: `del(name)` is a jq error, and a
+        # reporter whose command fails may paste the raw output instead.
+        command = re.search(r"jq '\.(\w+) \|= map\(del\((\.\w+(?:, \.\w+)*)\)\)'", template)
+        assert command, "the bug-report template no longer gives a valid jq command"
+        list_key, deleted = command.group(1), command.group(2)
+        fields = {path.removeprefix(".") for path in deleted.split(", ")}
+        assert fields == {"name", "id", "source_listing_id"}
+
+        document = run_to_json(_one_candidate_run(), LookupNames(by_field={}))
+        # The commands clean only the candidates, so every other top-level key
+        # must be postable as it is. A new one -- an answer quoting titles, say --
+        # fails here until it is classified and, if need be, the commands grow.
+        assert set(document) == POSTABLE_TOP_LEVEL_KEYS
+        assert list_key in document, f"the output has no {list_key!r} list to clean"
+        (entry,) = document[list_key]
+        # Every key a candidate carries is classified: posted as is, or removed
+        # by the command. A new field fails here until someone decides which.
+        assert set(entry) == POSTABLE_CANDIDATE_KEYS | fields
+        # What the command does, applied to the whole document, so the name or
+        # id turning up in any other field this fixture fills also fails. A
+        # field it leaves empty (tool calls, today) is not covered here.
+        cleaned = {
+            **document,
+            list_key: [
+                {key: value for key, value in entry.items() if key not in fields}
+                for entry in document[list_key]
+            ],
+        }
+        posted = json.dumps(cleaned)
+        assert "Sarah" not in posted
+        assert "987654321" not in posted
+        assert "4711" not in posted
+
+    def test_the_bug_report_python_one_liner_removes_them_when_run(self) -> None:
+        """The cross-platform command, actually run on real `--json` output.
+
+        It is the route for anyone without jq or a POSIX shell, and a command
+        that errors is one a reporter skips before pasting the raw output.
+        """
+        template = " ".join(BUG_TEMPLATE.read_text(encoding="utf-8").split())
+        one_liner = re.search(r'python -c "([^"]*)"', template)
+        assert one_liner, "the bug-report template no longer gives the Python command"
+        document = run_to_json(_one_candidate_run(), LookupNames(by_field={}))
+
+        # Scout writes UTF-8 whatever the locale. The reader may not: a Windows
+        # code page cannot decode an emoji, so this runs under cp1252 with one
+        # in the title, as a Windows pipe would.
+        expected = {
+            **document,
+            "candidates": [
+                {k: v for k, v in c.items() if k not in {"name", "id", "source_listing_id"}}
+                for c in document["candidates"]
+            ],
+        }
+        payload = json.dumps(document, ensure_ascii=False).encode("utf-8")
+        # Windows PowerShell with `$OutputEncoding` set to UTF-8 prepends a
+        # byte-order mark to what it pipes into a native program.
+        for label, piped in (("plain", payload), ("with a BOM", b"\xef\xbb\xbf" + payload)):
+            ran = subprocess.run(  # noqa: S603 -- the interpreter running these tests
+                [sys.executable, "-c", one_liner.group(1)],
+                input=piped,
+                capture_output=True,
+                env={**os.environ, "PYTHONIOENCODING": "cp1252"},
+                check=False,
+            )
+            assert ran.returncode == 0, f"{label}: {ran.stderr.decode(errors='replace')}"
+            out = ran.stdout.decode("ascii")
+
+            assert "Sarah" not in out, label
+            assert "987654321" not in out, label
+            assert "4711" not in out, label
+            assert json.loads(out) == expected, label
+
+
+#: Top-level `--json` keys a public bug report may carry as they are: the
+#: user's own query, Parse's reading of it, the search records, and the spend.
+#: `candidates` is postable only after the template's commands have cleaned it.
+POSTABLE_TOP_LEVEL_KEYS = frozenset(
+    {
+        "schema_version",
+        "scout_version",
+        "query",
+        "parse",
+        "attempts",
+        "candidates",
+        "tool_calls",
+        "stop_reason",
+        "usage",
+        "elapsed_ms",
+    }
+)
+
+#: Candidate keys a public bug report may carry as they are. Everything else
+#: `run_to_json` emits must be removed by the template's commands.
+POSTABLE_CANDIDATE_KEYS = frozenset(
+    {
+        "distance",
+        "neighbourhood",
+        "room_type",
+        "property_type",
+        "price_gbp",
+        "accommodates",
+        "bedrooms",
+        "beds",
+        "bathrooms",
+        "minimum_nights",
+        "rating",
+        "location_score",
+        "number_of_reviews",
+        "instant_bookable",
+        "host_is_superhost",
+    }
+)
+
+
+def _one_candidate_run() -> RunResult:
+    """A finished run with one listing whose title carries a host's name."""
+    listing = Candidate(
+        id=4711,
+        source_listing_id=987654321,
+        name="\U0001f3e0 Sarah's cosy flat by \u0141\u00f3d\u017a park",
+        distance=0.5,
+        neighbourhood="Hackney",
+        room_type="Entire home/apt",
+        property_type="Entire rental unit",
+        latitude=51.5,
+        longitude=-0.1,
+        price_gbp=120.0,
+        accommodates=2,
+        bedrooms=1,
+        beds=1,
+        bathrooms=1.0,
+        minimum_nights=1,
+        rating=4.8,
+        location_score=4.9,
+        number_of_reviews=12,
+        instant_bookable=None,
+        host_is_superhost=False,
+    )
+    parsed = ParseResult(
+        filters=Filters(), semantic_query="cosy flat", unsupported_constraints=(), ungrounded=()
+    )
+    return RunResult(
+        query="cosy flat",
+        parsed=parsed,
+        candidates=(listing,),
+        attempts=(),
+        tool_calls=(),
+        stop_reason=None,
+        usage=UsageAccumulator(),
+        parse_ms=0.0,
+        elapsed_ms=0.0,
+    )
 
 
 class TestReviewTextIsScrubbedBeforeItIsEmbedded:
