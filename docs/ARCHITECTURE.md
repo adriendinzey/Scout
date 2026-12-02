@@ -643,8 +643,9 @@ connection, and that connection decodes the index first.
 
 `--redact` prints the same trace with each listing's name and any `near` filter's
 point left out, and makes
-`--json` leave out names and ids. It is what gets pasted into a public issue or
-PR (`docs/DATA.md` § 4).
+`--json` leave out names and ids. A failure under `--redact` names only the step
+and the error's type, and log output is withheld. It is what gets pasted into a
+public issue or PR (`docs/DATA.md` § 4).
 
 It exits `0` when the run completes, including when the search returned
 nothing, since an empty result is a result. It exits `1` when the run cannot

@@ -13,12 +13,15 @@ from __future__ import annotations
 import dataclasses
 import io
 import json
+import logging
 import os
 import re
 import sys
+import threading
+import warnings
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, NoReturn
 
 import psycopg
 import pytest
@@ -553,3 +556,315 @@ def test_output_is_utf8_whatever_the_locale(monkeypatch: pytest.MonkeyPatch) -> 
     ascii_stdout.flush()
 
     assert buffer.getvalue().decode("utf-8") == "£147/night · Café\n"
+
+
+# --- What --redact withholds when a run fails ----------------------------------------
+
+#: Planted in every error below, as a title or agent-written search text would be.
+PLANTED_TITLE = "Sarah's cosy flat"
+
+REDACTED_FAILURES: list[tuple[str, Callable[[], dict[str, Any]], str]] = [
+    (
+        "grounding",
+        lambda: {"open_error": GroundingError(f"no snapshot near {PLANTED_TITLE}")},
+        "could not read the search vocabulary (GroundingError",
+    ),
+    (
+        "pool",
+        lambda: {"open_error": psycopg.OperationalError(f"rejected {PLANTED_TITLE}")},
+        "database unreachable (OperationalError",
+    ),
+    (
+        "encoder",
+        lambda: {"open_error": EmbeddingError(f"could not embed {PLANTED_TITLE}")},
+        "could not load the embedding model (EmbeddingError",
+    ),
+    (
+        "index",
+        lambda: {"open_error": RetrievalError(f"index missing for {PLANTED_TITLE}")},
+        "the search path is not ready (RetrievalError",
+    ),
+    (
+        "parse",
+        lambda: {"turns": tuple(json_turn({**PARSE_BODY, "min_rating": 9}) for _ in range(2))},
+        "parse failed (ParseError",
+    ),
+    (
+        "api",
+        lambda: {
+            "turns": (error_turn(LlmApiError(f"bad request: {PLANTED_TITLE}", retryable=False)),)
+        },
+        "the call to Claude failed (LlmApiError",
+    ),
+    (
+        "search",
+        lambda: {
+            "searcher": StubSearcher(error=RetrievalError(f"the search for {PLANTED_TITLE!r}"))
+        },
+        "search failed (RetrievalError",
+    ),
+    (
+        "unexpected",
+        lambda: {"searcher": StubSearcher(error=ValueError(f"cannot rank {PLANTED_TITLE}"))},
+        "scout ask failed unexpectedly while running the query (ValueError",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("setup", "message"),
+    [(setup, message) for _, setup, message in REDACTED_FAILURES],
+    ids=[name for name, _, _ in REDACTED_FAILURES],
+)
+def test_redact_withholds_every_errors_text(
+    monkeypatch: pytest.MonkeyPatch, setup: Callable[[], dict[str, Any]], message: str
+) -> None:
+    install(monkeypatch, **setup())
+
+    # The query carries the name too: ParseError quotes it.
+    result = ask(f"somewhere like {PLANTED_TITLE}", "--json", "--redact")
+
+    assert result.exit_code == 1
+    assert message in result.stderr
+    assert "details withheld under --redact, rerun without it to read them" in result.stderr
+    assert "Sarah" not in result.stderr
+    assert result.stdout == ""
+
+
+def test_redact_withholds_the_model_a_response_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    install(monkeypatch, backend=RenamingBackend("claude-mystery-9"))
+
+    result = ask(QUERY, "--redact")
+
+    assert result.exit_code == 1
+    assert "could not be priced (UnknownModelError" in result.stderr
+    assert "claude-mystery-9" not in result.stderr
+
+
+def test_redact_still_reports_what_was_spent(monkeypatch: pytest.MonkeyPatch) -> None:
+    install(monkeypatch, searcher=StubSearcher(error=RetrievalError(PLANTED_TITLE)))
+
+    result = ask(QUERY, "--redact")
+
+    assert result.exit_code == 1
+    assert "on 1 call to Claude before failing" in result.stderr
+
+
+def test_without_redact_an_unexpected_error_propagates_untouched(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install(monkeypatch, searcher=StubSearcher(error=ValueError(f"cannot rank {PLANTED_TITLE}")))
+
+    result = ask(QUERY)
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, ValueError)
+    assert PLANTED_TITLE in str(result.exception)
+
+
+class LoggingSearcher(StubSearcher):
+    """Logs what it was handed, as a layer of the agent loop might."""
+
+    def search(self, filters: Filters, semantic_query: str) -> SearchResult:
+        logging.getLogger("scout.retrieval").warning("searching near %s", PLANTED_TITLE)
+        return super().search(filters, semantic_query)
+
+
+def test_redact_withholds_log_output_and_restores_logging_afterwards(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    install(
+        monkeypatch,
+        searcher=LoggingSearcher(),
+        turns=(json_turn(PARSE_BODY), json_turn(PARSE_BODY)),
+    )
+    before = logging.root.manager.disable
+
+    redacted = ask(QUERY, "--redact")
+    logged_under_redact = caplog.text
+    caplog.clear()
+    plain = ask(QUERY)
+
+    assert redacted.exit_code == plain.exit_code == 0
+    assert PLANTED_TITLE not in logged_under_redact
+    assert PLANTED_TITLE not in redacted.stderr
+    assert PLANTED_TITLE in caplog.text, "without --redact the warning is logged as before"
+    assert logging.root.manager.disable == before
+
+
+def _raise_planted(*args: object, **kwargs: object) -> NoReturn:
+    raise ValueError(f"cannot format {PLANTED_TITLE}")
+
+
+@pytest.mark.parametrize(
+    ("target", "flags", "step"),
+    [
+        ("get_settings", (), "reading the settings"),
+        ("build_backend", (), "checking the configuration"),
+        ("render_trace", (), "printing the output"),
+        ("run_to_json", ("--json",), "printing the output"),
+        ("redact_for_posting", ("--json",), "printing the output"),
+    ],
+    ids=["settings", "backend", "trace-rendering", "json-building", "redaction-itself"],
+)
+def test_redact_withholds_errors_before_and_after_the_run(
+    monkeypatch: pytest.MonkeyPatch, target: str, flags: tuple[str, ...], step: str
+) -> None:
+    install(monkeypatch)
+    monkeypatch.setattr(cli, target, _raise_planted)
+
+    result = ask(QUERY, *flags, "--redact")
+
+    assert result.exit_code == 1
+    assert f"scout ask failed unexpectedly while {step} (ValueError" in result.stderr
+    assert "Sarah" not in result.stderr
+    assert result.stdout == ""
+
+
+def test_redact_withholds_logs_and_warnings_from_the_output_phase(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    install(monkeypatch)
+    real_render = cli.render_trace
+
+    def noisy_render(*args: Any, **kwargs: Any) -> str:
+        logging.getLogger("scout.graph.trace").warning("rendering %s", PLANTED_TITLE)
+        warnings.warn(f"odd title {PLANTED_TITLE}", stacklevel=1)
+        return real_render(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "render_trace", noisy_render)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = ask(QUERY, "--redact")
+
+    assert result.exit_code == 0, result.output
+    assert PLANTED_TITLE not in caplog.text
+    assert not [w for w in caught if PLANTED_TITLE in str(w.message)]
+    assert "Sarah" not in result.stderr
+
+
+def test_a_failure_after_a_paid_run_still_says_what_it_cost(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install(monkeypatch)
+    monkeypatch.setattr(cli, "render_trace", _raise_planted)
+
+    result = ask(QUERY, "--redact")
+
+    assert result.exit_code == 1
+    assert "on 1 call to Claude before failing" in result.stderr
+
+
+class _Haunted:
+    """Raises from `__del__`, which Python reports through `sys.unraisablehook`."""
+
+    def __del__(self) -> None:
+        raise ValueError(f"cleanup of {PLANTED_TITLE}")
+
+
+def test_redact_withholds_background_and_ignored_exception_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install(monkeypatch)
+    real_render = cli.render_trace
+
+    def render_with_side_failures(*args: Any, **kwargs: Any) -> str:
+        worker = threading.Thread(target=_raise_planted)
+        worker.start()
+        worker.join()
+        quitter = threading.Thread(target=sys.exit, args=(f"quit {PLANTED_TITLE}",))
+        quitter.start()
+        quitter.join()
+        haunted = _Haunted()
+        del haunted
+        return real_render(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "render_trace", render_with_side_failures)
+    # Sentinels, not whatever is installed now: pytest installs its own hooks
+    # for the session, and comparing against those could not tell a hook this
+    # command failed to restore from one an earlier test left behind.
+    thread_hook, unraisable_hook = _sentinel_hook(), _sentinel_hook()
+    monkeypatch.setattr(threading, "excepthook", thread_hook)
+    monkeypatch.setattr(sys, "unraisablehook", unraisable_hook)
+
+    result = ask(QUERY, "--redact")
+
+    assert result.exit_code == 0, result.output
+    assert "ValueError in a background thread (details withheld under --redact)" in result.stderr
+    assert "ValueError ignored (details withheld under --redact)" in result.stderr
+    # A thread ending with SystemExit is not an error, as Python's own hook agrees.
+    assert "SystemExit" not in result.stderr
+    assert "Sarah" not in result.stderr
+    assert threading.excepthook is thread_hook
+    assert sys.unraisablehook is unraisable_hook
+
+
+def _sentinel_hook() -> Callable[[Any], None]:
+    def hook(args: Any) -> None:
+        raise AssertionError("the command's own hook should have been in place")
+
+    return hook
+
+
+def test_redact_restores_the_warnings_filters(monkeypatch: pytest.MonkeyPatch) -> None:
+    install(monkeypatch)
+    before = list(warnings.filters)
+
+    result = ask(QUERY, "--redact")
+
+    assert result.exit_code == 0, result.output
+    assert warnings.filters == before
+
+
+def test_redact_withholds_a_log_level_above_critical(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    install(monkeypatch)
+    real_render = cli.render_trace
+
+    def shouting_render(*args: Any, **kwargs: Any) -> str:
+        logging.getLogger("scout.graph.trace").log(logging.CRITICAL + 10, "%s", PLANTED_TITLE)
+        return real_render(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "render_trace", shouting_render)
+
+    result = ask(QUERY, "--redact")
+
+    assert result.exit_code == 0, result.output
+    assert PLANTED_TITLE not in caplog.text
+
+
+def test_redact_lets_a_deliberate_exit_through_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    install(monkeypatch)
+
+    result = ask(QUERY, "--trace", "--redact")
+
+    assert result.exit_code == 2
+    assert result.stderr.strip() == "--trace is not implemented yet (lands in M3.5)."
+
+
+def test_redact_reports_a_handled_failure_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    install(monkeypatch, searcher=StubSearcher(error=RetrievalError(PLANTED_TITLE)))
+
+    result = ask(QUERY, "--redact")
+
+    assert result.exit_code == 1
+    assert result.stderr.count("details withheld under --redact") == 1
+    assert "unexpectedly" not in result.stderr
+
+
+def test_redact_does_not_turn_an_interrupt_into_a_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install(monkeypatch)
+
+    def interrupted(*args: Any, **kwargs: Any) -> NoReturn:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "render_trace", interrupted)
+
+    result = ask(QUERY, "--redact")
+
+    assert result.exit_code == 130
+    assert result.stderr == ""

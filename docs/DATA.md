@@ -204,15 +204,32 @@ reading titles (Parse's, which never sees a listing, is kept), and so is every
 coordinate: a `near` filter keeps only its radius. Values under a kept key are
 kept as written. A tool call's filter arguments are the agent's own, recorded
 before the tool grounds them against the vocabulary, so an agent that wrote a
-listing's name into a neighbourhood list would get it through; a loop that
-records the grounded arguments instead closes that last path. The plain trace
-cannot fail closed the same way, because it is drawn by code rather than built
-from the allowlist. With `--redact` it leaves out listing names and a `near`
-filter's point, and it prints no ids either way. A test renders it for a run
-carrying a title with a host's name, a search around a listing's point and a
-tool call by listing id, so a section that prints any of them without honouring
-`--redact` fails. Error messages on stderr are not redacted, and some quote the
-search text; the bug-report template says so. What remains -- each candidate's
+listing's name into a neighbourhood list would get it through. The agent loop,
+which does not exist yet, is therefore required to record each call's arguments
+after the tool has validated and grounded them, and for a call the tool
+rejected, only which fields were invalid -- never the rejected values, nor the
+error's text, which can quote them. That closes the last path, and the loop must
+carry a test for it when it lands. The plain trace cannot fail closed the same
+way, because it is drawn by code rather than built from the allowlist. With
+`--redact` it leaves out listing names and a `near` filter's point, and it
+prints no ids either way. A test renders it for a run carrying a title with a
+host's name, a search around a listing's point and a tool call by listing id, so
+a section that prints any of them without honouring `--redact` fails. **Errors
+and logs fail closed too.** Under `--redact`, an error on stderr names only the
+step that failed and the error's type, never its text, because the text can
+quote the query, the search text or a value the database rejected. That holds
+for errors nobody anticipated as well, from reading the settings to printing the
+output: one no handler expects still ends the command non-zero, with its type
+alone. While the command runs, setup and output included, log output at every
+level and Python warnings are withheld (cleanup warnings too), and the
+tracebacks Python prints for a background thread or an exception it had to
+ignore print only the error's type, so the guarantee does not depend on what
+every future log call prints. Outside it: a library writing to stderr directly
+(the embedding model's progress bar is the one today, and it carries no
+listing), a `SystemExit` raised with a message, and anything Python prints after
+the command has returned, such as a thread still running or an object whose
+clean-up fails at shutdown. Scout does none of these with listing text today. A
+rerun without the flag shows all of it locally. What remains -- each candidate's
 rank, distance and price, the filters and every attempt -- is what a bug report
 needs. Two templates ask for Scout's output to be posted in public, and both ask
 for `--redact`: the bug-report template, in a note at its top, in its trace and
@@ -328,7 +345,12 @@ with no Postgres, alongside the schema-level check below, which needs one.
   come through. The key paths a fully populated document loses must be exactly
   the deliberate removals, so a key added anywhere fails until someone
   classifies it, rather than quietly vanishing from what is posted. The redacted
-  trace is checked against the same run.
+  trace is checked against the same run. Every handled failure of `scout ask` is
+  run under `--redact` with a host's name planted in the error, and so are
+  unexpected ones raised while reading the settings, rendering the trace,
+  building the JSON and redacting it. None of it may reach stderr, and neither
+  may a log line, a warning, or the text of an exception in a background thread
+  or one Python ignored (`tests/unit/test_cli_ask.py`).
 - **The name scrubber removes names from real-shaped review text** before it
   is embedded (`tests/unit/test_scrubber.py`), a name written into a review
   never reaches a stored document (`tests/unit/test_privacy_audit.py` and
