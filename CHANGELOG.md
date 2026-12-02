@@ -259,6 +259,21 @@ Notable changes to Scout. Format loosely follows
   or an ignored exception's traceback prints only its type. Why it exists is
   under Fixed; what it covers is in `docs/DATA.md` § 4.
 
+- An end-to-end integration test of the whole graph: a scripted fake Parse
+  answer into a real filtered search on a Brindle index, over a synthetic
+  3,000-listing fixture in a schema the test owns and drops. The services are
+  built by `open_services`, as `scout ask` builds them, with only the model and
+  the encoder stood in for. It asserts that every returned listing satisfies
+  every filter, checked by a query of the test's own, at its true distance to
+  the semantic query Parse wrote; that a disjunction runs a branch per value and
+  merges them without losing or repeating a listing; that a query nothing
+  matches completes with no candidates, no exception and no warning logged; that
+  a real run's `--json` has the documented keys, is JSON-native, and under
+  `--redact` loses only the listing names, ids and search text; and that no
+  connection is opened through Python's socket module, where the Anthropic
+  SDK's HTTP client or a model download would open one. The database is reached
+  through libpq, below that module.
+
 ### Fixed
 
 - The bug-report template asked for `scout ask --json` as it is, which would
