@@ -80,8 +80,8 @@ class Filters(BaseModel):
     property_type_ids: tuple[LookupId, ...] = ()
 
     # --- price ---------------------------------------------------------------
-    # Nightly price in USD, as loaded. A listing with no price satisfies neither
-    # bound; see `null_excluding_columns` on a built plan.
+    # Nightly price in GBP, the currency of `price_gbp`. A listing with no price
+    # satisfies neither bound; see `null_excluding_columns` on a built plan.
     min_price: float | None = Field(default=None, ge=0.0)
     max_price: float | None = Field(default=None, ge=0.0)
 

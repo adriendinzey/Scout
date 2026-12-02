@@ -30,8 +30,10 @@ vector search with a trace you can read. **In:** the LLM boundary, which holds t
 backend protocol, the Anthropic client with its cacheable prefix, the
 deterministic fake, and usage and cost accounting, together with the
 filter-to-SQL mapping, the Parse node, and the Retrieve node, over a search path
-the agent's search tool is meant to reuse. **Not in:** the graph that wires them
-together, and `scout ask`.
+the agent's search tool is meant to reuse, plus the hand-written graph that wires
+them together behind `scout ask`, with a readable trace and a documented `--json`
+shape. **Not in:** an end-to-end integration test of the whole graph, which is the
+last piece of the milestone.
 *Exit: `scout ask` returns filtered results from Brindle for a real query.*
 
 ## M3: Agent tool loop ⬜ *(priority)*

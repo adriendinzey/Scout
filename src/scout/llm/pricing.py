@@ -12,6 +12,7 @@ date alongside any published number.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 RATES_VERIFIED_ON = "2026-09-17"
@@ -64,19 +65,41 @@ class UnknownModelError(KeyError):
     """Raised for a model with no published rate in this table."""
 
 
+# A pinned snapshot is its alias plus a release date: `claude-haiku-4-5` is
+# served as `claude-haiku-4-5-20251001`. Rates are published per model, not per
+# snapshot.
+_SNAPSHOT_DATE = re.compile(r"-\d{8}$")
+
+
+def rate_for(model: str) -> ModelRate:
+    """The published rate for ``model``, alias or dated snapshot.
+
+    A response names the model that served it, and for an alias that is the
+    dated snapshot rather than the alias the request sent. Keyed on the alias
+    alone, the table would fail to price every real response -- after the call
+    had already been billed. Only an exact snapshot suffix is stripped, so a
+    different model never borrows a neighbour's rate.
+
+    Raises:
+        UnknownModelError: if neither the ID nor its alias has a rate.
+    """
+    for candidate in (model, _SNAPSHOT_DATE.sub("", model)):
+        rate = RATES.get(candidate)
+        if rate is not None:
+            return rate
+    raise UnknownModelError(
+        f"no published rate for model {model!r}; add it to RATES "
+        f"(rates last verified {RATES_VERIFIED_ON})"
+    )
+
+
 def cost_usd(model: str, usage: Usage, *, batch: bool = False) -> float:
     """Cost of one call in USD.
 
     Raises UnknownModelError rather than guessing: a silently-zero cost would
     make the evaluation's spend column a lie.
     """
-    try:
-        rate = RATES[model]
-    except KeyError as exc:
-        raise UnknownModelError(
-            f"no published rate for model {model!r}; add it to RATES "
-            f"(rates last verified {RATES_VERIFIED_ON})"
-        ) from exc
+    rate = rate_for(model)
 
     per_token = 1_000_000.0
     total = (

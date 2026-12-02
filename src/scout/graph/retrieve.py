@@ -19,11 +19,25 @@ not run* raises instead, so the two are never confused.
 
 from __future__ import annotations
 
+from typing import Protocol
+
 from scout.graph.parse import ParseResult
-from scout.retrieval.search import Retriever, SearchResult
+from scout.retrieval.filters import Filters
+from scout.retrieval.search import SearchResult
 
 
-def retrieve(parsed: ParseResult, *, retriever: Retriever) -> SearchResult:
+class Searcher(Protocol):
+    """What the node needs from a retriever: one search, its attempt recorded.
+
+    `scout.retrieval.search.Retriever` is the real one. The graph takes this
+    rather than the class so a test can run the whole graph on a canned result,
+    with no pool, no encoder and no database behind it.
+    """
+
+    def search(self, filters: Filters, semantic_query: str) -> SearchResult: ...
+
+
+def retrieve(parsed: ParseResult, *, retriever: Searcher) -> SearchResult:
     """Search for what Parse understood, returning up to the candidate pool.
 
     Raises:

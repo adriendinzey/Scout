@@ -601,3 +601,211 @@ If `LANGSMITH_API_KEY` is set, traces are also sent to LangSmith. It is strictly
 optional: everything above works without it, no test depends on it, and it is the
 one path that sends query and listing text off the machine — so it stays off
 unless the key is present deliberately.
+
+### What `scout ask` prints
+
+`scout ask "<query>"` runs `parse → retrieve` (the agent loop and the fixed path
+replace the `retrieve → END` edge in M3) and prints the trace, then the
+candidates, closest first. The trace answers what Parse understood, what it could
+not express, what each search did, and how long it all took. It also flags
+anything that makes a result weaker than it looks: a condition checked after the
+scan, a capped fan-out, listings excluded for lacking a value, and a full
+candidate pool, which is the search's ceiling rather than a count of matches. An
+illustrative run, with invented listings:
+
+```
+Query:       quiet flat for two in Hackney or Islington under 150 a night with wifi
+Parsed:      neighbourhoods=[Hackney, Islington], room_types=[Entire home/apt], max_price=£150,
+             min_accommodates=2
+Semantic:    quiet flat
+Unsupported: "with wifi" (Scout has no filter for wifi)
+Attempt 1:   2 branches, 100 rows, 336 ms (embedding 75 ms; cold: the first search on this
+             connection)
+               neighbourhood=Hackney: 100 rows in 241 ms
+               neighbourhood=Islington: 100 rows in 18 ms
+             excludes listings with no price_gbp
+Results:     100 listings, closest first. 100 is the most one search returns, so more may match.
+             Showing 10; --json has all.
+
+   1   0.592  Bright flat by the park
+              £147/night · sleeps 2 · 1 bedroom · 4.90 from 62 reviews · Entire home/apt · Hackney
+   ...
+
+Took 1.2 s: parse 840 ms in 1 call, search 336 ms. 1,412 input + 96 output tokens, $0.0019
+Startup 5.8 s before that: the embedding model and the connection pool, loaded once per process.
+```
+
+The startup line is kept apart from the run's own time. A one-shot `scout ask`
+pays it on every call, and a long-lived process such as the evaluation harness
+pays it once, so folding it into the run would make neither number true. For the
+same reason, every `scout ask` search runs cold: a new process means a new
+connection, and that connection decodes the index first.
+
+It exits `0` when the run completes, including when the search returned
+nothing, since an empty result is a result. It exits `1` when the run cannot
+complete: the database or the index is missing, the encoder cannot load, Parse
+fails validation twice, the call to Claude fails, or a search cannot run. The
+reason goes to stderr, together with what the run had already spent at the API,
+and stdout stays empty. It exits `2` for a blank query, or for a mode or flag
+whose milestone has not landed: `--mode`, `--trace`, `--no-relax`, or
+`SCOUT_MODE=fixed`. The default `SCOUT_MODE=agent` is accepted, but until the
+agent loop lands every query runs `parse → retrieve`. It exits `130` when
+interrupted while the run is loading or running. Once the graph has started, the
+spend so far is reported as a floor, since a call in flight may have been billed
+without being recorded. It exits `141` when the reader closes the
+pipe before the output is written, as `| head` does, which is the code a process
+killed by `SIGPIPE` reports.
+
+A run that cannot finish is refused before anything loads or is billed. That
+covers the default `SCOUT_LLM_BACKEND=fake`, which answers only scripted calls,
+a missing `ANTHROPIC_API_KEY`, and a `SCOUT_MODEL_PARSE` with no published rate,
+whose calls would be billed and then could not be priced. Everything
+else a query needs is loaded before Parse runs, so a missing index or a missing
+embedding extra costs nothing at the API either.
+
+#### The `--json` shape
+
+`--json` prints the same run as a stable, public shape rather than the graph's
+internal state. The bug-report template asks for it and the evaluation harness
+reads it. `schema_version` changes whenever a key is removed or renamed or
+changes meaning. Adding a key does not change it. Lookups appear as names, never
+ids. Every filter field is present in every filter set, as `null` or `[]` when
+unconstrained, so a consumer reads the same keys from every run. Each
+candidate's coordinates are left out. Inside Airbnb offsets them so a listing
+cannot be pinpointed, and a pasted bug report is no place for them.
+`tests/unit/test_trace.py` fails if the example below and the real output
+disagree on any key.
+
+```json
+{
+  "schema_version": 1,
+  "scout_version": "0.0.1",
+  "query": "quiet flat for two in Hackney or Islington under 150 a night with wifi",
+  "parse": {
+    "filters": {
+      "neighbourhoods": ["Hackney", "Islington"],
+      "room_types": ["Entire home/apt"],
+      "property_types": [],
+      "min_price": null,
+      "max_price": 150.0,
+      "min_accommodates": 2,
+      "min_bedrooms": null,
+      "min_beds": null,
+      "min_bathrooms": null,
+      "max_minimum_nights": null,
+      "min_rating": null,
+      "min_location_score": null,
+      "min_reviews": null,
+      "instant_bookable": null,
+      "host_is_superhost": null,
+      "amenities": [],
+      "near": null
+    },
+    "semantic_query": "quiet flat",
+    "unsupported_constraints": [
+      {"constraint": "with wifi", "reason": "Scout has no filter for wifi"}
+    ],
+    "ungrounded": [
+      {"field": "amenities", "value": "Wifi"}
+    ],
+    "responses": [
+      {"raw_output": "{\"max_price\": 150, ...}", "error": null}
+    ],
+    "latency_ms": 840.2
+  },
+  "attempts": [
+    {
+      "filters": {
+        "neighbourhoods": ["Hackney", "Islington"],
+        "room_types": ["Entire home/apt"],
+        "property_types": [],
+        "min_price": null,
+        "max_price": 150.0,
+        "min_accommodates": 2,
+        "min_bedrooms": null,
+        "min_beds": null,
+        "min_bathrooms": null,
+        "max_minimum_nights": null,
+        "min_rating": null,
+        "min_location_score": null,
+        "min_reviews": null,
+        "instant_bookable": null,
+        "host_is_superhost": null,
+        "amenities": [],
+        "near": null
+      },
+      "semantic_query": "quiet flat",
+      "limit": 100,
+      "ef_search": 100,
+      "branches": [
+        {"branch": {"neighbourhood": "Hackney"}, "rows": 100, "latency_ms": 241.3},
+        {"branch": {"neighbourhood": "Islington"}, "rows": 100, "latency_ms": 18.0}
+      ],
+      "requested_branches": 2,
+      "fanout_capped": false,
+      "post_filter_columns": [],
+      "null_excluding_columns": ["price_gbp"],
+      "rows": 100,
+      "cold": true,
+      "embed_ms": 75.4,
+      "latency_ms": 336.1
+    }
+  ],
+  "candidates": [
+    {
+      "id": 4711,
+      "source_listing_id": 1234567,
+      "name": "Bright flat by the park",
+      "distance": 0.592,
+      "neighbourhood": "Hackney",
+      "room_type": "Entire home/apt",
+      "property_type": "Entire rental unit",
+      "price_gbp": 147.0,
+      "accommodates": 2,
+      "bedrooms": 1,
+      "beds": 1,
+      "bathrooms": 1.0,
+      "minimum_nights": 2,
+      "rating": 4.9,
+      "location_score": 4.8,
+      "number_of_reviews": 62,
+      "instant_bookable": null,
+      "host_is_superhost": false
+    }
+  ],
+  "tool_calls": [],
+  "stop_reason": null,
+  "usage": {
+    "calls": [
+      {
+        "label": "parse",
+        "model": "claude-haiku-4-5-20251001",
+        "input_tokens": 1412,
+        "output_tokens": 96,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_usd": 0.001892
+      }
+    ],
+    "input_tokens": 1412,
+    "output_tokens": 96,
+    "cache_read_tokens": 0,
+    "cache_write_tokens": 0,
+    "cost_usd": 0.001892
+  },
+  "elapsed_ms": 1204.7
+}
+```
+
+| Key | Meaning |
+|---|---|
+| `parse.ungrounded` | Names the model emitted that the vocabulary does not hold. Each one is also listed in `unsupported_constraints`, and none reaches SQL |
+| `parse.responses` | Every Parse call in order, with the model's raw output. The accepted call comes last, and a rejected one carries the `error` that was fed back to the model |
+| `attempts[].branches` | One entry per statement that ran. `branch` is the disjunction value the statement pinned, and is `{}` when there was nothing to fan out or the fan-out was capped |
+| `attempts[].rows` | Candidates after merging, deduplicating and truncating to `limit`. When it equals `limit`, the pool is full, and that is not a count of matches |
+| `attempts[].post_filter_columns` | Conditions checked after the ranked scan rather than inside it. A short result does not mean fewer listings match |
+| `attempts[].null_excluding_columns` | Nullable columns a condition was applied to. Listings with no value were excluded |
+| `attempts[].cold` | This attempt's first scan decoded the index on its connection. Compare latencies only between attempts that agree |
+| `candidates[].distance` | Cosine distance to the semantic query, where smaller is closer. `null` in any other candidate field means the source did not publish the value |
+| `tool_calls`, `stop_reason` | `[]` and `null` until the agent loop lands. The element shape of `tool_calls` is defined then |
+| `usage` | Every priced call, then the totals. All counts come from the API response, never from an estimate. A call's `model` is the one the API says served it, which for an alias such as `claude-haiku-4-5` is the dated snapshot |
