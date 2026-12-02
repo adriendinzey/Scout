@@ -650,6 +650,14 @@ def test_a_turn_of_thinking_alone_raises_rather_than_reading_as_an_empty_answer(
     assert caught.value.usage == Usage(input_tokens=900, output_tokens=60)
 
 
+def test_thinking_and_a_blank_text_block_is_still_an_empty_answer() -> None:
+    """A text block with nothing in it says nothing, whatever its type."""
+    message = sdk_message(content=[*THINKING_ONLY, SdkTextBlock(type="text", text="  \n")])
+
+    with pytest.raises(LlmEmptyResponseError, match="only thinking"):
+        to_response(message)
+
+
 def test_a_structured_turn_of_thinking_alone_is_a_missing_body() -> None:
     with pytest.raises(LlmSchemaError, match="empty body"):
         to_response(sdk_message(content=list(THINKING_ONLY)), response_schema=PRICE_SCHEMA)

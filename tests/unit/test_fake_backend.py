@@ -305,6 +305,13 @@ def test_a_turn_cut_short_while_thinking_names_why_it_stopped() -> None:
     assert not isinstance(caught.value, LlmEmptyResponseError)
 
 
+def test_thinking_and_a_blank_text_block_is_still_an_empty_answer() -> None:
+    backend = FakeBackend([FakeTurn(content=(*THINKING_ONLY, TextBlock("  ")))])
+
+    with pytest.raises(LlmEmptyResponseError, match="only thinking"):
+        backend.complete(ask())
+
+
 def test_a_structured_turn_of_thinking_alone_is_a_missing_body() -> None:
     """The schema path's own error, which a caller such as Parse may retry."""
     backend = FakeBackend([FakeTurn(content=THINKING_ONLY)])
@@ -340,6 +347,8 @@ def test_an_effort_level_for_a_model_not_listed_is_refused_as_the_real_backend_d
         backend.complete(request)
     assert not caught.value.retryable
     assert backend.pending == 1
+    # Unsent, as the real backend leaves it, so call counts agree between the two.
+    assert backend.calls == []
 
 
 def test_an_effort_level_for_a_model_that_takes_one_is_answered() -> None:

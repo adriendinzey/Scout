@@ -400,7 +400,7 @@ def require_an_answer(
             model=model,
             usage=usage,
         )
-    if not any(isinstance(block, (TextBlock, ToolUseBlock)) for block in content):
+    if not any(_is_an_answer(block) for block in content):
         if stop_reason not in FINISHED_STOP_REASONS:
             raise _cut_short(stop_reason, "while still thinking, before any answer", model, usage)
         raise LlmEmptyResponseError(
@@ -409,6 +409,13 @@ def require_an_answer(
             model=model,
             usage=usage,
         )
+
+
+def _is_an_answer(block: ContentBlock) -> bool:
+    """A tool call, or text with something in it: a blank text block says nothing."""
+    if isinstance(block, ToolUseBlock):
+        return True
+    return isinstance(block, TextBlock) and bool(block.text.strip())
 
 
 #: What a caller can do about a turn that stopped for each reason short of

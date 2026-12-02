@@ -162,12 +162,12 @@ much a model thinks is set by an optional effort level on the request, sent as
 `output_config.effort` beside the response format. With no level set no field is
 sent, because a model without effort levels rejects it. The boundary keeps the
 list of models that take one, and both backends refuse a level for any other
-before the call. Parse asks for `low` on every request, a
-constant rather than a setting: its output budget is sized for that level, and
-the API renders the level into the prompt, so one that moved could cost the
-cache. Its retry quotes the rejected answer in a new user turn rather than
-replaying it as an assistant turn, so the retry never carries a thinking block
-or an answer stripped of the thinking that produced it.
+before the call. Parse asks for `low` on every request to a model that takes
+a level, a constant rather than a setting: its output budget is sized for that
+level, and the API renders the level into the prompt, so one that moved could
+cost the cache. Its retry quotes the rejected answer in a new user turn rather
+than replaying it as an assistant turn, so the retry never carries a thinking
+block or an answer stripped of the thinking that produced it.
 
 ## 4. Retrieval
 

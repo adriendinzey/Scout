@@ -165,8 +165,10 @@ class FakeBackend:
 
     def complete(self, request: LlmRequest) -> LlmResponse:
         """Hand back the next scripted turn, applying the protocol's contract."""
-        self.calls.append(request)
+        # Before recording the call: the real backend refuses it unsent, so a
+        # test counting calls sees the same number against either.
         check_effort(request)
+        self.calls.append(request)
         turn = self._next_turn(request)
         if turn.error is not None:
             raise turn.error
