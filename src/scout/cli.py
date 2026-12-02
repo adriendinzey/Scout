@@ -41,7 +41,7 @@ from scout.data.load import LoadError, load_data
 from scout.data.migrate import MigrationError, run_migrations
 from scout.graph.parse import GroundingError, ParseError
 from scout.graph.state import RunResult
-from scout.graph.trace import LookupNames, render_trace, run_to_json
+from scout.graph.trace import LookupNames, redact_for_posting, render_trace, run_to_json
 from scout.llm import LlmError, UsageAccumulator, build_backend
 from scout.llm.pricing import UnknownModelError, rate_for
 from scout.retrieval.search import RetrievalError
@@ -257,6 +257,16 @@ def ask(
     json_output: Annotated[
         bool, typer.Option("--json", help="Print the run as JSON (documented, versioned shape).")
     ] = False,
+    redact: Annotated[
+        bool,
+        typer.Option(
+            "--redact",
+            help=(
+                "Leave out listing names and listing ids, for pasting into a public "
+                "issue or PR. Works with or without --json."
+            ),
+        ),
+    ] = False,
     trace: Annotated[
         bool,
         typer.Option("--trace", help="Print the step table: latency, tokens, and cost per step."),
@@ -365,9 +375,12 @@ def ask(
 
     names = LookupNames.from_grounding(services.grounding)
     if json_output:
-        _emit(json.dumps(run_to_json(result, names), indent=2, ensure_ascii=False))
+        document = run_to_json(result, names)
+        if redact:
+            document = redact_for_posting(document)
+        _emit(json.dumps(document, indent=2, ensure_ascii=False))
     else:
-        _emit(render_trace(result, names, startup_ms=startup_ms))
+        _emit(render_trace(result, names, startup_ms=startup_ms, redact=redact))
 
 
 @app.command()

@@ -29,14 +29,13 @@ from __future__ import annotations
 
 import ast
 import json
-import os
 import re
 import shutil
 import subprocess
-import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from datetime import date
 from pathlib import Path
+from types import MappingProxyType
 
 import pytest
 
@@ -49,12 +48,22 @@ from scout.data.document import NAME_PLACEHOLDER, ListingText, ReviewText, build
 # failure -- quieter than a scan that silently stops matching anything.
 from scout.data.load import _LISTING_COLUMNS, _REVIEW_COLUMNS
 from scout.data.parsers import DROPPED_PERSONAL_COLUMNS
-from scout.graph.parse import ParseResult
-from scout.graph.state import RunResult
-from scout.graph.trace import LookupNames, run_to_json
+from scout.graph.parse import ParseAttempt, ParseResult, UngroundedValue, UnsupportedConstraint
+from scout.graph.state import RunResult, ToolCall
+from scout.graph.trace import (
+    POSTABLE,
+    REDACTED_NAME,
+    Each,
+    LookupNames,
+    filters_to_json,
+    redact_for_posting,
+    render_trace,
+    run_to_json,
+)
+from scout.llm.pricing import Usage
 from scout.llm.usage import UsageAccumulator
-from scout.retrieval.filters import Filters
-from scout.retrieval.search import Candidate
+from scout.retrieval.filters import Filters, NearFilter
+from scout.retrieval.search import Attempt, BranchRun, Candidate
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC = REPO_ROOT / "src" / "scout"
@@ -542,7 +551,8 @@ class TestThePrivacyAffordancesSurviveAnEdit:
         # Verification output is pasted into a public PR body, so the same
         # listing-name rule as the bug report applies (docs/DATA.md section 4).
         assert "no listing names or listing ids pasted into this PR" in template
-        assert "remove listing names and listing ids" in template
+        assert "run it with `--redact`" in template
+        assert "(`scout ask --redact` leaves them out)" in template
 
     def test_the_bug_report_template_asks_reporters_not_to_paste_names(self) -> None:
         template = " ".join(BUG_TEMPLATE.read_text(encoding="utf-8").split())
@@ -551,138 +561,223 @@ class TestThePrivacyAffordancesSurviveAnEdit:
         assert "no listing ids, Airbnb's or Scout's" in template
         assert "Before you paste Scout's output anywhere below" in template
 
-    def test_the_bug_report_command_removes_what_docs_data_says_to(self) -> None:
-        """The template's `jq` command, applied to real `--json` output.
+    def test_the_bug_report_template_asks_for_redacted_output(self) -> None:
+        """The note, the trace field and the log field all ask for `--redact`.
 
-        Titles are host-written and some carry the host's name; Airbnb's
-        listing id leads back to the listing (docs/DATA.md section 4). The
-        command has to name fields the output really carries, under the key it
-        really uses: a renamed or moved field would leave it deleting nothing
-        while still looking right, so this reads the fields out of the template
-        and checks them against `run_to_json`, not against a copy.
+        The flag, not a command the reporter has to get right on their own
+        shell, is what keeps listing names and ids out of a public issue.
         """
         template = " ".join(BUG_TEMPLATE.read_text(encoding="utf-8").split())
-        # Every path needs its leading dot: `del(name)` is a jq error, and a
-        # reporter whose command fails may paste the raw output instead.
-        command = re.search(r"jq '\.(\w+) \|= map\(del\((\.\w+(?:, \.\w+)*)\)\)'", template)
-        assert command, "the bug-report template no longer gives a valid jq command"
-        list_key, deleted = command.group(1), command.group(2)
-        fields = {path.removeprefix(".") for path in deleted.split(", ")}
-        assert fields == {"name", "id", "source_listing_id"}
+        assert 'uv run scout ask "..." --json --redact' in template
+        assert "If I pasted `scout ask` output, I ran it with `--redact`" in template
+        assert template.count("--redact") >= 4
 
-        document = run_to_json(_one_candidate_run(), LookupNames(by_field={}))
-        # The commands clean only the candidates, so every other top-level key
-        # must be postable as it is. A new one -- an answer quoting titles, say --
-        # fails here until it is classified and, if need be, the commands grow.
-        assert set(document) == POSTABLE_TOP_LEVEL_KEYS
-        assert list_key in document, f"the output has no {list_key!r} list to clean"
-        (entry,) = document[list_key]
-        # Every key a candidate carries is classified: posted as is, or removed
-        # by the command. A new field fails here until someone decides which.
-        assert set(entry) == POSTABLE_CANDIDATE_KEYS | fields
-        # What the command does, applied to the whole document, so the name or
-        # id turning up in any other field this fixture fills also fails. A
-        # field it leaves empty (tool calls, today) is not covered here.
-        cleaned = {
-            **document,
-            list_key: [
-                {key: value for key, value in entry.items() if key not in fields}
-                for entry in document[list_key]
-            ],
-        }
-        posted = json.dumps(cleaned)
-        assert "Sarah" not in posted
-        assert "987654321" not in posted
-        assert "4711" not in posted
 
-    def test_the_bug_report_python_one_liner_removes_them_when_run(self) -> None:
-        """The cross-platform command, actually run on real `--json` output.
+class TestRedactionForPostingFailsClosed:
+    """What `scout ask --redact` keeps is built from one allowlist (docs/DATA.md section 4).
 
-        It is the route for anyone without jq or a POSIX shell, and a command
-        that errors is one a reporter skips before pasting the raw output.
+    Listing titles are host-written and some carry the host's first name; any
+    listing id leads back to the listing. Deleting the fields known today would
+    pass every test and then leak the first field added tomorrow -- a tool
+    call's listing id, an answer that quotes a title. So the redaction keeps only
+    what is listed, at every depth, and these tests attack it with output shaped
+    like the future.
+    """
+
+    def test_every_key_path_is_kept_except_the_ones_deliberately_removed(self) -> None:
+        """Failing closed is safe but quiet: an unclassified key just vanishes.
+
+        So the paths a fully populated document loses must be exactly these. A
+        key added anywhere in `run_to_json` lands in the difference and fails
+        here, and whoever added it decides whether it may be posted.
         """
-        template = " ".join(BUG_TEMPLATE.read_text(encoding="utf-8").split())
-        one_liner = re.search(r'python -c "([^"]*)"', template)
-        assert one_liner, "the bug-report template no longer gives the Python command"
-        document = run_to_json(_one_candidate_run(), LookupNames(by_field={}))
+        document = run_to_json(_hostile_run(), NO_NAMES)
 
-        # Scout writes UTF-8 whatever the locale. The reader may not: a Windows
-        # code page cannot decode an emoji, so this runs under cp1252 with one
-        # in the title, as a Windows pipe would.
-        expected = {
-            **document,
-            "candidates": [
-                {k: v for k, v in c.items() if k not in {"name", "id", "source_listing_id"}}
-                for c in document["candidates"]
-            ],
+        lost = _key_paths(document) - _key_paths(redact_for_posting(document))
+
+        assert lost == {
+            # The listing's host-written title, and both of its ids.
+            "candidates[].name",
+            "candidates[].id",
+            "candidates[].source_listing_id",
+            # A point, and around a listing, that listing's point. The radius
+            # and whether there was a `near` at all are kept.
+            "attempts[].filters.near.latitude",
+            "attempts[].filters.near.longitude",
+            # The agent's own words, written after it has read titles.
+            "attempts[].semantic_query",
+            "tool_calls[].arguments.semantic_query",
+            "tool_calls[].arguments.near.latitude",
+            "tool_calls[].arguments.near.longitude",
+            # Whatever a tool names it, a listing id is not posted.
+            "tool_calls[].arguments.listing_id",
         }
-        payload = json.dumps(document, ensure_ascii=False).encode("utf-8")
-        # Windows PowerShell with `$OutputEncoding` set to UTF-8 prepends a
-        # byte-order mark to what it pipes into a native program.
-        for label, piped in (("plain", payload), ("with a BOM", b"\xef\xbb\xbf" + payload)):
-            ran = subprocess.run(  # noqa: S603 -- the interpreter running these tests
-                [sys.executable, "-c", one_liner.group(1)],
-                input=piped,
-                capture_output=True,
-                env={**os.environ, "PYTHONIOENCODING": "cp1252"},
-                check=False,
-            )
-            assert ran.returncode == 0, f"{label}: {ran.stderr.decode(errors='replace')}"
-            out = ran.stdout.decode("ascii")
 
-            assert "Sarah" not in out, label
-            assert "987654321" not in out, label
-            assert "4711" not in out, label
-            assert json.loads(out) == expected, label
+    def test_no_name_or_id_survives_in_the_posted_text(self) -> None:
+        posted = json.dumps(redact_for_posting(run_to_json(_hostile_run(), NO_NAMES)))
+
+        assert HOST_NAME not in posted
+        assert str(AIRBNB_ID) not in posted
+        assert str(SCOUT_ID) not in posted
+
+    def test_what_a_bug_report_needs_is_kept_unchanged(self) -> None:
+        document = run_to_json(_hostile_run(), NO_NAMES)
+
+        redacted = redact_for_posting(document)
+
+        assert redacted["redacted"] is True
+        assert redacted["query"] == document["query"]
+        assert redacted["usage"] == document["usage"]
+        assert redacted["parse"]["responses"] == document["parse"]["responses"]
+        assert redacted["attempts"][0]["branches"] == document["attempts"][0]["branches"]
+        assert redacted["candidates"][0]["price_gbp"] == document["candidates"][0]["price_gbp"]
+        assert redacted["tool_calls"] == [
+            {"name": "get_listing", "arguments": {"max_price": 150, "near": {"radius_km": 1}}}
+        ]
+        assert redacted["attempts"][0]["filters"]["near"] == {"radius_km": 0.5}
+        assert redacted["parse"]["filters"]["near"] is None
+
+    def test_fields_nobody_has_classified_yet_are_left_out(self) -> None:
+        # Shaped like output that does not exist yet: a cited answer, a listing
+        # description, a tool call's result, per-attempt result ids, a call
+        # recorded in an unexpected shape, and a filter value that is not flat.
+        future = run_to_json(_hostile_run(), NO_NAMES)
+        future["answer"] = f"{HOST_NAME}'s cosy flat is the closest match"
+        future["candidates"][0]["description"] = f"Hi, I'm {HOST_NAME}"
+        future["tool_calls"][0]["result"] = {"name": f"{HOST_NAME}'s cosy flat"}
+        future["tool_calls"].append(["get_reviews", {"listing_id": AIRBNB_ID}])
+        future["attempts"][0]["result_ids"] = [AIRBNB_ID]
+        future["attempts"][0]["filters"]["max_price"] = {"from_listing": AIRBNB_ID}
+        future["attempts"][0]["filters"]["amenities"] = [{"listing_id": AIRBNB_ID}]
+        future["parse"]["responses"].append("not an object")
+
+        redacted = redact_for_posting(future)
+
+        posted = json.dumps(redacted, ensure_ascii=False)
+        assert HOST_NAME not in posted
+        assert str(AIRBNB_ID) not in posted
+        assert "answer" not in redacted
+        # An item of the wrong shape keeps its place as a null, so positions hold.
+        assert redacted["tool_calls"][1] is None
+        assert redacted["parse"]["responses"][-1] is None
+        assert "max_price" not in redacted["attempts"][0]["filters"]
+        # A list leaf is kept only if every item is flat.
+        assert "amenities" not in redacted["attempts"][0]["filters"]
+
+    def test_the_redacted_document_shares_nothing_with_the_original(self) -> None:
+        document = run_to_json(_hostile_run(), NO_NAMES)
+        before = json.dumps(document)
+
+        redacted = redact_for_posting(document)
+        redacted["parse"]["responses"].clear()
+        redacted["candidates"][0]["price_gbp"] = 0
+
+        assert json.dumps(document) == before
+
+    def test_nothing_that_names_or_identifies_a_listing_is_ever_allowed(self) -> None:
+        allowed = _allowlisted_keys(POSTABLE)
+        for identifier in (
+            "id",
+            "source_listing_id",
+            "listing_id",
+            "description",
+            "latitude",
+            "longitude",
+        ):
+            assert identifier not in allowed, identifier
+        # "name" is allowed in exactly one place: which tool a call was.
+        assert _paths_named(POSTABLE, "name") == {"tool_calls[].name"}
+
+    def test_a_new_filter_is_not_posted_until_it_is_classified(self) -> None:
+        """The filter allowlist is written out, not derived from `Filters`.
+
+        Derived, a filter added later -- say, one naming a listing to search
+        near -- would be posted in three places without anyone deciding to.
+        """
+        postable = POSTABLE["parse"]
+        assert isinstance(postable, Mapping)
+        assert set(filters_to_json(Filters(), NO_NAMES)) == set(
+            postable["filters"]  # type: ignore[arg-type]
+        )
+
+    def test_tool_arguments_cover_the_filter_vocabulary(self) -> None:
+        # A filter the agent changed is the most useful thing in a bug report,
+        # so every one is kept (a `near` filter without its point).
+        filters = set(filters_to_json(Filters(), NO_NAMES))
+        arguments = POSTABLE["tool_calls"]
+        assert isinstance(arguments, Each)
+        assert isinstance(arguments.spec, Mapping)
+        assert filters <= set(arguments.spec["arguments"])  # type: ignore[arg-type]
+
+    def test_a_redacted_trace_names_and_identifies_no_listing(self) -> None:
+        """The human trace is drawn by code, not built from the allowlist.
+
+        So it cannot fail closed by construction. This is its tripwire: the
+        run carries a tool call by listing id and an attempt, and a section
+        added to the trace that prints either without honouring `redact` --
+        the agent loop's tool calls, say -- fails here.
+        """
+        text = render_trace(_hostile_run(), NO_NAMES, redact=True)
+
+        assert HOST_NAME not in text
+        assert str(AIRBNB_ID) not in text
+        assert str(SCOUT_ID) not in text
+        assert "51.5432" not in text  # the attempt's point
+        assert "51.6789" not in text  # the tool call's point
+        assert "near=(point removed) within 0.5 km" in " ".join(text.split())
+        assert REDACTED_NAME in text
+        assert HOST_NAME in render_trace(_hostile_run(), NO_NAMES)
 
 
-#: Top-level `--json` keys a public bug report may carry as they are: the
-#: user's own query, Parse's reading of it, the search records, and the spend.
-#: `candidates` is postable only after the template's commands have cleaned it.
-POSTABLE_TOP_LEVEL_KEYS = frozenset(
-    {
-        "schema_version",
-        "scout_version",
-        "query",
-        "parse",
-        "attempts",
-        "candidates",
-        "tool_calls",
-        "stop_reason",
-        "usage",
-        "elapsed_ms",
-    }
-)
-
-#: Candidate keys a public bug report may carry as they are. Everything else
-#: `run_to_json` emits must be removed by the template's commands.
-POSTABLE_CANDIDATE_KEYS = frozenset(
-    {
-        "distance",
-        "neighbourhood",
-        "room_type",
-        "property_type",
-        "price_gbp",
-        "accommodates",
-        "bedrooms",
-        "beds",
-        "bathrooms",
-        "minimum_nights",
-        "rating",
-        "location_score",
-        "number_of_reviews",
-        "instant_bookable",
-        "host_is_superhost",
-    }
-)
+HOST_NAME = "Sarah"
+AIRBNB_ID = 987654321
+SCOUT_ID = 4711
+NO_NAMES = LookupNames(by_field={})
 
 
-def _one_candidate_run() -> RunResult:
-    """A finished run with one listing whose title carries a host's name."""
+def _key_paths(node: object, prefix: str = "") -> set[str]:
+    """Every key path in a JSON document, list positions collapsed to `[]`."""
+    paths: set[str] = set()
+    if isinstance(node, Mapping):
+        for key, value in node.items():
+            path = f"{prefix}.{key}" if prefix else str(key)
+            paths |= {path} | _key_paths(value, path)
+    elif isinstance(node, list):
+        for item in node:
+            paths |= _key_paths(item, f"{prefix}[]")
+    return paths
+
+
+def _allowlisted_keys(spec: object) -> set[str]:
+    if isinstance(spec, Each):
+        return _allowlisted_keys(spec.spec)
+    if isinstance(spec, Mapping):
+        keys = set(spec)
+        for value in spec.values():
+            keys |= _allowlisted_keys(value)
+        return keys
+    return set()
+
+
+def _paths_named(spec: object, name: str, prefix: str = "") -> set[str]:
+    if isinstance(spec, Each):
+        return _paths_named(spec.spec, name, f"{prefix}[]")
+    found: set[str] = set()
+    if isinstance(spec, Mapping):
+        for key, value in spec.items():
+            path = f"{prefix}.{key}" if prefix else key
+            if key == name:
+                found.add(path)
+            found |= _paths_named(value, name, path)
+    return found
+
+
+def _hostile_run() -> RunResult:
+    """A fully populated run: a title naming its host, ids, an attempt, a tool call by id."""
     listing = Candidate(
-        id=4711,
-        source_listing_id=987654321,
-        name="\U0001f3e0 Sarah's cosy flat by \u0141\u00f3d\u017a park",
+        id=SCOUT_ID,
+        source_listing_id=AIRBNB_ID,
+        name=f"\U0001f3e0 {HOST_NAME}'s cosy flat by \u0141\u00f3d\u017a park",
         distance=0.5,
         neighbourhood="Hackney",
         room_type="Entire home/apt",
@@ -701,17 +796,51 @@ def _one_candidate_run() -> RunResult:
         instant_bookable=None,
         host_is_superhost=False,
     )
-    parsed = ParseResult(
-        filters=Filters(), semantic_query="cosy flat", unsupported_constraints=(), ungrounded=()
+    filters = Filters(neighbourhood_ids=(7,), max_price=150)
+    around_the_listing = filters.model_copy(
+        update={"near": NearFilter(latitude=51.54321, longitude=-0.0612, radius_km=0.5)}
     )
+    parsed = ParseResult(
+        filters=filters,
+        semantic_query="cosy flat",
+        unsupported_constraints=(UnsupportedConstraint(constraint="wifi", reason="no filter"),),
+        ungrounded=(UngroundedValue("amenities", "Wifi"),),
+        attempts=(ParseAttempt(raw_output='{"max_price": 150}'),),
+    )
+    attempt = Attempt(
+        filters=around_the_listing,
+        semantic_query=f"more like {HOST_NAME}'s cosy flat",
+        limit=100,
+        ef_search=100,
+        branches=(BranchRun(MappingProxyType({"neighbourhood_ids": 7}), 1, 3.0),),
+        requested_branches=1,
+        fanout_capped=False,
+        post_filter_columns=(),
+        null_excluding_columns=("price_gbp",),
+        rows=1,
+        cold=False,
+        embed_ms=1.0,
+        latency_ms=5.0,
+    )
+    lookup = ToolCall(
+        name="get_listing",
+        arguments={
+            "listing_id": AIRBNB_ID,
+            "max_price": 150,
+            "semantic_query": f"near {HOST_NAME}'s flat",
+            "near": {"latitude": 51.6789, "longitude": -0.2345, "radius_km": 1},
+        },
+    )
+    usage = UsageAccumulator()
+    usage.record_usage("parse", "claude-haiku-4-5", Usage(input_tokens=10, output_tokens=5))
     return RunResult(
         query="cosy flat",
         parsed=parsed,
         candidates=(listing,),
-        attempts=(),
-        tool_calls=(),
+        attempts=(attempt,),
+        tool_calls=(lookup,),
         stop_reason=None,
-        usage=UsageAccumulator(),
+        usage=usage,
         parse_ms=0.0,
         elapsed_ms=0.0,
     )

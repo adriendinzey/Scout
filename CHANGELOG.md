@@ -250,6 +250,10 @@ Notable changes to Scout. Format loosely follows
   could not finish is refused before anything loads or is billed: the default
   fake backend, a missing API key, or a parse model with no published rate.
 
+- `scout ask --redact`, for output pasted into a public issue or PR: listing
+  names, listing ids and coordinates left out of the trace and the JSON, which
+  is built from an allowlist that fails closed. Details under Fixed.
+
 ### Fixed
 
 - The bug-report template asked for `scout ask --json` as it is, which would
@@ -258,12 +262,20 @@ Notable changes to Scout. Format loosely follows
   listings carry the host's first name in the title (counting individual hosts,
   `docs/DATA.md` § 4). Airbnb's id leads straight back to the listing, and so,
   given the snapshot date, does Scout's own, which follows the same order on a
-  fresh load. The bug-report and PR templates now ask for names and both ids to
-  be removed. The bug-report template gives a `jq` command and a Python
-  one-liner that remove them. The privacy audit checks the `jq` command's fields
-  against real `--json` output and runs the one-liner on it. DATA.md § 4 records
-  the decision: titles are shown in the terminal and kept out of anything posted
-  publicly, which keeps names out of the issue but is not anonymisation.
+  fresh load. `scout ask --redact` now leaves names and both ids out of the
+  trace and the JSON, and the bug-report and PR templates ask for it. The JSON
+  redaction is built from one allowlist over the whole document, so it fails
+  closed. A key the output gains later, at any depth (a tool call's listing id,
+  an answer quoting a title), is left out until it is classified, as are values
+  of unexpected shapes, coordinates, and search text the agent writes after
+  reading titles. The privacy audit attacks it with exactly that output. The
+  plain trace leaves out names and coordinates, and a test guards it against a
+  run carrying all three kinds of identifying data. An earlier version of this
+  fix gave reporters `jq` and Python commands that deleted the known fields;
+  they would have passed the agent loop's listing ids straight through. DATA.md
+  § 4 records the decision: titles are shown in the terminal and kept out of
+  anything posted publicly, which keeps names out of the issue but is not
+  anonymisation.
 - A real response could not be priced. The API names the snapshot that served
   a request, `claude-haiku-4-5-20251001` for a request sent to the
   `claude-haiku-4-5` alias, and the rate table was keyed on aliases alone. So

@@ -196,6 +196,41 @@ def test_json_keeps_the_pound_sign_and_accents_readable(monkeypatch: pytest.Monk
     assert "café near the canal under £150" in result.stdout
 
 
+def test_redact_leaves_listing_names_and_ids_out_of_json(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install(monkeypatch)
+
+    result = ask(QUERY, "--json", "--redact")
+
+    assert result.exit_code == 0, result.output
+    document = json.loads(result.stdout)
+    assert document["redacted"] is True
+    assert "Listing " not in result.stdout
+    for candidate in document["candidates"]:
+        assert not {"name", "id", "source_listing_id"} & set(candidate)
+        assert candidate["price_gbp"] == 120.0
+
+
+def test_redact_leaves_listing_names_out_of_the_trace(monkeypatch: pytest.MonkeyPatch) -> None:
+    install(monkeypatch)
+
+    result = ask(QUERY, "--redact")
+
+    assert result.exit_code == 0, result.output
+    assert "Listing " not in result.stdout
+    assert result.stdout.count("(name removed)") == 2
+    assert "Parsed:" in result.stdout
+
+
+def test_without_redact_the_json_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    install(monkeypatch)
+
+    result = ask(QUERY, "--json")
+
+    assert json.loads(result.stdout)["redacted"] is False
+
+
 def test_no_match_is_a_completed_run(monkeypatch: pytest.MonkeyPatch) -> None:
     install(monkeypatch, searcher=StubSearcher(rows=0))
 
