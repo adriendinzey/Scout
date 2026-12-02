@@ -18,8 +18,8 @@
 <!-- Paste the actual command output. "Should work" is not verification.
      Before pasting Scout's output, remove listing names and listing ids, both
      Airbnb's `source_listing_id` and Scout's `id`: hosts write the names, some
-     sign them with their own first name, and either id leads back to the
-     listing. See docs/DATA.md § 4. -->
+     sign them with their own first name, Airbnb's id leads back to the
+     listing, and Scout's comes close to the same lookup. See docs/DATA.md § 4. -->
 
 ## Checklist
 

@@ -203,8 +203,9 @@ text. It is not anonymisation.** A listing's remaining fields (neighbourhood,
 price, rooms, rating, review count) usually match a single row of the public
 Inside Airbnb file for the stated snapshot. The listing itself is public data,
 so anyone who deliberately re-identifies it learns what is already published.
-What the template prevents is a host's name, or a one-step path to it, showing
-up in a public issue for anyone skimming it. A redaction that removed the
+What the template asks reporters to keep out is a host's name, or a one-step
+path to it, in a public issue for anyone skimming it. It asks, and the required
+checkbox is the reporter's own word: nothing can enforce what a person pastes. A redaction that removed the
 details as well would leave a bug report with nothing to debug.
 Descriptions are not displayed anywhere yet, and the first feature that shows
 one, such as the cited answer, revisits this for them.
@@ -318,6 +319,13 @@ Each of these needs the thing it would test, and none of them exists yet.
 - **No personal name reaches the run store**, and **no API key appears in a
   run's stored settings snapshot**. The run store owns both; there is no
   `runs` table and no stored snapshot to assert against today.
+- **`tool_calls` in `scout ask --json` carries no listing id.** The bug-report
+  template's commands clean only `candidates`, and the audit allows
+  `tool_calls` as a top-level key because it is always empty today. The agent
+  loop fills it, and `get_listing` and `get_reviews` take a listing id, so the
+  loop has to extend both commands and the audit's allowlist to its entries
+  before any trace with tool calls is posted. Raised by the independent review
+  of #78.
 
 If you find personal data stored anywhere in Scout, that is a **bug with priority
 over feature work**, not a cleanup task.
