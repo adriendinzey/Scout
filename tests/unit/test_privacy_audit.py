@@ -648,6 +648,7 @@ class TestRedactionForPostingFailsClosed:
         future["tool_calls"].append(["get_reviews", {"listing_id": AIRBNB_ID}])
         future["attempts"][0]["result_ids"] = [AIRBNB_ID]
         future["attempts"][0]["filters"]["max_price"] = {"from_listing": AIRBNB_ID}
+        future["attempts"][0]["filters"]["amenities"] = [{"listing_id": AIRBNB_ID}]
         future["parse"]["responses"].append("not an object")
 
         redacted = redact_for_posting(future)
@@ -660,6 +661,8 @@ class TestRedactionForPostingFailsClosed:
         assert redacted["tool_calls"][1] is None
         assert redacted["parse"]["responses"][-1] is None
         assert "max_price" not in redacted["attempts"][0]["filters"]
+        # A list leaf is kept only if every item is flat.
+        assert "amenities" not in redacted["attempts"][0]["filters"]
 
     def test_the_redacted_document_shares_nothing_with_the_original(self) -> None:
         document = run_to_json(_hostile_run(), NO_NAMES)
@@ -719,7 +722,8 @@ class TestRedactionForPostingFailsClosed:
         assert HOST_NAME not in text
         assert str(AIRBNB_ID) not in text
         assert str(SCOUT_ID) not in text
-        assert "51.5432" not in text
+        assert "51.5432" not in text  # the attempt's point
+        assert "51.6789" not in text  # the tool call's point
         assert "near=(point removed) within 0.5 km" in " ".join(text.split())
         assert REDACTED_NAME in text
         assert HOST_NAME in render_trace(_hostile_run(), NO_NAMES)
@@ -824,7 +828,7 @@ def _hostile_run() -> RunResult:
             "listing_id": AIRBNB_ID,
             "max_price": 150,
             "semantic_query": f"near {HOST_NAME}'s flat",
-            "near": {"latitude": 51.5, "longitude": -0.1, "radius_km": 1},
+            "near": {"latitude": 51.6789, "longitude": -0.2345, "radius_km": 1},
         },
     )
     usage = UsageAccumulator()

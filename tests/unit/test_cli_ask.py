@@ -206,7 +206,7 @@ def test_redact_leaves_listing_names_and_ids_out_of_json(
     assert result.exit_code == 0, result.output
     document = json.loads(result.stdout)
     assert document["redacted"] is True
-    assert "Listing 1" not in result.stdout
+    assert "Listing " not in result.stdout
     for candidate in document["candidates"]:
         assert not {"name", "id", "source_listing_id"} & set(candidate)
         assert candidate["price_gbp"] == 120.0
@@ -218,8 +218,8 @@ def test_redact_leaves_listing_names_out_of_the_trace(monkeypatch: pytest.Monkey
     result = ask(QUERY, "--redact")
 
     assert result.exit_code == 0, result.output
-    assert "Listing 1" not in result.stdout
-    assert "(name removed)" in result.stdout
+    assert "Listing " not in result.stdout
+    assert result.stdout.count("(name removed)") == 2
     assert "Parsed:" in result.stdout
 
 

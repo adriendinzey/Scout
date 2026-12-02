@@ -18,7 +18,9 @@
 <!-- Paste the actual command output. "Should work" is not verification.
      Before pasting `scout ask` output, run it with `--redact`: it leaves out
      listing names, which hosts write and some sign with their own first name,
-     and listing ids, which lead back to the listing. See docs/DATA.md § 4. -->
+     and listing ids, which lead back to the listing. Error messages are not
+     redacted, so read them first, and redaction is not anonymisation: what
+     remains can be matched against the public data. See docs/DATA.md § 4. -->
 
 ## Checklist
 

@@ -250,6 +250,10 @@ Notable changes to Scout. Format loosely follows
   could not finish is refused before anything loads or is billed: the default
   fake backend, a missing API key, or a parse model with no published rate.
 
+- `scout ask --redact`, for output pasted into a public issue or PR: listing
+  names, listing ids and coordinates left out of the trace and the JSON, which
+  is built from an allowlist that fails closed. Details under Fixed.
+
 ### Fixed
 
 - The bug-report template asked for `scout ask --json` as it is, which would

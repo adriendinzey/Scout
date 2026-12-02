@@ -201,18 +201,22 @@ a title -- is left out until someone decides it is safe to post, and so is a
 value of a shape the allowlist does not expect. Search text in an attempt or a
 tool call is left out too, because in the agent loop the agent writes it after
 reading titles (Parse's, which never sees a listing, is kept), and so is every
-coordinate: a `near` filter keeps only its radius. The plain trace cannot fail
-closed the same way, because it is drawn by code rather than built from the
-allowlist. With `--redact` it leaves out listing names and a `near` filter's
-point, and it prints no ids either way. A test renders it for a run carrying a
-title with a host's name, a search around a listing's point and a tool call by
-listing id, so a section that prints any of them without honouring `--redact`
-fails. Error messages on stderr are not redacted, and some quote the search
-text; the bug-report template says so. What remains -- each candidate's rank,
-distance and price, the filters and every attempt -- is what a bug report needs.
-Two templates ask for Scout's output to be posted in public, and both ask for
-`--redact`: the bug-report template, in a note at its top, in its trace and log
-fields, and in its privacy checkbox; and the PR template, where verification
+coordinate: a `near` filter keeps only its radius. Values under a kept key are
+kept as written. A tool call's filter arguments are the agent's own, recorded
+before the tool grounds them against the vocabulary, so an agent that wrote a
+listing's name into a neighbourhood list would get it through; a loop that
+records the grounded arguments instead closes that last path. The plain trace
+cannot fail closed the same way, because it is drawn by code rather than built
+from the allowlist. With `--redact` it leaves out listing names and a `near`
+filter's point, and it prints no ids either way. A test renders it for a run
+carrying a title with a host's name, a search around a listing's point and a
+tool call by listing id, so a section that prints any of them without honouring
+`--redact` fails. Error messages on stderr are not redacted, and some quote the
+search text; the bug-report template says so. What remains -- each candidate's
+rank, distance and price, the filters and every attempt -- is what a bug report
+needs. Two templates ask for Scout's output to be posted in public, and both ask
+for `--redact`: the bug-report template, in a note at its top, in its trace and
+log fields, and in its privacy checkbox; and the PR template, where verification
 output is pasted, in its instructions and its privacy checkbox. **This keeps
 names and identifiers out of the issue text. It is not anonymisation.** A
 listing's remaining fields (neighbourhood, price, rooms, rating, review count)
