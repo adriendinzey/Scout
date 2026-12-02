@@ -252,6 +252,18 @@ Notable changes to Scout. Format loosely follows
 
 ### Fixed
 
+- The bug-report template asked for `scout ask --json` as it is, which would
+  have carried up to `candidate_pool` (100 by default) host-written listing
+  titles into a public issue, along with every listing's ids. 0.58% of all
+  listings carry the host's first name in the title (counting individual hosts,
+  `docs/DATA.md` § 4). Airbnb's id leads straight back to the listing, and so,
+  given the snapshot date, does Scout's own, which follows the same order on a
+  fresh load. The bug-report and PR templates now ask for names and both ids to
+  be removed. The bug-report template gives a `jq` command and a Python
+  one-liner that remove them. The privacy audit checks the `jq` command's fields
+  against real `--json` output and runs the one-liner on it. DATA.md § 4 records
+  the decision: titles are shown in the terminal and kept out of anything posted
+  publicly, which keeps names out of the issue but is not anonymisation.
 - A real response could not be priced. The API names the snapshot that served
   a request, `claude-haiku-4-5-20251001` for a request sent to the
   `claude-haiku-4-5` alias, and the rate table was keyed on aliases alone. So

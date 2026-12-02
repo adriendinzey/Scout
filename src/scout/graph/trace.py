@@ -7,11 +7,17 @@ weaker than it looks: a condition applied after the scan, a capped fan-out,
 listings excluded for a missing value.
 
 The JSON is a **stable public shape**, not a dump of the state. The bug-report
-template asks for it and the evaluation harness reads it, so it changes only
+template asks for it and the evaluation harness will read it, so it changes only
 with :data:`SCHEMA_VERSION`, and ``docs/ARCHITECTURE.md`` documents it. It
 names lookups rather than carrying their ids, and it leaves out each listing's
 coordinates, which are an offset area rather than an address and have no place
-in a pasted bug report.
+in a pasted bug report. The template has reporters remove each candidate's
+``name``, ``id`` and ``source_listing_id`` too (``docs/DATA.md`` § 4). The privacy
+audit holds the candidate keys to an allowlist, so a candidate field added here
+fails until it is classified: safe to post, or added to the template's
+commands. The audit holds the top-level keys to an allowlist the same way, so
+a new one, such as an answer that quotes titles, fails until it is classified
+too.
 
 Both are pure functions of a :class:`~scout.graph.state.RunResult`, so neither
 needs a database or a model to test.
