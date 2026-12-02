@@ -220,28 +220,31 @@ step that failed and the error's type, never its text, because the text can
 quote the query, the search text or a value the database rejected. That holds
 for errors nobody anticipated as well, from reading the settings to printing the
 output: one no handler expects still ends the command non-zero, with its type
-alone. For the whole command, setup and output included, log output and Python
-warnings are withheld (cleanup warnings too), and the tracebacks Python prints
-for a background thread or an exception it had to ignore print only the error's
-type, so the guarantee does not depend on what every future log call prints. A
-library writing to stderr directly is outside it; the embedding model's progress
-bar is the one today, and it carries no listing. A rerun without the flag shows
-all of it locally. What remains -- each candidate's rank, distance and price,
-the filters and every attempt -- is what a bug report needs. Two templates ask
-for Scout's output to be posted in public, and both ask for `--redact`: the
-bug-report template, in a note at its top, in its trace and log fields, and in
-its privacy checkbox; and the PR template, where verification output is pasted,
-in its instructions and its privacy checkbox. **This keeps names and identifiers
-out of the issue text. It is not anonymisation.** A listing's remaining fields
-(neighbourhood, price, rooms, rating, review count) usually match a single row
-of the public Inside Airbnb file for the stated snapshot. The listing itself is
-public data, so anyone who deliberately re-identifies it learns what is already
-published. What the templates ask contributors to keep out is a host's name, or
-a one-step path to it, in a public issue or PR for anyone skimming it. They ask,
-and the required checkbox is the poster's own word: nothing can enforce what a
-person pastes, and a trace run without `--redact` still names listings. A
-redaction that removed the details as well would leave a bug report with nothing
-to debug.
+alone. While the command runs, setup and output included, log output at every
+level and Python warnings are withheld (cleanup warnings too), and the
+tracebacks Python prints for a background thread or an exception it had to
+ignore print only the error's type, so the guarantee does not depend on what
+every future log call prints. Outside it: a library writing to stderr directly
+(the embedding model's progress bar is the one today, and it carries no
+listing), a `SystemExit` raised with a message, and anything Python prints after
+the command has returned, such as a thread still running or an object whose
+clean-up fails at shutdown. Scout does none of these with listing text today. A
+rerun without the flag shows all of it locally. What remains -- each candidate's
+rank, distance and price, the filters and every attempt -- is what a bug report
+needs. Two templates ask for Scout's output to be posted in public, and both ask
+for `--redact`: the bug-report template, in a note at its top, in its trace and
+log fields, and in its privacy checkbox; and the PR template, where verification
+output is pasted, in its instructions and its privacy checkbox. **This keeps
+names and identifiers out of the issue text. It is not anonymisation.** A
+listing's remaining fields (neighbourhood, price, rooms, rating, review count)
+usually match a single row of the public Inside Airbnb file for the stated
+snapshot. The listing itself is public data, so anyone who deliberately
+re-identifies it learns what is already published. What the templates ask
+contributors to keep out is a host's name, or a one-step path to it, in a public
+issue or PR for anyone skimming it. They ask, and the required checkbox is the
+poster's own word: nothing can enforce what a person pastes, and a trace run
+without `--redact` still names listings. A redaction that removed the details as
+well would leave a bug report with nothing to debug.
 Descriptions are not displayed anywhere yet, and the first feature that shows
 one, such as the cited answer, revisits this for them.
 

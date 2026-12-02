@@ -773,17 +773,98 @@ def test_redact_withholds_background_and_ignored_exception_text(
         worker = threading.Thread(target=_raise_planted)
         worker.start()
         worker.join()
+        quitter = threading.Thread(target=sys.exit, args=(f"quit {PLANTED_TITLE}",))
+        quitter.start()
+        quitter.join()
         haunted = _Haunted()
         del haunted
         return real_render(*args, **kwargs)
 
     monkeypatch.setattr(cli, "render_trace", render_with_side_failures)
-    before = (threading.excepthook, sys.unraisablehook)
+    # Sentinels, not whatever is installed now: pytest installs its own hooks
+    # for the session, and comparing against those could not tell a hook this
+    # command failed to restore from one an earlier test left behind.
+    thread_hook, unraisable_hook = _sentinel_hook(), _sentinel_hook()
+    monkeypatch.setattr(threading, "excepthook", thread_hook)
+    monkeypatch.setattr(sys, "unraisablehook", unraisable_hook)
 
     result = ask(QUERY, "--redact")
 
     assert result.exit_code == 0, result.output
     assert "ValueError in a background thread (details withheld under --redact)" in result.stderr
     assert "ValueError ignored (details withheld under --redact)" in result.stderr
+    # A thread ending with SystemExit is not an error, as Python's own hook agrees.
+    assert "SystemExit" not in result.stderr
     assert "Sarah" not in result.stderr
-    assert (threading.excepthook, sys.unraisablehook) == before
+    assert threading.excepthook is thread_hook
+    assert sys.unraisablehook is unraisable_hook
+
+
+def _sentinel_hook() -> Callable[[Any], None]:
+    def hook(args: Any) -> None:
+        raise AssertionError("the command's own hook should have been in place")
+
+    return hook
+
+
+def test_redact_restores_the_warnings_filters(monkeypatch: pytest.MonkeyPatch) -> None:
+    install(monkeypatch)
+    before = list(warnings.filters)
+
+    result = ask(QUERY, "--redact")
+
+    assert result.exit_code == 0, result.output
+    assert warnings.filters == before
+
+
+def test_redact_withholds_a_log_level_above_critical(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    install(monkeypatch)
+    real_render = cli.render_trace
+
+    def shouting_render(*args: Any, **kwargs: Any) -> str:
+        logging.getLogger("scout.graph.trace").log(logging.CRITICAL + 10, "%s", PLANTED_TITLE)
+        return real_render(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "render_trace", shouting_render)
+
+    result = ask(QUERY, "--redact")
+
+    assert result.exit_code == 0, result.output
+    assert PLANTED_TITLE not in caplog.text
+
+
+def test_redact_lets_a_deliberate_exit_through_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    install(monkeypatch)
+
+    result = ask(QUERY, "--trace", "--redact")
+
+    assert result.exit_code == 2
+    assert result.stderr.strip() == "--trace is not implemented yet (lands in M3.5)."
+
+
+def test_redact_reports_a_handled_failure_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    install(monkeypatch, searcher=StubSearcher(error=RetrievalError(PLANTED_TITLE)))
+
+    result = ask(QUERY, "--redact")
+
+    assert result.exit_code == 1
+    assert result.stderr.count("details withheld under --redact") == 1
+    assert "unexpectedly" not in result.stderr
+
+
+def test_redact_does_not_turn_an_interrupt_into_a_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install(monkeypatch)
+
+    def interrupted(*args: Any, **kwargs: Any) -> NoReturn:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "render_trace", interrupted)
+
+    result = ask(QUERY, "--redact")
+
+    assert result.exit_code == 130
+    assert result.stderr == ""

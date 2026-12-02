@@ -198,7 +198,9 @@ def _stderr_withheld(redact: bool) -> Iterator[None]:
         yield
         return
     previous = (logging.root.manager.disable, threading.excepthook, sys.unraisablehook)
-    logging.disable(logging.CRITICAL)
+    # Every level, not only up to CRITICAL: a custom level above it would
+    # otherwise still print.
+    logging.disable(sys.maxsize)
     threading.excepthook = _type_only_thread_exception
     sys.unraisablehook = _type_only_unraisable
     try:
@@ -212,15 +214,16 @@ def _stderr_withheld(redact: bool) -> Iterator[None]:
 
 
 def _type_only_thread_exception(args: threading.ExceptHookArgs) -> None:
+    # As the default hook does: a thread ending with SystemExit is not an error.
+    if issubclass(args.exc_type, SystemExit):
+        return
     sys.stderr.write(
         f"{args.exc_type.__name__} in a background thread (details withheld under --redact)\n"
     )
 
 
 def _type_only_unraisable(unraisable: sys.UnraisableHookArgs) -> None:
-    sys.stderr.write(
-        f"{type(unraisable.exc_value).__name__} ignored (details withheld under --redact)\n"
-    )
+    sys.stderr.write(f"{unraisable.exc_type.__name__} ignored (details withheld under --redact)\n")
 
 
 def _spent(usage: UsageAccumulator, *, interrupted: bool = False) -> str | None:
@@ -370,7 +373,12 @@ def ask(
             )
         except typer.Exit:
             raise
-        except Exception as exc:  # re-raised untouched without --redact
+        except Exception as exc:
+            # An error no handler expected is a bug, and its text could quote
+            # anything. Without --redact it propagates untouched, traceback and
+            # all. With it, it still ends the command non-zero, but only its type
+            # and the step it happened in are printed: --redact promises output
+            # that can be posted, failures nobody anticipated included.
             if not redact:
                 raise
             raise _fail(
@@ -497,18 +505,6 @@ def _ask(
             raise typer.Exit(code=_EXIT_INTERRUPTED) from exc
         # The run had finished and been paid for; only the clean-up was cut short.
         typer.secho("interrupted while closing the connection pool; the run had finished", err=True)
-    except Exception as exc:
-        # An error no clause above expected is a bug, and its text could quote
-        # anything. Without --redact it propagates untouched, traceback and all.
-        # With it, it still ends the run non-zero, but only its type is printed:
-        # --redact promises output that can be posted, and that has to include
-        # the failures nobody anticipated.
-        if not redact:
-            raise
-        raise _fail(
-            _reason("scout ask failed unexpectedly while running the query", exc, redact=True),
-            hint=_spent(usage),
-        ) from exc
 
     progress.step = "printing the output"
     names = LookupNames.from_grounding(services.grounding)

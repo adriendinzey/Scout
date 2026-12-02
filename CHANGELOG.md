@@ -254,9 +254,10 @@ Notable changes to Scout. Format loosely follows
   names, listing ids and coordinates left out of the trace and the JSON, which
   is built from an allowlist that fails closed. A failure names only the step
   and the error's type, unexpected errors included, from reading the settings to
-  printing the output, and it still says what a paid run cost. Log output and
-  warnings are withheld, and a background thread's or an ignored exception's
-  traceback prints only its type. Details under Fixed.
+  printing the output, and it still says what a paid run cost. Log output at
+  every level and warnings are withheld while it runs, and a background thread's
+  or an ignored exception's traceback prints only its type. Why it exists is
+  under Fixed; what it covers is in `docs/DATA.md` § 4.
 
 ### Fixed
 
