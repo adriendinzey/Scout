@@ -252,12 +252,13 @@ def _insert_listings(conn: Connection) -> None:
 
     Each vector is pseudo-random -- md5 of the listing's position and the
     dimension -- rather than a smooth function of the position. A smooth one,
-    `sin(g + d)` say, puts every vector on a single curve through the space,
-    and Brindle's filtered traversal along a curve finds as few as 5 of 30
-    matches for a 1%-selective filter at `ef_search` 100 (all 30 at 1000).
-    That is the fixture's geometry, not the search, and it would leave the
-    disjunction test merging handfuls. With these vectors the same filter finds
-    all 30.
+    `sin(g * 0.37 + d)` say, puts every vector on a single curve through the
+    space. Along that curve Brindle's filtered traversal found 5 of the 30
+    listings matching "Northside, at most £60" (1% of the table) at
+    `ef_search` 100, 18 at 400 and all 30 at 1000. The under-return is real,
+    but it says more about a curve than about real embeddings, and it would
+    leave the disjunction test merging handfuls. With these vectors the same
+    filter finds all 30.
     """
     conn.execute(
         """
@@ -639,8 +640,12 @@ def test_a_disjunction_runs_a_branch_per_value_and_merges_without_losing_or_repe
     assert _not_matching(corpus, listing_ids, condition, params) == []
 
     # Both branches contributed, each only its own neighbourhood, and the
-    # merge lost and repeated nothing: what each branch returned is exactly
-    # what the merged ranking holds from that neighbourhood.
+    # merge lost nothing: what each branch returned is exactly what the merged
+    # ranking holds from that neighbourhood. That also catches a branch that
+    # returned another's rows. A listing has one neighbourhood, so these
+    # branches cannot overlap and the merge has nothing to deduplicate here;
+    # its deduplication is unit-tested (tests/unit/test_retrieve.py). Repeats
+    # are still checked, because no listing may be shown twice either way.
     assert len(listing_ids) == len(set(listing_ids)), "a listing appears twice"
     by_name = {hood: name for name, hood in wanted.items()}
     returned = {by_name[b.branch["neighbourhood_ids"]]: b.rows for b in attempt.branches}
@@ -726,9 +731,10 @@ def test_the_json_of_a_real_run_has_the_documented_shape(
     # real run: the same keys in the same order at every level.
     assert key_differences(documented_example(), document) == []
 
-    # JSON-native all the way down, and finite: printed as `scout ask --json`
-    # prints it, it parses back to the same document. A tuple, a Decimal or a
-    # NaN would not.
+    # JSON-native all the way down: printed as `scout ask --json` prints it,
+    # it parses back to the same document. A tuple or a Decimal would not.
+    # `allow_nan=False` is stricter than the command, which would print a NaN
+    # as `NaN` -- not JSON, and a real run has none to print.
     printed = json.dumps(document, indent=2, ensure_ascii=False, allow_nan=False)
     assert json.loads(printed) == document
 
@@ -808,9 +814,12 @@ def test_one_graph_and_one_set_of_services_serve_query_after_query(
 
     Each run keeps its own records and its own bill, the second search is served
     warm by the connection the first one decoded the index on, and the two parse
-    requests share their cacheable prefix byte for byte -- a vocabulary read
-    back from the database in a different order would cost every query a cache
-    miss, and the only symptom would be the bill.
+    requests share their cacheable prefix byte for byte. Anything in the system
+    prompt or the response schema that varied by query -- the query itself, a
+    timestamp, a set iterated in hash order -- would cost every query a cache
+    miss, and the only symptom would be the bill. (Both runs share one
+    vocabulary, so a vocabulary rendered unsorted is caught by the test of the
+    request itself, not here.)
     """
     backend = FakeBackend([json_turn(MAIN_BODY), json_turn(NOTHING_MATCHES_BODY)])
     with open_services(settings, backend) as services:
@@ -826,7 +835,8 @@ def test_one_graph_and_one_set_of_services_serve_query_after_query(
 
     one, two = backend.calls
     assert one.system == two.system
-    assert one.response_schema == two.response_schema
+    # As bytes, as the schema is sent: dict equality would ignore key order.
+    assert json.dumps(one.response_schema) == json.dumps(two.response_schema)
     assert one.messages != two.messages
 
 
