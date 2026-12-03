@@ -16,11 +16,11 @@
       "response": {
         "model": "claude-haiku-5-5",
         "stop_reason": "end_turn",
-        "text": "{\"neighbourhoods\":[],\"room_types\":[],\"property_types\":[],\"min_price\":null,\"max_price\":120,\"min_accommodates\":2,\"min_bedrooms\":null,\"min_beds\":null,\"min_bathrooms\":null,\"max_minimum_nights\":null,\"min_rating\":null,\"min_location_score\":null,\"min_reviews\":null,\"instant_bookable\":null,\"host_is_superhost\":null,\"amenities\":[],\"semantic_query\":\"somewhere in Shoreditch for 2\",\"unsupported_constraints\":[{\"constraint\":\"Somewhere in Shoreditch\",\"reason\":\"Shoreditch is not a neighbourhood Scout can filter on\"}]}",
+        "text": "{\"neighbourhoods\":[],\"room_types\":[],\"property_types\":[],\"min_price\":null,\"max_price\":120,\"min_accommodates\":2,\"min_bedrooms\":null,\"min_beds\":null,\"min_bathrooms\":null,\"max_minimum_nights\":null,\"min_rating\":null,\"min_location_score\":null,\"min_reviews\":null,\"instant_bookable\":null,\"host_is_superhost\":null,\"amenities\":[],\"semantic_query\":\"somewhere in Shoreditch\",\"unsupported_constraints\":[{\"constraint\":\"Somewhere in Shoreditch\",\"reason\":\"Shoreditch is not a neighbourhood Scout can filter on\"}]}",
         "usage": {
           "input_tokens": 25,
-          "output_tokens": 231,
-          "cache_read_tokens": 2878,
+          "output_tokens": 228,
+          "cache_read_tokens": 2998,
           "cache_write_tokens": 0
         },
         "thinking_blocks": 0
