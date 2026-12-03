@@ -39,7 +39,7 @@ class Settings(BaseSettings):
 
     model_parse: str = "claude-haiku-5-5"
     model_agent: str = "claude-haiku-5-5"
-    model_answer: str = "claude-sonnet-5"
+    model_answer: str = "claude-haiku-5-5"
 
     # Ceiling on a whole evaluation run, checked against projected spend before
     # the run starts. The per-query ceiling below is the one that fires mid-loop.
