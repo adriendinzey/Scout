@@ -196,7 +196,7 @@ how many values it was taken over.
 
 **`get_listing` leaves the description out**, along with Airbnb's id and the
 coordinates. Descriptions are host-written and some carry the host's first
-name, and showing them is still undecided (`docs/DATA.md` § 4). **`get_reviews`**
+name, and the decision is not to show them (`docs/DATA.md` § 4). **`get_reviews`**
 passes every review through `review_display_text`, the one path review text
 takes to the embedding and to a reader, so names are removed exactly as they
 were before embedding.

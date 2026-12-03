@@ -8,10 +8,11 @@ What each leaves out is deliberate (`docs/DATA.md` § 4):
 
 * **`get_listing` shows no description.** Descriptions are host-written, and
   about one in a hundred carries the host's first name ("Hi, I'm Sarah"), which
-  no scrubber measured on them removes without wrecking the text. Showing them
-  is a decision still to be made; until then the agent judges a listing from
-  its title, its fields, its amenity list and its scrubbed reviews. No Airbnb
-  id and no coordinates either: nothing a decision needs.
+  no scrubber measured on them removes without wrecking the text. They are
+  also long text a host controls. The decision is not to show them: the agent
+  judges a listing from its title, its fields, its amenity list and its
+  scrubbed reviews. No Airbnb id and no coordinates either: nothing a choice
+  between listings needs.
 * **`get_reviews` shows review text only after `review_display_text`**, the
   one path review text takes to the embedding and to a reader, so names are
   removed exactly as they were before embedding. No reviewer identity exists
