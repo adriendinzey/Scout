@@ -313,6 +313,12 @@ Notable changes to Scout. Format loosely follows
 
 ### Changed
 
+- `model_answer` defaults to Claude Haiku 5.5 instead of Claude Sonnet 5, so every
+  model setting now names the same model. Nothing reads it yet: the Answer node is
+  not built. The reason is cost: Sonnet 5 is priced at 20 times as much per token,
+  in and out. Whether Haiku answers well enough is for the evaluation to show, and
+  `SCOUT_MODEL_ANSWER` still overrides it. A `.env` copied from an older
+  `.env.example` still names Sonnet 5 until that line is changed.
 - Parse and the agent default to **Claude Haiku 5.5** (`claude-haiku-5-5`)
   instead of Claude Haiku 4.5. It costs a tenth as much ($0.10 and $0.50 per
   million input and output tokens), and a prompt prefix caches from 512 tokens
