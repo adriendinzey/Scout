@@ -35,6 +35,7 @@ from scout.retrieval.vocabulary import NamedFilters
 from scout.tools.base import (
     ListingSource,
     Tool,
+    ToolArguments,
     ToolContext,
     ToolError,
     filter_arguments,
@@ -116,12 +117,10 @@ def _excludes_unknown(columns: tuple[str, ...], filters: Filters) -> dict[str, A
 # --- count_matches ---------------------------------------------------------------
 
 
-class CountMatchesInput(NamedFilters):
+class CountMatchesInput(ToolArguments, NamedFilters):
     """The arguments to `count_matches`: a filter set."""
 
     model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
         json_schema_extra={
             "examples": [{"max_price": 150.0, "min_accommodates": 2, "min_rating": 4.5}]
         },
@@ -186,13 +185,11 @@ class CountMatches(Tool[CountMatchesInput]):
 # --- field_stats -----------------------------------------------------------------
 
 
-class FieldStatsInput(NamedFilters):
+class FieldStatsInput(ToolArguments, NamedFilters):
     """The arguments to `field_stats`: which field, over which filter set."""
 
     model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-        json_schema_extra={"examples": [{"field": "price", "min_accommodates": 2}]},
+        json_schema_extra={"examples": [{"field": "price", "min_accommodates": 2}]}
     )
 
     field: StatsField = Field(description="The field to describe")

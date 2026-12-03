@@ -128,8 +128,8 @@ without a value. Both use the argument names the model writes, never columns it
 has not seen. Each appears only when it is non-empty. `note` appears only when
 fewer rows came back than the limit. It says why that is not
 a count of matches, which the model cannot see for itself: a post-filter ran on
-at most `ef_search` rows from the whole city, or a very selective filter left
-the index a few matches short. It always points at `count_matches`.
+at most the `ef_search` closest listings matching the other filters, or a very
+selective filter left the index a few matches short. It always points at `count_matches`.
 
 The others are `{"count": 57}`;
 `{"field": "price", "matches": 57, "non_null": 41, "min": 45.0, "median": 120.0, "max": 400.0}`;
@@ -159,14 +159,21 @@ model and can quote what it sent, so a record of the call keeps the code and the
 fields and leaves the message out, and keeps no arguments at all for a refused
 call (`ToolOutcome.arguments` is `None`). A call that ran records its arguments
 in canonical form, as they ran, so two calls that mean the same thing are
-recorded the same way. A database failure is not a refusal. It
+recorded the same way. At most ten mistakes are spelled out, and long text is
+cut, so a refusal stays small however much was wrong.
+
+Validation is stricter than Pydantic's default in three places, each of which
+would otherwise run a different call from the one meant or break the run:
+`true` is not the number 1, infinity is not a bound (it is not JSON either), and
+search text the encoder could not read is the model's mistake, not a system
+failure. A database failure is not a refusal. It
 raises `RetrievalError`, with the server's error as its cause, and is never
 returned as an empty result: the agent cannot tell "no listings matched" from
 "the database is down", and would start loosening filters to fix a broken
 connection.
 
-**The guest-count floor is enforced here**, not in the loop, so both modes meet
-it and no later caller can route around it. A filter set whose
+**The guest-count floor is enforced here**, not in the loop, so every call
+through a tool meets it, whichever mode made it. A filter set whose
 `min_accommodates` is below the group size Parse read from the request, or
 leaves it out, is refused. Raising it is fine.
 

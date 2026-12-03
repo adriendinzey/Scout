@@ -71,9 +71,12 @@ SETTINGS = Settings(  # type: ignore[call-arg]
     disjunction_fanout_cap=4,
 )
 
-#: The listing whose reviews the review tests read, and one with none.
+#: The listing whose reviews the review tests read, one with none, and one whose
+#: reviews all carry the same date.
 REVIEWED = 1
 UNREVIEWED = 2
+SAME_DAY = 3
+SAME_DAY_REVIEWS = ("First in.", "Second in.", "Third in.")
 #: Oldest first, as written; the tool shows them newest first.
 REVIEWS = (
     (date(2026, 1, 10), "Fine for a weekend."),
@@ -221,6 +224,11 @@ def _insert_reviews(conn: Connection) -> None:
         conn.execute(
             "INSERT INTO reviews (listing_id, date, comments) VALUES (%s, %s, %s)",
             (REVIEWED, written, comments),
+        )
+    for comments in SAME_DAY_REVIEWS:
+        conn.execute(
+            "INSERT INTO reviews (listing_id, date, comments) VALUES (%s, %s, %s)",
+            (SAME_DAY, date(2026, 5, 1), comments),
         )
 
 
@@ -405,6 +413,20 @@ def test_a_listing_with_no_embedding_is_not_counted(
 # ------------------------------------------------------------ field_stats --
 
 
+#: Written out rather than read back from the code, which is what it checks.
+COLUMN_OF = {
+    "price": "price_gbp",
+    "accommodates": "accommodates",
+    "bedrooms": "bedrooms",
+    "beds": "beds",
+    "bathrooms": "bathrooms",
+    "minimum_nights": "minimum_nights",
+    "rating": "rating",
+    "location_score": "location_score",
+    "reviews": "number_of_reviews",
+}
+
+
 def _independent_values(
     corpus: Connection, column: str, neighbourhood: int | None, min_accommodates: int | None
 ) -> list[Any]:
@@ -417,7 +439,7 @@ def _independent_values(
     return [row[0] for row in corpus.execute(query, {"n": neighbourhood, "a": min_accommodates})]
 
 
-@pytest.mark.parametrize("field", ["price", "rating", "bedrooms", "accommodates", "bathrooms"])
+@pytest.mark.parametrize("field", list(STATS_COLUMNS))
 @pytest.mark.parametrize("narrowed", [False, True], ids=["everything", "harbour for two"])
 def test_field_stats_match_the_values_read_and_summarised_independently(
     corpus: Connection,
@@ -431,7 +453,7 @@ def test_field_stats_match_the_values_read_and_summarised_independently(
     if narrowed:
         arguments |= {"neighbourhoods": ["Harbour"], "min_accommodates": 2}
         neighbourhood, min_accommodates = vocabulary.neighbourhoods["Harbour"], 2
-    values = _independent_values(corpus, STATS_COLUMNS[field], neighbourhood, min_accommodates)
+    values = _independent_values(corpus, COLUMN_OF[field], neighbourhood, min_accommodates)
     published = [
         float4_value(value) if isinstance(value, float) else value
         for value in values
@@ -442,10 +464,39 @@ def test_field_stats_match_the_values_read_and_summarised_independently(
 
     assert stats["matches"] == len(values)
     assert stats["non_null"] == len(published)
-    assert stats["non_null"] < stats["matches"] or field in ("accommodates", "bathrooms")
+    assert (stats["non_null"] < stats["matches"]) == (field in ("price", "bedrooms", "rating"))
     assert stats["min"] == pytest.approx(min(published), abs=0.005)
     assert stats["max"] == pytest.approx(max(published), abs=0.005)
     assert stats["median"] == pytest.approx(statistics.median(published), abs=0.005)
+
+
+def test_the_fixture_tells_every_field_apart(corpus: Connection) -> None:
+    """So a field reading its neighbour's column could not pass by coincidence."""
+    summaries = {}
+    for field, column in COLUMN_OF.items():
+        values = [v for v in _independent_values(corpus, column, None, None) if v is not None]
+        summaries[field] = (round(min(values), 2), statistics.median(values), round(max(values), 2))
+    assert len(set(summaries.values())) == len(summaries), summaries
+
+
+def test_the_median_is_interpolated_between_the_two_middle_values(
+    corpus: Connection, tools: ToolContext
+) -> None:
+    """Over values where the two ways of taking a median really differ."""
+    for floor in range(40, 300):
+        arguments = {"min_price": floor, "max_price": floor + 1}
+        values = [
+            row[0]
+            for row in corpus.execute(
+                "SELECT price_gbp FROM listings WHERE price_gbp >= %s AND price_gbp <= %s",
+                (floor, floor + 1),
+            )
+        ]
+        if values and statistics.median(values) != statistics.median_low(values):
+            stats = _ok(call_tool("field_stats", {"field": "price", **arguments}, tools))
+            assert stats["median"] == statistics.median(values) == floor + 0.5
+            return
+    pytest.fail("no price window in the fixture has two different middle values")
 
 
 def test_stats_over_no_listings_are_null(tools: ToolContext) -> None:
@@ -569,6 +620,11 @@ def test_get_reviews_returns_the_newest_first_with_names_removed(tools: ToolCont
     assert newest.count(NAME_PLACEHOLDER) == 2
     assert "<br" not in newest
     assert "Quiet street" in newest
+
+
+def test_reviews_of_the_same_day_come_back_in_one_fixed_order(tools: ToolContext) -> None:
+    body = _ok(call_tool("get_reviews", {"listing_id": SAME_DAY, "limit": 3}, tools))
+    assert [review["text"] for review in body["reviews"]] == list(reversed(SAME_DAY_REVIEWS))
 
 
 def test_a_listing_with_no_reviews_returns_none(tools: ToolContext) -> None:

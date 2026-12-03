@@ -201,6 +201,15 @@ def test_every_name_the_schema_lists_is_accepted_and_no_other(name: str, field: 
     assert not validates(name, {**minimal_arguments(name), field: ["Atlantis"]})
 
 
+@pytest.mark.parametrize(
+    ("name", "default", "maximum"), [("search_listings", 10, 20), ("get_reviews", 3, 5)]
+)
+def test_the_limits_are_the_documented_ones(name: str, default: int, maximum: int) -> None:
+    """Written out, not read back from the code: each is a budget on context."""
+    limit = schema(name)["properties"]["limit"]
+    assert (limit["default"], limit["maximum"]) == (default, maximum)
+
+
 def test_field_stats_lists_exactly_its_allowlist() -> None:
     assert schema("field_stats")["properties"]["field"]["enum"] == list(STATS_COLUMNS)
     for field in STATS_COLUMNS:

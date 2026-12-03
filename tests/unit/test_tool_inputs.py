@@ -184,7 +184,7 @@ def test_a_listing_id_below_one_is_refused(tool: str, limit: int | None) -> None
     assert not listings.touched
 
 
-def test_get_reviews_refuses_more_than_the_load_keeps() -> None:
+def test_get_reviews_refuses_more_than_its_cap() -> None:
     error = refused(call_tool("get_reviews", {"listing_id": 1, "limit": 6}, context()))
     assert error.fields == ("limit",)
 
@@ -198,6 +198,88 @@ def test_a_tool_that_is_not_offered_is_a_refusal_not_an_exception() -> None:
     assert error.fields == ()
     for name in REGISTRY:
         assert name in error.message
+
+
+# --- Values Pydantic would let through -------------------------------------------
+
+
+def test_a_broken_character_in_the_search_text_is_refused_not_a_system_failure() -> None:
+    """Half of a surrogate pair is legal JSON and not legal text. Let through,
+    the encoder fails on it and the run ends as if the system had broken."""
+    listings = FakeListings()
+    arguments = json.loads('{"semantic_query": "flat \\ud800"}')
+    error = refused(call_tool("search_listings", arguments, context(listings)))
+    assert error.code == "invalid_argument"
+    assert error.fields == ("semantic_query",)
+    assert not listings.touched
+
+
+@pytest.mark.parametrize("value", [float("inf"), "inf", float("-inf"), float("nan")])
+@pytest.mark.parametrize("field", ["min_price", "max_price", "min_bathrooms", "min_rating"])
+def test_a_bound_that_is_not_a_finite_number_is_refused(field: str, value: object) -> None:
+    """Infinity is not JSON, so a record of the call could not be stored."""
+    listings = FakeListings()
+    error = refused(call_tool("count_matches", {field: value}, context(listings)))
+    assert error.fields == (field,)
+    assert not listings.touched
+
+
+@pytest.mark.parametrize(
+    ("tool", "field"),
+    [
+        ("count_matches", "max_price"),
+        ("count_matches", "min_accommodates"),
+        ("search_listings", "limit"),
+        ("get_listing", "listing_id"),
+        ("get_reviews", "limit"),
+    ],
+)
+def test_true_is_not_a_number(tool: str, field: str) -> None:
+    """Pydantic reads it as 1, so `max_price: true` would search at a pound a night."""
+    listings = FakeListings()
+    arguments = {**FILTER_TOOLS.get(tool, {"listing_id": 1}), field: True}
+    error = refused(call_tool(tool, arguments, context(listings)))
+    assert error.code == "invalid_argument"
+    assert error.fields == (field,)
+    assert not listings.touched
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_true_and_false_are_still_answers_to_a_yes_or_no_filter(value: bool) -> None:
+    listings = FakeListings()
+    arguments = {"semantic_query": "flat", "host_is_superhost": value}
+    assert call_tool("search_listings", arguments, context(listings)).error is None
+    assert listings.searches[0][0].host_is_superhost is value
+
+
+# --- A refusal stays small -------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"neighbourhoods": [f"Nowhere {i}" for i in range(1_000)]},
+        {"neighbourhoods": list(range(1_000))},
+        {f"invented_{i}": 1 for i in range(1_000)},
+        {"neighbourhoods": ["x" * 100_000]},
+        {"y" * 100_000: 1},
+    ],
+    ids=["unknown names", "wrong types", "invented keys", "a huge name", "a huge key"],
+)
+def test_a_refusal_is_small_however_much_was_wrong(arguments: dict[str, Any]) -> None:
+    """It is read, and paid for, on every later turn of the conversation."""
+    outcome = call_tool("count_matches", arguments, context())
+    error = refused(outcome)
+    assert len(outcome.content()) < 2_000
+    assert len(error.fields) <= 10
+    outcome.content().encode("utf-8")
+
+
+def test_a_refusal_says_how_many_mistakes_it_left_out() -> None:
+    error = refused(
+        call_tool("count_matches", {"neighbourhoods": [f"N{i}" for i in range(25)]}, context())
+    )
+    assert "and 15 more" in error.message
 
 
 # --- Names the database does not hold --------------------------------------------

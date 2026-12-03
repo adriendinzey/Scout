@@ -35,9 +35,9 @@ from abc import ABC, abstractmethod
 from collections.abc import Collection, Iterable, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
-from typing import Any, Final, Literal, Protocol
+from typing import Any, Final, Literal, Protocol, get_args
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError, ValidationInfo, field_validator
 
 from scout.config import Settings
 from scout.retrieval.filters import Filters
@@ -99,6 +99,23 @@ def _location(loc: Iterable[int | str]) -> str:
     return ".".join(str(part) for part in loc)
 
 
+#: The most mistakes one refusal spells out. A call with thousands of bad list
+#: items would otherwise come back as a refusal larger than any result, paid for
+#: on every later turn.
+MAX_REPORTED_PROBLEMS: Final = 10
+_MAX_QUOTED_CHARS: Final = 80
+
+
+def quoted(text: str) -> str:
+    """The model's own text, for a message to it: escaped, and cut if long."""
+    return repr(text if len(text) <= _MAX_QUOTED_CHARS else text[:_MAX_QUOTED_CHARS] + "…")
+
+
+def _and_more(total: int) -> str:
+    left_out = total - MAX_REPORTED_PROBLEMS
+    return f"; and {left_out} more" if left_out > 0 else ""
+
+
 #: Stands in, in :attr:`ToolError.fields`, for an argument the tool does not
 #: define. The key a model invents can be any text -- a listing's title, say --
 #: and ``fields`` is what a record of the call keeps; the message names it.
@@ -123,14 +140,19 @@ def invalid_arguments(
     ``known`` is the argument names the validated model defines; a location
     outside them is reported as :data:`UNEXPECTED_ARGUMENT`. An error with no
     location at all is attributed to ``unlocated``, or to the call as a whole.
-    The input is never echoed back: the model has its own call in the
-    conversation already. A stats field off the allowlist is ``unknown_field``,
-    so the evaluation can count invented columns apart from malformed calls.
+    The values sent are not echoed back (except the two prices of an empty
+    price window): the model has its own call in the conversation already. A
+    stats field off the allowlist is ``unknown_field``, so the evaluation can
+    count invented columns apart from malformed calls. At most
+    :data:`MAX_REPORTED_PROBLEMS` are spelled out.
     """
+    errors = exc.errors(include_url=False, include_input=False)
     problems: list[str] = []
     fields: list[str] = []
     unknown_field = False
-    for error in exc.errors(include_url=False, include_input=False):
+    for error in errors:
+        unknown_field |= error["loc"] == ("field",) and error["type"] == "literal_error"
+    for error in errors[:MAX_REPORTED_PROBLEMS]:
         loc = error["loc"]
         if not loc:
             locations = unlocated
@@ -139,12 +161,14 @@ def invalid_arguments(
         else:
             locations = (UNEXPECTED_ARGUMENT,)
         fields.extend(location for location in locations if location not in fields)
-        where = " and ".join(locations) if loc == () else _location(loc)
-        problems.append(f"{where or 'arguments'}: {error['msg']}")
-        unknown_field |= loc == ("field",) and error["type"] == "literal_error"
+        if locations == (UNEXPECTED_ARGUMENT,):
+            where = quoted(str(loc[0]))
+        else:
+            where = " and ".join(locations) or "arguments"
+        problems.append(f"{where}: {error['msg']}")
     return ToolError(
         code="unknown_field" if unknown_field else "invalid_argument",
-        message="; ".join(problems),
+        message="; ".join(problems) + _and_more(len(errors)),
         fields=tuple(fields),
     )
 
@@ -156,18 +180,21 @@ def unknown_names(unknown: Iterable[UnknownName], vocabulary: Vocabulary) -> Too
     schema enumerates every valid name in any case.
     """
     known = vocabulary_names(vocabulary)
+    items = tuple(unknown)
     problems: list[str] = []
-    fields: list[str] = []
-    for item in unknown:
-        if item.field not in fields:
-            fields.append(item.field)
-        close = difflib.get_close_matches(item.value, known[item.field], n=3)
-        hint = f"; closest: {', '.join(repr(name) for name in close)}" if close else ""
-        problems.append(f"{item.field}: {item.value!r} is not a name Scout knows{hint}")
+    for item in items[:MAX_REPORTED_PROBLEMS]:
+        close = difflib.get_close_matches(item.value[:_MAX_QUOTED_CHARS], known[item.field], n=3)
+        hint = f" (closest: {', '.join(repr(name) for name in close)})" if close else ""
+        problems.append(f"{item.field}: {quoted(item.value)} is not a name Scout knows{hint}")
     return ToolError(
         code="unknown_name",
-        message="; ".join(problems) + ". Valid names are listed in the tool's schema.",
-        fields=tuple(fields),
+        message=(
+            "; ".join(problems)
+            + _and_more(len(items))
+            + ". Valid names are listed in the tool's schema."
+        ),
+        # The argument, never the item: a handful of names at most.
+        fields=tuple(dict.fromkeys(item.field for item in items)),
     )
 
 
@@ -180,8 +207,8 @@ def check_guest_floor(filters: Filters, floor: int | None) -> ToolError | None:
     relaxation no caller may make. Raising it is fine. With no floor (the
     request named no group size) anything goes.
 
-    Enforced here, at the tool boundary, so the agent and the fixed baseline
-    both meet it and no later caller can route around it.
+    Enforced here, at the tool boundary, so every call through a tool meets
+    it, whichever mode made it.
     """
     if floor is None:
         return None
@@ -373,6 +400,27 @@ def ground_filters(named: NamedFilters, context: ToolContext) -> Filters | ToolE
 
 
 # --- The tool itself ----------------------------------------------------------
+
+
+class ToolArguments(BaseModel):
+    """What every tool's input model has in common.
+
+    Stricter than plain Pydantic in the two places its leniency would run a
+    different call from the one the model meant: ``true`` is not the number 1
+    (``max_price: true`` would search for a pound a night), and infinity is not
+    a bound (it is also not JSON, so a record of the call could not be stored).
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def _true_is_not_a_number(cls, value: object, info: ValidationInfo) -> object:
+        if isinstance(value, bool) and info.field_name is not None:
+            annotation = cls.model_fields[info.field_name].annotation
+            if annotation is not bool and bool not in get_args(annotation):
+                raise ValueError("must not be true or false")
+        return value
 
 
 @dataclass(frozen=True, slots=True)

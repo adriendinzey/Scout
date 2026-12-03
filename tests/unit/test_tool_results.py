@@ -71,6 +71,22 @@ class TestListingRow:
         assert row["bedrooms"] == 3
         assert row["minimum_nights"] == 1
 
+    @pytest.mark.parametrize(
+        ("filters", "key"),
+        [
+            (Filters(property_type_ids=(1,)), "property_type"),
+            (Filters(min_bedrooms=1), "bedrooms"),
+            (Filters(min_beds=1), "beds"),
+            (Filters(min_bathrooms=1.0), "bathrooms"),
+            (Filters(max_minimum_nights=3), "minimum_nights"),
+            (Filters(min_location_score=4.0), "location_score"),
+            (Filters(instant_bookable=True), "instant_bookable"),
+            (Filters(host_is_superhost=True), "host_is_superhost"),
+        ],
+    )
+    def test_each_narrowing_filter_adds_its_own_field(self, filters: Filters, key: str) -> None:
+        assert list(listing_row(candidate(7), filters)) == [*CORE_KEYS, key]
+
     def test_a_bound_of_zero_still_counts_as_narrowing(self) -> None:
         assert "bedrooms" in listing_row(candidate(7), Filters(min_bedrooms=0))
 
@@ -194,6 +210,19 @@ def test_a_count_is_one_number_and_any_exclusion_it_made() -> None:
     }
 
 
+@pytest.mark.parametrize(
+    ("tool", "answer"),
+    [("count_matches", (5,)), ("field_stats", (5, 4, 1.0, 2.0, 3.0))],
+)
+def test_a_real_call_says_which_filter_left_out_unpublished_values(
+    tool: str, answer: tuple[object, ...]
+) -> None:
+    """Through the call itself, so the caveat cannot be lost on the way."""
+    arguments = {"min_rating": 4.5} | ({"field": "price"} if tool == "field_stats" else {})
+    outcome = call_tool(tool, arguments, context(FakeListings(reads=[[answer]])))
+    assert json.loads(outcome.content())["excludes_unknown"] == ["min_rating"]
+
+
 def test_field_stats_say_how_many_values_they_were_taken_over() -> None:
     listings = FakeListings(reads=[[(40, 28, 45.0, 123.456, 400.0)]])
     outcome = call_tool("field_stats", {"field": "price"}, context(listings))
@@ -308,6 +337,32 @@ class TestReviewExcerpts:
         assert "Marisol" not in excerpt
         assert excerpt.count(NAME_PLACEHOLDER) == 2
         assert excerpt == review_display_text(raw)
+
+    @pytest.mark.parametrize(
+        "raw",
+        ["房子很干净。<br/>" + "位置非常好。" * 200, "See " + "x" * 600],
+        ids=["chinese with one line break", "one long unbroken run"],
+    )
+    def test_an_early_space_does_not_throw_the_rest_of_the_review_away(self, raw: str) -> None:
+        """Cutting back to the last space, wherever it was, left 7 of 1,211 characters."""
+        assert len(review_excerpt(raw)) == MAX_EXCERPT_CHARS + 1
+
+    @pytest.mark.parametrize("before", range(MAX_EXCERPT_CHARS - 8, MAX_EXCERPT_CHARS + 2))
+    def test_a_cut_never_splits_a_placeholder(self, before: int) -> None:
+        excerpt = review_excerpt("好" * before + NAME_PLACEHOLDER + "好" * 50)
+        assert len(excerpt) <= MAX_EXCERPT_CHARS + 1
+        assert "[" not in excerpt.replace(NAME_PLACEHOLDER, "")
+
+    def test_a_word_ending_exactly_at_the_cap_is_kept_whole(self) -> None:
+        raw = "x" * 480 + " " + "y" * 19 + " z"
+        assert review_excerpt(raw) == raw[:MAX_EXCERPT_CHARS] + "…"
+
+    def test_names_are_removed_before_markup_is(self) -> None:
+        """The other way round, the line break no longer ends a sentence, and
+        "Kitchenette" reads as a name in the middle of one."""
+        assert review_excerpt("Lovely flat<br/>Kitchenette spotless") == (
+            "Lovely flat Kitchenette spotless"
+        )
 
     def test_a_long_review_is_cut_at_a_space_and_marked(self) -> None:
         excerpt = review_excerpt("lovely " * 200)

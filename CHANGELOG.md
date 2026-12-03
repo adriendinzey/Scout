@@ -284,7 +284,7 @@ Notable changes to Scout. Format loosely follows
   ids; Parse's response model and the tools now share that shape
   (`NamedFilters`) and its resolution, so Parse's schema is byte-for-byte
   unchanged. A mistake the model can correct comes back as a structured
-  refusal from a closed set of codes (`invalid_argument`, `unknown_name`,
+  refusal, kept small, from a closed set of codes (`invalid_argument`, `unknown_name`,
   `unknown_field`, `guest_floor`, `not_found`, `unknown_tool`) naming the
   arguments at fault; a database failure raises `RetrievalError` and is never
   an empty result. The guest-count floor is enforced in the tools, so both

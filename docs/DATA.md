@@ -252,7 +252,10 @@ well would leave a bug report with nothing to debug.
 Descriptions are not displayed anywhere yet, and the first feature that shows
 one, such as the cited answer, revisits this for them. The agent's
 `get_listing` tool leaves them out for that reason: the agent judges a listing
-from its title, its fields, its amenity list and its scrubbed reviews. Titles
+from its title, its fields, its amenity list and its scrubbed reviews. The
+amenity list is shown as the host spelled it. A scratch script outside the
+repository, printing only totals, found the host's own first name in none of the
+amenity lists of the 58,048 listings by hosts with at most three. Titles
 do reach the model, in search results and `get_listing`, as they reach the
 terminal.
 

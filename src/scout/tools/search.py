@@ -18,7 +18,14 @@ from pydantic import ConfigDict, Field, field_validator
 from scout.retrieval.filters import Filters
 from scout.retrieval.search import Candidate, SearchResult
 from scout.retrieval.vocabulary import NamedFilters
-from scout.tools.base import Tool, ToolContext, ToolError, filter_arguments, ground_filters
+from scout.tools.base import (
+    Tool,
+    ToolArguments,
+    ToolContext,
+    ToolError,
+    filter_arguments,
+    ground_filters,
+)
 
 #: Listings a search returns when the model does not say. Enough to compare a
 #: handful and to cite three; the Answer never shows more.
@@ -33,12 +40,18 @@ _DISTANCE_PLACES: Final = 3
 _VALUE_PLACES: Final = 2
 
 
-class SearchListingsInput(NamedFilters):
+def _is_encodable(text: str) -> bool:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+class SearchListingsInput(ToolArguments, NamedFilters):
     """The arguments to `search_listings`: a filter set, what to rank by, how many."""
 
     model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
         json_schema_extra={
             "examples": [
                 {
@@ -67,6 +80,11 @@ class SearchListingsInput(NamedFilters):
         stripped = text.strip()
         if not stripped:
             raise ValueError("must not be empty; describe the place wanted in a few words")
+        # Half of a surrogate pair is a legal JSON string and not legal text.
+        # The encoder cannot read it, and the failure would end the run as if
+        # the system had broken rather than come back to the model.
+        if not _is_encodable(stripped):
+            raise ValueError("contains a broken character; write it as plain text")
         return stripped
 
 
@@ -141,8 +159,8 @@ def short_result_note(search: SearchResult) -> str | None:
 
     ``None`` when the search filled its limit. Otherwise one sentence naming
     the reason that applies, because the model cannot see it: conditions the
-    index could not take were applied to the at most ``ef_search`` rows a
-    ranked scan returns from the whole city (on London a 3x2 disjunction
+    index could not take were applied to the at most ``ef_search`` rows the
+    ranked scan returned on the others alone (on London a 3x2 disjunction
     returned 11 of 100 while 5,276 matched), and even fully pushed down a very
     selective filter can leave the index a few matches short (45 of 46).
     """
@@ -155,7 +173,7 @@ def short_result_note(search: SearchResult) -> str | None:
         reason = (
             f"the filter{'s' if many else ''} on {' and '.join(arguments)} could not be "
             f"applied inside the index, so {'they were' if many else 'it was'} checked on "
-            f"only the {attempt.ef_search} closest listings in the city"
+            f"only the {attempt.ef_search} closest of the listings matching the rest"
         )
     else:
         reason = "on very selective filters the index can return slightly fewer than match"

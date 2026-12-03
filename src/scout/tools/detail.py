@@ -28,11 +28,11 @@ from typing import Any, Final
 
 import psycopg
 from psycopg import sql
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
 
-from scout.data.document import plain_text, review_display_text
+from scout.data.document import NAME_PLACEHOLDER, plain_text, review_display_text
 from scout.retrieval.search import Lookups, RetrievalError, float4_value, lookup_name
-from scout.tools.base import ListingSource, Tool, ToolContext, ToolError
+from scout.tools.base import ListingSource, Tool, ToolArguments, ToolContext, ToolError
 
 #: Reviews returned when the model does not say, and the most it may ask for: a
 #: budget on context, not a mirror of how many the load keeps. Where the load
@@ -46,6 +46,12 @@ MAX_REVIEW_LIMIT: Final = 5
 #: words, because a review in Chinese or Japanese has no spaces to count.
 MAX_EXCERPT_CHARS: Final = 500
 _ELLIPSIS: Final = "…"
+
+# How far back from the cap a cut may move to land on a space. A Latin word is
+# rarely longer; text with no space that near the end (Chinese, a long URL) is
+# cut where it is, rather than at whatever space came before it -- which may be
+# the only one, near the start.
+_MAX_BACKTRACK: Final = 40
 
 _LISTING_ID_DESCRIPTION: Final = "A listing id from a search result"
 
@@ -61,12 +67,10 @@ def _not_found(listing_id: int) -> ToolError:
 # --- get_listing -----------------------------------------------------------------
 
 
-class GetListingInput(BaseModel):
+class GetListingInput(ToolArguments):
     """The arguments to `get_listing`."""
 
-    model_config = ConfigDict(
-        extra="forbid", frozen=True, json_schema_extra={"examples": [{"listing_id": 1234}]}
-    )
+    model_config = ConfigDict(json_schema_extra={"examples": [{"listing_id": 1234}]})
 
     listing_id: int = Field(ge=1, description=_LISTING_ID_DESCRIPTION)
 
@@ -218,14 +222,10 @@ class GetListing(Tool[GetListingInput]):
 # --- get_reviews -----------------------------------------------------------------
 
 
-class GetReviewsInput(BaseModel):
+class GetReviewsInput(ToolArguments):
     """The arguments to `get_reviews`."""
 
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-        json_schema_extra={"examples": [{"listing_id": 1234, "limit": 3}]},
-    )
+    model_config = ConfigDict(json_schema_extra={"examples": [{"listing_id": 1234, "limit": 3}]})
 
     listing_id: int = Field(ge=1, description=_LISTING_ID_DESCRIPTION)
     limit: int = Field(
@@ -240,15 +240,21 @@ def review_excerpt(comments: str) -> str:
     """A stored review as the model may read it: names removed, markup gone, capped.
 
     Through `review_display_text` first, so the scrubber sees the raw text, as
-    it did before embedding; capped after, at a space where there is one, so a
-    cut never splits a word or a ``[name]`` placeholder.
+    it did before embedding; capped after. The cut lands on a space when there
+    is one close to the cap, and never splits a ``[name]`` placeholder.
     """
     text = review_display_text(comments)
     if len(text) <= MAX_EXCERPT_CHARS:
         return text
-    cut = text[:MAX_EXCERPT_CHARS]
-    space = cut.rfind(" ")
-    return (cut[:space] if space > 0 else cut).rstrip() + _ELLIPSIS
+    end = MAX_EXCERPT_CHARS
+    # The character after the cut counts: a word that ends exactly there is whole.
+    space = text.rfind(" ", 0, end + 1)
+    if space >= end - _MAX_BACKTRACK:
+        end = space
+    placeholder = text.rfind(NAME_PLACEHOLDER, 0, end + len(NAME_PLACEHOLDER) - 1)
+    if placeholder != -1 and placeholder < end < placeholder + len(NAME_PLACEHOLDER):
+        end = placeholder
+    return text[:end].rstrip() + _ELLIPSIS
 
 
 @dataclass(frozen=True, slots=True)

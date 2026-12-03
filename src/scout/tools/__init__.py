@@ -31,6 +31,7 @@ from scout.tools.base import (
     ToolServices,
     ToolSpec,
     check_guest_floor,
+    quoted,
     refused,
 )
 from scout.tools.counts import CountMatches, CountResult, FieldStats, FieldStatsResult
@@ -75,7 +76,9 @@ def call_tool(name: str, arguments: Mapping[str, Any], context: ToolContext) -> 
     if tool is None:
         error = ToolError(
             code="unknown_tool",
-            message=f"There is no tool called {name!r}. The tools are: {', '.join(REGISTRY)}.",
+            message=(
+                f"There is no tool called {quoted(name)}. The tools are: {', '.join(REGISTRY)}."
+            ),
         )
         return refused(UNKNOWN_TOOL, error, time.perf_counter())
     return tool.call(arguments, context)

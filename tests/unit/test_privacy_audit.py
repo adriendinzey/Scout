@@ -973,6 +973,19 @@ class TestReviewTextIsScrubbedBeforeItIsShown:
         )
         assert callers == ["data/document.py:review_display_text"]
 
+    def test_no_other_module_so_much_as_names_the_scrubber(self) -> None:
+        """Which also rules out passing it to `map`, or calling it by an alias."""
+        for path in SRC.rglob("*.py"):
+            if path == SRC / "data" / "document.py":
+                continue
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                named = (
+                    getattr(node, "id", None),
+                    getattr(node, "attr", None),
+                    getattr(node, "name", None),
+                )
+                assert "scrub_personal_names" not in named, path
+
     @pytest.mark.parametrize(
         ("planted", "caller"),
         [
