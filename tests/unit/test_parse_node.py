@@ -19,7 +19,6 @@ from scout.graph.parse import (
     MAX_ATTEMPTS,
     PARSE_EFFORT,
     PARSE_MAX_TOKENS,
-    PASSTHROUGH_FIELDS,
     USAGE_LABEL,
     Grounding,
     ParseError,
@@ -61,6 +60,7 @@ from scout.llm.fake_backend import (
 from scout.llm.usage import UsageAccumulator
 from scout.retrieval.filters import Filters
 from scout.retrieval.query import where_clause
+from scout.retrieval.vocabulary import PASSTHROUGH_FIELDS
 
 HACKNEY, ISLINGTON, CAMDEN = 7, 9, 3
 ENTIRE_HOME = 1

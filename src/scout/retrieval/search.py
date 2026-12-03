@@ -33,7 +33,8 @@ that already succeeded rather than returning them as if they were the answer.
 from __future__ import annotations
 
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Final
@@ -268,7 +269,14 @@ def _load_lookups(conn: Connection) -> Lookups:
     )
 
 
-def _name(names: Mapping[int, str], lookup_id: int, what: str, listing_id: int) -> str:
+def lookup_name(names: Mapping[int, str], lookup_id: int, what: str, listing_id: int) -> str:
+    """The name ``listing_id``'s ``what`` id resolves to, in one of `Lookups`' maps.
+
+    Raises:
+        RetrievalError: if the id is not there, which means the data was
+            reloaded under a running process. Never a placeholder name: a
+            listing shown under the wrong neighbourhood is worse than a failure.
+    """
     try:
         return names[lookup_id]
     except KeyError as exc:
@@ -279,7 +287,7 @@ def _name(names: Mapping[int, str], lookup_id: int, what: str, listing_id: int) 
         ) from exc
 
 
-def _float4(value: float | None) -> float | None:
+def float4_value(value: float | None) -> float | None:
     """The value a `float4` column was written with, not its widened binary.
 
     A rating stored as 4.7 reads back as 4.69999981. The shortest decimal that
@@ -299,23 +307,23 @@ def _candidate(row: Mapping[str, Any], lookups: Lookups) -> Candidate:
         # `&amp;` into a title, and neither is part of the name.
         name=plain_text(row["name"]),
         distance=row["distance"],
-        neighbourhood=_name(
+        neighbourhood=lookup_name(
             lookups.neighbourhoods, row["neighbourhood_id"], "neighbourhood", listing_id
         ),
-        room_type=_name(lookups.room_types, row["room_type_id"], "room type", listing_id),
-        property_type=_name(
+        room_type=lookup_name(lookups.room_types, row["room_type_id"], "room type", listing_id),
+        property_type=lookup_name(
             lookups.property_types, row["property_type_id"], "property type", listing_id
         ),
         latitude=row["latitude"],
         longitude=row["longitude"],
-        price_gbp=_float4(row["price_gbp"]),
+        price_gbp=float4_value(row["price_gbp"]),
         accommodates=row["accommodates"],
         bedrooms=row["bedrooms"],
         beds=row["beds"],
-        bathrooms=_float4(row["bathrooms"]),
+        bathrooms=float4_value(row["bathrooms"]),
         minimum_nights=row["minimum_nights"],
-        rating=_float4(row["rating"]),
-        location_score=_float4(row["location_score"]),
+        rating=float4_value(row["rating"]),
+        location_score=float4_value(row["location_score"]),
         number_of_reviews=row["number_of_reviews"],
         instant_bookable=row["instant_bookable"],
         host_is_superhost=row["host_is_superhost"],
@@ -345,6 +353,14 @@ _SET_ATTEMPT_LIMITS: Final = (
     "SELECT set_config('brindle.ef_search', %s, true), "
     "set_config('statement_timeout', %s, true), "
     "set_config('plan_cache_mode', 'force_custom_plan', true)"
+)
+
+# The un-ranked reads the agent's tools make beside a search -- a count, a
+# field's distribution, one listing, its reviews -- get the same backstop, and
+# are read-only: nothing a tool does may write.
+_SET_READ_LIMITS: Final = (
+    "SELECT set_config('statement_timeout', %s, true), "
+    "set_config('transaction_read_only', 'on', true)"
 )
 
 # Taken before the index is checked, and held until the attempt commits. A
@@ -419,6 +435,30 @@ class Retriever:
                 f"could not read what a search needs from the database: {exc}"
             ) from exc
         return cls(pool, encoder, settings=settings, lookups=lookups)
+
+    @property
+    def lookups(self) -> Lookups:
+        """The lookup-table facts this retriever searches with, read at startup.
+
+        Anything that filters or describes listings beside a search -- a count
+        that must agree with it, a listing shown by name -- reads them here, so
+        the two cannot be working from different loads.
+        """
+        return self._lookups
+
+    @contextmanager
+    def read_transaction(self) -> Iterator[Connection]:
+        """A pooled connection in a read-only transaction, for an un-ranked read.
+
+        The pool every search runs on, with the statement timeout a search
+        sets, so a hung count ends as an error rather than blocking the query
+        for ever. Read-only, so nothing run inside it can write. A database
+        error raised inside propagates as `psycopg.Error`; the caller knows
+        what it was reading, so the caller adds that context.
+        """
+        with self._pool.connection() as conn, conn.transaction():
+            conn.execute(_SET_READ_LIMITS, (self._statement_timeout_ms,))
+            yield conn
 
     def search(
         self, filters: Filters, semantic_query: str, *, limit: int | None = None

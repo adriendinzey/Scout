@@ -84,15 +84,19 @@ host"). So:
 
 - A best-effort scrubbing pass, `scrub_personal_names` in
   `scout/data/document.py`, removes probable personal names from review text
-  **before embedding**, and is the function anything that displays review text
-  must call. Today the only caller is the document template. The stored review
+  **before embedding**, and before review text is shown to anyone. Both go
+  through one function, `review_display_text`, which scrubs the raw text and
+  then strips its markup, the order the error rates below were measured in.
+  Its callers are the document template and the agent's `get_reviews` tool,
+  the first thing that shows review text, to the model. The stored review
   keeps its text, because it is stored to be cited.
 - It is **best-effort and described that way**. It is tested against
   real-shaped cases in `tests/unit/test_scrubber.py`, and its error rates,
   measured on the snapshot's own review text, are below.
 - It is one function with one call path, and `tests/unit/test_privacy_audit.py`
-  fails if a second scrubber appears. If you find a second place review text
-  reaches a user, route it through the same function.
+  fails if a second scrubber appears, or if anything but
+  `review_display_text` calls this one. If you find another place review
+  text reaches a user, route it through the same function.
 
 #### How the scrubber decides, and how often it is wrong
 
@@ -246,7 +250,11 @@ poster's own word: nothing can enforce what a person pastes, and a trace run
 without `--redact` still names listings. A redaction that removed the details as
 well would leave a bug report with nothing to debug.
 Descriptions are not displayed anywhere yet, and the first feature that shows
-one, such as the cited answer, revisits this for them.
+one, such as the cited answer, revisits this for them. The agent's
+`get_listing` tool leaves them out for that reason: the agent judges a listing
+from its title, its fields, its amenity list and its scrubbed reviews. Titles
+do reach the model, in search results and `get_listing`, as they reach the
+terminal.
 
 ### Coordinates
 
@@ -355,8 +363,12 @@ with no Postgres, alongside the schema-level check below, which needs one.
   is embedded (`tests/unit/test_scrubber.py`), a name written into a review
   never reaches a stored document (`tests/unit/test_privacy_audit.py` and
   `tests/integration/test_load.py`), and there is exactly one scrubber in the
-  package. Its measured error rates are in § 4. The display half of the claim
-  waits on the first code that displays review text.
+  package. Its measured error rates are in § 4. **The display half holds too:**
+  a name written into a stored review never reaches what `get_reviews` hands
+  the model, and only `review_display_text` calls the scrubber, so display and
+  embedding scrub alike (`tests/unit/test_privacy_audit.py`,
+  `tests/integration/test_tools.py`). `get_listing` shows no description
+  (`tests/unit/test_tool_results.py`).
 
 ### Not enforced yet
 

@@ -29,7 +29,7 @@ from __future__ import annotations
 import functools
 import logging
 import re
-from collections.abc import Container, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, Final
@@ -53,6 +53,13 @@ from scout.llm.backend import (
 )
 from scout.llm.usage import UsageAccumulator
 from scout.retrieval.filters import Filters
+from scout.retrieval.vocabulary import (
+    LOOKUP_FIELDS,
+    NamedFilters,
+    resolve_names,
+    restrict_to_vocabulary,
+    vocabulary_names,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -120,24 +127,16 @@ class ParseError(Exception):
 # --- The vocabulary --------------------------------------------------------
 
 
-@dataclass(frozen=True, slots=True)
-class _Lookup:
-    #: The Filters field the names' ids go into.
-    filters_field: str
-    #: What the answer says about a name the vocabulary does not contain.
-    ungrounded_reason: str
-
-
-# The response fields whose values are lookup names. The one place they are
-# listed: the vocabulary, the grounding check, and the conversion to Filters
-# all read this table, so a lookup cannot be added to one and missed in another.
-_LOOKUPS: Final[Mapping[str, _Lookup]] = {
-    "neighbourhoods": _Lookup("neighbourhood_ids", "not a neighbourhood Scout knows"),
-    "room_types": _Lookup("room_type_ids", "not a room type Scout knows"),
-    "property_types": _Lookup("property_type_ids", "not a property type Scout knows"),
+#: What the answer says about a name the vocabulary does not contain, by the
+#: response field it was written into. Which fields hold names, and how they
+#: become ids, is `scout.retrieval.vocabulary`'s: the agent's tools resolve
+#: names the same way.
+_UNGROUNDED_REASONS: Final[Mapping[str, str]] = {
+    "neighbourhoods": "not a neighbourhood Scout knows",
+    "room_types": "not a room type Scout knows",
+    "property_types": "not a property type Scout knows",
+    "amenities": "Scout has no filter for this amenity",
 }
-
-_AMENITY_UNGROUNDED_REASON: Final = "Scout has no filter for this amenity"
 
 
 @dataclass(frozen=True)
@@ -161,7 +160,7 @@ class Grounding:
     amenities: frozenset[str]
 
     def __post_init__(self) -> None:
-        for field in _LOOKUPS:
+        for field in LOOKUP_FIELDS:
             # Frozen, so the copy has to go round the dataclass's own guard.
             object.__setattr__(self, field, MappingProxyType(dict(getattr(self, field))))
         object.__setattr__(self, "amenities", frozenset(self.amenities))
@@ -173,8 +172,7 @@ class Grounding:
 
     def vocabularies(self) -> dict[str, list[str]]:
         """Each name list, sorted, keyed by the response field that draws from it."""
-        names = {field: sorted(self.lookup(field)) for field in _LOOKUPS}
-        return {**names, "amenities": sorted(self.amenities)}
+        return vocabulary_names(self)
 
     def render(self) -> str:
         """The grounding block for the system prompt."""
@@ -278,38 +276,20 @@ class UnsupportedConstraint(BaseModel):
     reason: str
 
 
-class ParseOutput(BaseModel):
+class ParseOutput(NamedFilters):
     """The response schema: what the model is asked to return.
 
-    Mirrors :class:`Filters` field for field, except that the lookup fields
-    carry names rather than ids and there is no ``near`` (see the module
-    docstring). Bounds live on ``Filters`` alone and are applied when the
-    output is converted into one, so the two models cannot disagree about
-    them. As in ``Filters``, an absent filter is unconstrained.
+    The filter fields are :class:`~scout.retrieval.vocabulary.NamedFilters`,
+    the shape the agent's tools take too: :class:`Filters` field for field,
+    except that the lookup fields carry names rather than ids and there is no
+    ``near`` (see the module docstring). Bounds live on ``Filters`` alone and
+    are applied when the output is converted into one, so the two models cannot
+    disagree about them. As in ``Filters``, an absent filter is unconstrained.
     """
 
     model_config = ConfigDict(
         extra="forbid", frozen=True, json_schema_extra=_schema_without_description
     )
-
-    neighbourhoods: tuple[str, ...] = ()
-    room_types: tuple[str, ...] = ()
-    property_types: tuple[str, ...] = ()
-
-    min_price: float | None = None
-    max_price: float | None = None
-    min_accommodates: int | None = None
-    min_bedrooms: int | None = None
-    min_beds: int | None = None
-    min_bathrooms: float | None = None
-    max_minimum_nights: int | None = None
-    min_rating: float | None = None
-    min_location_score: float | None = None
-    min_reviews: int | None = None
-    instant_bookable: bool | None = None
-    host_is_superhost: bool | None = None
-
-    amenities: tuple[str, ...] = ()
 
     # Required, unlike the filters: an empty semantic query leaves nothing to
     # rank by, and an omitted list of unsupported asks is indistinguishable from
@@ -324,13 +304,6 @@ class ParseOutput(BaseModel):
         if not stripped:
             raise ValueError("must not be empty; describe the place wanted in a few words")
         return stripped
-
-
-# Copied to Filters as they are: same name, same meaning, and Filters applies
-# their bounds.
-PASSTHROUGH_FIELDS: Final[frozenset[str]] = (
-    frozenset(ParseOutput.model_fields) & frozenset(Filters.model_fields)
-) - {"amenities"}
 
 
 def response_schema(grounding: Grounding) -> dict[str, Any]:
@@ -355,12 +328,7 @@ def response_schema(grounding: Grounding) -> dict[str, Any]:
             field_schema.pop("title", None)
             field_schema.pop("default", None)
 
-    properties = schema["properties"]
-    for field, names in grounding.vocabularies().items():
-        if names:
-            properties[field]["items"] = {"type": "string", "enum": names}
-        else:
-            del properties[field]
+    restrict_to_vocabulary(schema["properties"], grounding)
     return schema
 
 
@@ -446,14 +414,6 @@ class ParseResult:
     attempts: tuple[ParseAttempt, ...] = ()
 
 
-def _partition(names: Iterable[str], known: Container[str]) -> tuple[list[str], list[str]]:
-    kept: list[str] = []
-    rejected: list[str] = []
-    for name in names:
-        (kept if name in known else rejected).append(name)
-    return kept, rejected
-
-
 def ground(body: Mapping[str, Any], grounding: Grounding) -> ParseResult:
     """Validate a response body and convert it into ``Filters``.
 
@@ -466,37 +426,14 @@ def ground(body: Mapping[str, Any], grounding: Grounding) -> ParseResult:
             its values break a bound :class:`Filters` enforces.
     """
     output = ParseOutput.model_validate(body)
-
-    # Keyed on (field, name) and insertion-ordered, so a name the model repeats
+    # Each (field, name) once, in the order written, so a name the model repeats
     # is one hallucination rather than two in the evaluation's count.
-    rejected: dict[UngroundedValue, str] = {}
-    lookups: dict[str, tuple[int, ...]] = {}
-    for field, lookup in _LOOKUPS.items():
-        vocabulary = grounding.lookup(field)
-        names: tuple[str, ...] = getattr(output, field)
-        kept, unknown = _partition(names, vocabulary)
-        lookups[lookup.filters_field] = tuple(vocabulary[name] for name in kept)
-        rejected.update(
-            (UngroundedValue(field, name), lookup.ungrounded_reason) for name in unknown
-        )
-    amenities, unknown_amenities = _partition(output.amenities, grounding.amenities)
-    rejected.update(
-        (UngroundedValue("amenities", name), _AMENITY_UNGROUNDED_REASON)
-        for name in unknown_amenities
-    )
-    ungrounded = tuple(rejected)
-
-    filters = Filters.model_validate(
-        {
-            **output.model_dump(include=set(PASSTHROUGH_FIELDS)),
-            **lookups,
-            "amenities": tuple(amenities),
-        }
-    )
+    resolved = resolve_names(output, grounding)
+    ungrounded = tuple(UngroundedValue(item.field, item.value) for item in resolved.unknown)
 
     moved = tuple(
-        UnsupportedConstraint(constraint=item.value, reason=reason)
-        for item, reason in rejected.items()
+        UnsupportedConstraint(constraint=item.value, reason=_UNGROUNDED_REASONS[item.field])
+        for item in ungrounded
         if not _already_reported(item.value, output.unsupported_constraints)
     )
     if ungrounded:
@@ -508,7 +445,7 @@ def ground(body: Mapping[str, Any], grounding: Grounding) -> ParseResult:
             len(moved),
         )
     return ParseResult(
-        filters=filters,
+        filters=resolved.filters,
         semantic_query=output.semantic_query,
         unsupported_constraints=(*output.unsupported_constraints, *moved),
         ungrounded=ungrounded,

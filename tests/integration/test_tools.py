@@ -1,0 +1,659 @@
+"""The tools against a real database: Scout's migrations, a real Brindle index, made-up rows.
+
+What only a real database can show:
+
+* **`count_matches` counts what a search would rank.** Not "a similar
+  predicate": the search's own statements, every fan-out branch of them, are
+  run as an exact scan with no limit, and the ids they return are counted. If
+  the two ever disagree -- a `float4` bound rounded differently, a disjunction
+  expressed differently -- every relaxation the agent reasons about from a
+  count is built on a wrong number.
+* **`field_stats` describes the rows it claims to**, NULLs included, checked
+  against values read independently and summarised in Python.
+* **Review text leaves scrubbed**, from real rows.
+* **A real database failure raises**, with the server's own error as the cause,
+  and never comes back as an empty answer or as a refusal.
+
+The vocabulary is read with `load_grounding`, the loader Parse uses, so the
+names a tool accepts are the ones the database really holds.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import statistics
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from datetime import date
+from typing import Any
+
+import psycopg
+import pytest
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
+from psycopg.rows import TupleRow
+
+from scout.config import Settings, get_settings
+from scout.data.amenities import indexed_amenity_columns, indexed_amenity_names
+from scout.data.document import NAME_PLACEHOLDER
+from scout.data.index import build_indexes
+from scout.data.migrate import apply_migrations
+from scout.graph.parse import Grounding, load_grounding
+from scout.retrieval import search as search_module
+from scout.retrieval.pool import Pool, open_pool
+from scout.retrieval.query import RetrievalQuery, filters_to_sql
+from scout.retrieval.search import Lookups, RetrievalError, Retriever, float4_value
+from scout.retrieval.vocabulary import NamedFilters, resolve_names
+from scout.tools import ToolContext, ToolOutcome, ToolServices, call_tool
+from scout.tools.counts import STATS_COLUMNS, count_listings
+from scout.tools.search import SearchListingsResult
+
+pytestmark = pytest.mark.integration
+
+Connection = psycopg.Connection[TupleRow]
+
+SCHEMA = "scout_tools_test"
+DIMS = 8
+LISTINGS = 3_000
+EF_SEARCH = 100
+NEIGHBOURHOODS = ("Northside", "Harbour", "Old Town", "Riverside")
+ROOM_TYPES = ("Entire home/apt", "Private room")
+PROPERTY_TYPES = ("Entire rental unit", "Loft")
+PETS = "Pets allowed"
+UNINDEXED = "Wifi"
+
+SETTINGS = Settings(  # type: ignore[call-arg]
+    _env_file=None,
+    embedding_dims=DIMS,
+    ef_search=EF_SEARCH,
+    candidate_pool=EF_SEARCH,
+    disjunction_fanout_cap=4,
+)
+
+#: The listing whose reviews the review tests read, and one with none.
+REVIEWED = 1
+UNREVIEWED = 2
+#: Oldest first, as written; the tool shows them newest first.
+REVIEWS = (
+    (date(2026, 1, 10), "Fine for a weekend."),
+    (date(2026, 2, 11), "Great location, a little noisy at night."),
+    (date(2026, 3, 12), "Spotless.<br/>Would book again."),
+    (date(2026, 4, 13), "Marisol was a wonderful host.<br/>Quiet street, thanks Marisol!"),
+)
+
+
+class UnitEncoder:
+    """The same unit vector for any text. Ranking is not what these tests measure."""
+
+    def encode(self, texts: Sequence[str]) -> Sequence[Sequence[float]]:
+        return [[1 / math.sqrt(DIMS)] * DIMS for _ in texts]
+
+
+# ------------------------------------------------------------------ fixture --
+
+
+def _conninfo() -> str:
+    return make_conninfo(get_settings().database_url, options=f"-c search_path={SCHEMA},public")
+
+
+def _drop_schema(conn: Connection) -> None:
+    conn.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(SCHEMA)))
+
+
+@pytest.fixture(scope="module")
+def corpus() -> Iterator[Connection]:
+    """The migrated schema, its rows and its index. Read-only once built."""
+    try:
+        conn = psycopg.connect(_conninfo(), connect_timeout=5, autocommit=True)
+    except psycopg.Error as exc:
+        # The error names the host and port; the DSN would print its password.
+        pytest.skip(f"database not reachable: {exc}")
+    with conn:
+        _drop_schema(conn)
+        try:
+            conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(SCHEMA)))
+            conn.execute(sql.SQL("SET search_path TO {}, public").format(sql.Identifier(SCHEMA)))
+            apply_migrations(conn)
+            _insert_lookups(conn)
+            _insert_listings(conn)
+            _insert_reviews(conn)
+            conn.execute("ANALYZE listings")
+            build_indexes(conn, dims=DIMS, ef_search=EF_SEARCH)
+            yield conn
+        finally:
+            _drop_schema(conn)
+
+
+def _insert_lookups(conn: Connection) -> None:
+    conn.execute(
+        "INSERT INTO data_snapshot (snapshot_date, city, listing_count, review_count) "
+        "VALUES (%s, %s, %s, %s)",
+        (date(2026, 1, 1), "Synthetic City", LISTINGS, len(REVIEWS)),
+    )
+    for table, names in (
+        ("neighbourhoods", NEIGHBOURHOODS),
+        ("room_types", ROOM_TYPES),
+        ("property_types", PROPERTY_TYPES),
+    ):
+        for name in names:
+            conn.execute(
+                sql.SQL("INSERT INTO {} (name) VALUES (%s)").format(sql.Identifier(table)),
+                (name,),
+            )
+    for name, column in zip(indexed_amenity_names(), indexed_amenity_columns(), strict=True):
+        conn.execute(
+            "INSERT INTO amenities (name, indexed_column, is_canonical) VALUES (%s, %s, true)",
+            (name, column),
+        )
+    conn.execute("INSERT INTO amenities (name) VALUES (%s)", (UNINDEXED,))
+
+
+def _insert_listings(conn: Connection) -> None:
+    """Every filterable column varied, with NULLs where the source has them.
+
+    One in eleven has no price, one in thirteen no bedroom count, one in nine
+    no rating. Ratings step by 0.1 from 3.5, so many sit exactly on 4.7 -- the
+    value a `float4` bound once silently dropped. Vectors are md5-random, so
+    Brindle's filtered traversal is not confounded by a curve.
+    """
+    conn.execute(
+        """
+        INSERT INTO listings (
+            source_listing_id, name, neighbourhood_id, room_type_id, property_type_id,
+            latitude, longitude, price_gbp, accommodates, bedrooms, beds, bathrooms,
+            minimum_nights, rating, location_score, cleanliness_score, number_of_reviews,
+            instant_bookable, host_is_superhost, amenities, has_pets_allowed, embedding
+        )
+        SELECT 700000 + g,
+               'Listing ' || (g + 1) || CASE WHEN g = 0 THEN ' &amp; garden' ELSE '' END,
+               (SELECT id FROM neighbourhoods
+                 WHERE name = (%(neighbourhoods)s::text[])[1 + g %% 4]),
+               (SELECT id FROM room_types WHERE name = (%(rooms)s::text[])[1 + g %% 2]),
+               (SELECT id FROM property_types
+                 WHERE name = (%(properties)s::text[])[1 + (g / 3) %% 2]),
+               51.3 + (g %% 40) * 0.01, -0.5 + (g %% 80) * 0.01,
+               CASE WHEN g %% 11 = 0 THEN NULL ELSE (40 + (g * 37) %% 300)::float4 END,
+               (1 + g %% 6)::int2,
+               CASE WHEN g %% 13 = 0 THEN NULL ELSE (g %% 4)::int2 END,
+               (g %% 5)::int2,
+               (1 + g %% 3)::float4,
+               1 + g %% 7,
+               CASE WHEN g %% 9 = 0 THEN NULL ELSE (3.5 + (g %% 16) / 10.0)::float4 END,
+               (4.0 + (g %% 11) / 10.0)::float4,
+               (4.2 + (g %% 8) / 10.0)::float4,
+               (g * 7) %% 60,
+               NULL,
+               g %% 3 = 1,
+               CASE WHEN g %% 5 = 0 THEN ARRAY[%(unindexed)s, %(pets)s, 'Bathtub']
+                    ELSE ARRAY[%(unindexed)s] END,
+               g %% 5 = 0,
+               (SELECT array_agg(
+                           (('x' || substr(md5(g || ':' || d), 1, 8))::bit(32)::int
+                            / 2147483648.0)::real ORDER BY d)
+                  FROM generate_series(0, %(dims)s - 1) d)::real[]::brindle_vector
+        FROM generate_series(0, %(listings)s - 1) AS g
+        ORDER BY g
+        """,
+        {
+            "neighbourhoods": list(NEIGHBOURHOODS),
+            "rooms": list(ROOM_TYPES),
+            "properties": list(PROPERTY_TYPES),
+            "unindexed": UNINDEXED,
+            "pets": PETS,
+            "dims": DIMS,
+            "listings": LISTINGS,
+        },
+    )
+    conn.execute(
+        """
+        UPDATE listings SET embedding = (
+            SELECT array_agg(v / norm ORDER BY o)::real[]::brindle_vector
+            FROM unnest(embedding::real[]) WITH ORDINALITY AS u(v, o),
+                 (SELECT sqrt(sum(x * x)) AS norm FROM unnest(embedding::real[]) x) s
+        )
+        """
+    )
+
+
+def _insert_reviews(conn: Connection) -> None:
+    for written, comments in REVIEWS:
+        conn.execute(
+            "INSERT INTO reviews (listing_id, date, comments) VALUES (%s, %s, %s)",
+            (REVIEWED, written, comments),
+        )
+
+
+@pytest.fixture(scope="module")
+def vocabulary(corpus: Connection) -> Grounding:
+    return load_grounding(corpus)
+
+
+@pytest.fixture
+def pool(corpus: Connection) -> Iterator[Pool]:
+    with open_pool(_conninfo(), max_size=2) as opened:
+        yield opened
+
+
+@pytest.fixture
+def retriever(pool: Pool) -> Retriever:
+    return Retriever.from_pool(pool, UnitEncoder(), settings=SETTINGS)
+
+
+def _context(
+    listings: Any, vocabulary: Grounding, *, guest_floor: int | None = None
+) -> ToolContext:
+    return ToolContext(
+        services=ToolServices(listings=listings, vocabulary=vocabulary, settings=SETTINGS),
+        guest_floor=guest_floor,
+    )
+
+
+@pytest.fixture
+def tools(retriever: Retriever, vocabulary: Grounding) -> ToolContext:
+    return _context(retriever, vocabulary)
+
+
+def _ok(outcome: ToolOutcome) -> dict[str, Any]:
+    assert outcome.error is None, outcome.error
+    body: dict[str, Any] = json.loads(outcome.content())
+    return body
+
+
+# --------------------------------------------------------- count_matches --
+
+#: Filter sets covering every way a predicate is composed: plain bounds, a
+#: `float4` bound sitting on stored values, a fan-out, a fan-out past the cap
+#: (one `= ANY` statement), an indexed amenity, NULL exclusion, booleans.
+COUNTED: dict[str, dict[str, Any]] = {
+    "everything": {},
+    "price and guests": {"max_price": 200, "min_accommodates": 2},
+    "a float4 bound on stored values": {"min_rating": 4.7},
+    "a disjunction that fans out": {
+        "neighbourhoods": ["Northside", "Harbour"],
+        "room_types": ["Private room"],
+    },
+    "a disjunction past the fan-out cap": {
+        "neighbourhoods": ["Northside", "Harbour", "Old Town"],
+        "room_types": ["Private room", "Entire home/apt"],
+    },
+    "an indexed amenity": {"amenities": [PETS], "min_bedrooms": 1},
+    "a zero bound that still excludes unknowns": {"min_bedrooms": 0},
+    "booleans and a stay": {"host_is_superhost": True, "max_minimum_nights": 3},
+    "nothing at all": {"neighbourhoods": ["Riverside"], "min_price": 10_000},
+}
+
+
+def _unlimited_search_ids(
+    conn: Connection, retriever: Retriever, vocabulary: Grounding, arguments: dict[str, Any]
+) -> set[int]:
+    """Every listing the search's own statements match, with no limit and no index.
+
+    The statements `Retriever.search` would run for these filters, every
+    branch, with the limit lifted past the table and index scans forbidden so
+    each is an exact scan: nothing is lost to `ef_search` or to the graph.
+    """
+    filters = resolve_names(NamedFilters.model_validate(arguments), vocabulary).filters
+    plan = filters_to_sql(
+        filters,
+        indexed_amenities=retriever.lookups.indexed_amenities,
+        query_embedding=UnitEncoder().encode(["x"])[0],
+        limit=LISTINGS * 10,
+        fanout_cap=SETTINGS.disjunction_fanout_cap,
+    )
+    ids: set[int] = set()
+    with conn.transaction():
+        conn.execute("SET LOCAL enable_indexscan = off")
+        conn.execute("SET LOCAL enable_bitmapscan = off")
+        for query in plan.queries:
+            assert _scans_exactly(conn, query)
+            ids.update(int(row[0]) for row in conn.execute(query.statement, query.params))
+    return ids
+
+
+def _scans_exactly(conn: Connection, query: RetrievalQuery) -> bool:
+    plan = conn.execute(sql.SQL("EXPLAIN ") + query.statement, query.params).fetchall()
+    return not any("Index" in str(line[0]) for line in plan)
+
+
+@pytest.mark.parametrize("arguments", list(COUNTED.values()), ids=list(COUNTED))
+def test_count_matches_counts_exactly_what_an_unlimited_search_would_match(
+    corpus: Connection,
+    retriever: Retriever,
+    vocabulary: Grounding,
+    tools: ToolContext,
+    arguments: dict[str, Any],
+) -> None:
+    counted = _ok(call_tool("count_matches", arguments, tools))["count"]
+    matched = _unlimited_search_ids(corpus, retriever, vocabulary, arguments)
+    assert counted == len(matched)
+
+
+def test_the_counted_filter_sets_are_not_trivial(
+    corpus: Connection, retriever: Retriever, vocabulary: Grounding
+) -> None:
+    """A comparison of empty sets proves nothing: every filter set but the one
+    meant to match nothing matches some listings, and fewer than all of them."""
+    for name, arguments in COUNTED.items():
+        matched = len(_unlimited_search_ids(corpus, retriever, vocabulary, arguments))
+        if name == "nothing at all":
+            assert matched == 0
+        elif name == "everything":
+            assert matched == LISTINGS
+        else:
+            assert 0 < matched < LISTINGS, name
+
+
+def test_a_listing_rated_exactly_on_the_bound_is_counted(
+    corpus: Connection, tools: ToolContext
+) -> None:
+    """Stored as `float4`, 4.7 reads back as 4.69999981. Compared with a
+    `float8` 4.7 it would fail `>=`, and every listing rated 4.70 would vanish."""
+    on_the_bound = corpus.execute(
+        "SELECT count(*) FROM listings WHERE rating = 4.7::real"
+    ).fetchone()
+    at_least = corpus.execute("SELECT count(*) FROM listings WHERE rating >= 4.7::real").fetchone()
+    assert on_the_bound is not None and on_the_bound[0] > 0
+    assert at_least is not None
+    assert _ok(call_tool("count_matches", {"min_rating": 4.7}, tools))["count"] == at_least[0]
+
+
+class _OnConnection:
+    """A `ListingSource` reading through one connection the test controls."""
+
+    def __init__(self, conn: Connection, lookups: Lookups) -> None:
+        self._conn = conn
+        self._lookups = lookups
+
+    @property
+    def lookups(self) -> Lookups:
+        return self._lookups
+
+    def search(self, *args: object, **kwargs: object) -> Any:
+        raise AssertionError("not searched in this test")
+
+    @contextmanager
+    def read_transaction(self) -> Iterator[Connection]:
+        with self._conn.transaction():
+            yield self._conn
+
+
+def test_a_listing_with_no_embedding_is_not_counted(
+    corpus: Connection, retriever: Retriever, vocabulary: Grounding
+) -> None:
+    """A ranked scan never returns one, so a count that included it would
+    promise the agent a listing no search can find. Added and rolled back."""
+    filters = resolve_names(NamedFilters(neighbourhoods=("Riverside",)), vocabulary).filters
+    with psycopg.connect(_conninfo(), connect_timeout=5) as conn:
+        source = _OnConnection(conn, retriever.lookups)
+        before = count_listings(filters, source).count
+        conn.execute(
+            "INSERT INTO listings (source_listing_id, name, neighbourhood_id, room_type_id, "
+            "property_type_id, latitude, longitude, accommodates, minimum_nights, "
+            "number_of_reviews) VALUES (1, 'Unembedded', %s, 1, 1, 51.5, -0.1, 2, 1, 0)",
+            (filters.neighbourhood_ids[0],),
+        )
+        unembedded = conn.execute(
+            "SELECT count(*) FROM listings WHERE neighbourhood_id = %s",
+            (filters.neighbourhood_ids[0],),
+        ).fetchone()
+        assert unembedded is not None and unembedded[0] == before + 1
+        assert count_listings(filters, source).count == before
+        conn.rollback()
+
+
+# ------------------------------------------------------------ field_stats --
+
+
+def _independent_values(
+    corpus: Connection, column: str, neighbourhood: int | None, min_accommodates: int | None
+) -> list[Any]:
+    """The column's values over a simple filter set, by a query written out by hand."""
+    query = sql.SQL(
+        "SELECT {column} FROM listings WHERE embedding IS NOT NULL "
+        "AND (%(n)s::int IS NULL OR neighbourhood_id = %(n)s) "
+        "AND (%(a)s::int IS NULL OR accommodates >= %(a)s)"
+    ).format(column=sql.Identifier(column))
+    return [row[0] for row in corpus.execute(query, {"n": neighbourhood, "a": min_accommodates})]
+
+
+@pytest.mark.parametrize("field", ["price", "rating", "bedrooms", "accommodates", "bathrooms"])
+@pytest.mark.parametrize("narrowed", [False, True], ids=["everything", "harbour for two"])
+def test_field_stats_match_the_values_read_and_summarised_independently(
+    corpus: Connection,
+    vocabulary: Grounding,
+    tools: ToolContext,
+    field: str,
+    narrowed: bool,
+) -> None:
+    arguments: dict[str, Any] = {"field": field}
+    neighbourhood = min_accommodates = None
+    if narrowed:
+        arguments |= {"neighbourhoods": ["Harbour"], "min_accommodates": 2}
+        neighbourhood, min_accommodates = vocabulary.neighbourhoods["Harbour"], 2
+    values = _independent_values(corpus, STATS_COLUMNS[field], neighbourhood, min_accommodates)
+    published = [
+        float4_value(value) if isinstance(value, float) else value
+        for value in values
+        if value is not None
+    ]
+
+    stats = _ok(call_tool("field_stats", arguments, tools))
+
+    assert stats["matches"] == len(values)
+    assert stats["non_null"] == len(published)
+    assert stats["non_null"] < stats["matches"] or field in ("accommodates", "bathrooms")
+    assert stats["min"] == pytest.approx(min(published), abs=0.005)
+    assert stats["max"] == pytest.approx(max(published), abs=0.005)
+    assert stats["median"] == pytest.approx(statistics.median(published), abs=0.005)
+
+
+def test_stats_over_no_listings_are_null(tools: ToolContext) -> None:
+    stats = _ok(
+        call_tool(
+            "field_stats",
+            {"field": "price", "neighbourhoods": ["Riverside"], "min_price": 10_000},
+            tools,
+        )
+    )
+    assert stats == {
+        "field": "price",
+        "matches": 0,
+        "non_null": 0,
+        "min": None,
+        "median": None,
+        "max": None,
+        "excludes_unknown": ["min_price"],
+    }
+
+
+def test_every_field_on_the_allowlist_is_a_numeric_column_of_listings(corpus: Connection) -> None:
+    types = dict(
+        corpus.execute(
+            "SELECT column_name, data_type FROM information_schema.columns "
+            "WHERE table_schema = %s AND table_name = 'listings'",
+            (SCHEMA,),
+        ).fetchall()
+    )
+    numeric = {"smallint", "integer", "bigint", "real", "double precision"}
+    for field, column in STATS_COLUMNS.items():
+        assert types.get(column) in numeric, f"{field} -> {column} is {types.get(column)}"
+
+
+# -------------------------------------------------------- search_listings --
+
+
+def test_a_search_returns_no_more_than_the_count_and_every_row_fits_the_filters(
+    corpus: Connection, tools: ToolContext
+) -> None:
+    arguments = {"neighbourhoods": ["Harbour"], "max_price": 150, "min_accommodates": 3}
+    count = _ok(call_tool("count_matches", arguments, tools))["count"]
+    outcome = call_tool(
+        "search_listings", {**arguments, "semantic_query": "flat", "limit": 20}, tools
+    )
+    body = _ok(outcome)
+
+    assert 0 < body["returned"] <= min(count, 20)
+    assert isinstance(outcome.result, SearchListingsResult)
+    assert outcome.result.search.attempt.rows == body["returned"]
+    for row in body["listings"]:
+        assert row["neighbourhood"] == "Harbour"
+        assert row["price"] is not None and row["price"] <= 150
+        assert row["accommodates"] >= 3
+    assert body["excludes_unknown"] == ["max_price"]
+
+
+def test_a_search_past_the_fan_out_cap_says_its_conditions_ran_after_the_scan(
+    tools: ToolContext,
+) -> None:
+    arguments = COUNTED["a disjunction past the fan-out cap"]
+    body = _ok(call_tool("search_listings", {**arguments, "semantic_query": "flat"}, tools))
+    assert body["post_filtered"] == ["neighbourhoods", "room_types"]
+    if body["returned"] < body["limit"]:
+        assert "count_matches" in body["note"]
+
+
+def test_a_search_that_fails_raises_and_is_never_an_empty_result(
+    monkeypatch: pytest.MonkeyPatch, tools: ToolContext
+) -> None:
+    def refuse(*args: object) -> list[Any]:
+        raise psycopg.OperationalError("server closed the connection unexpectedly")
+
+    monkeypatch.setattr(search_module, "_fetch_branch", refuse)
+    with pytest.raises(RetrievalError, match="failed at branch 1 of 1"):
+        call_tool("search_listings", {"semantic_query": "flat"}, tools)
+
+
+# ------------------------------------------------------------ get_listing --
+
+
+def test_get_listing_returns_the_stored_fields_by_name(
+    corpus: Connection, tools: ToolContext
+) -> None:
+    body = _ok(call_tool("get_listing", {"listing_id": 1}, tools))
+    stored = corpus.execute(
+        "SELECT price_gbp, accommodates, rating, number_of_reviews, amenities "
+        "FROM listings WHERE id = 1"
+    ).fetchone()
+    assert stored is not None
+    price, accommodates, rating, reviews, amenities = stored
+
+    assert body["id"] == 1
+    assert body["name"] == "Listing 1 & garden"
+    assert body["neighbourhood"] == NEIGHBOURHOODS[0]
+    assert body["price"] == float4_value(price)
+    assert body["accommodates"] == accommodates
+    assert body["rating"] == float4_value(rating)
+    assert body["reviews"] == reviews
+    assert body["amenities"] == sorted(amenities, key=lambda name: (name.casefold(), name))
+    assert not {"description", "source_listing_id", "latitude", "longitude"} & set(body)
+
+
+def test_get_listing_refuses_an_id_that_does_not_exist(tools: ToolContext) -> None:
+    outcome = call_tool("get_listing", {"listing_id": LISTINGS + 1_000}, tools)
+    assert outcome.error is not None
+    assert outcome.error.code == "not_found"
+
+
+# ------------------------------------------------------------ get_reviews --
+
+
+def test_get_reviews_returns_the_newest_first_with_names_removed(tools: ToolContext) -> None:
+    body = _ok(call_tool("get_reviews", {"listing_id": REVIEWED, "limit": 3}, tools))
+    assert body["stored"] == len(REVIEWS)
+    assert [review["date"] for review in body["reviews"]] == [
+        written.isoformat() for written, _ in reversed(REVIEWS[1:])
+    ]
+    newest = body["reviews"][0]["text"]
+    assert "Marisol" not in newest
+    assert newest.count(NAME_PLACEHOLDER) == 2
+    assert "<br" not in newest
+    assert "Quiet street" in newest
+
+
+def test_a_listing_with_no_reviews_returns_none(tools: ToolContext) -> None:
+    assert _ok(call_tool("get_reviews", {"listing_id": UNREVIEWED}, tools)) == {
+        "stored": 0,
+        "reviews": [],
+    }
+
+
+def test_get_reviews_refuses_an_id_that_does_not_exist(tools: ToolContext) -> None:
+    outcome = call_tool("get_reviews", {"listing_id": LISTINGS + 1_000}, tools)
+    assert outcome.error is not None
+    assert outcome.error.code == "not_found"
+
+
+# --------------------------------------------------------------- failures --
+
+
+@pytest.fixture
+def broken(pool: Pool, vocabulary: Grounding) -> ToolContext:
+    """Tools whose lookups send an amenity to a column the table does not have.
+
+    The server refuses the statement for real -- the cause is Postgres's own
+    error, not a stand-in.
+    """
+    retriever = Retriever(
+        pool,
+        UnitEncoder(),
+        settings=SETTINGS,
+        lookups=Lookups(
+            indexed_amenities={PETS: "has_hot_tub"},
+            neighbourhoods={},
+            room_types={},
+            property_types={},
+        ),
+    )
+    return _context(retriever, vocabulary)
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("count_matches", {"amenities": [PETS]}),
+        ("field_stats", {"field": "price", "amenities": [PETS]}),
+        ("search_listings", {"semantic_query": "flat", "amenities": [PETS]}),
+    ],
+)
+def test_a_statement_the_server_refuses_raises_with_its_error(
+    broken: ToolContext, tool: str, arguments: dict[str, Any]
+) -> None:
+    with pytest.raises(RetrievalError) as info:
+        call_tool(tool, arguments, broken)
+    assert isinstance(info.value.__cause__, psycopg.errors.UndefinedColumn)
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("count_matches", {}),
+        ("field_stats", {"field": "rating"}),
+        ("get_listing", {"listing_id": 1}),
+        ("get_reviews", {"listing_id": 1}),
+        ("search_listings", {"semantic_query": "flat"}),
+    ],
+)
+def test_a_database_that_is_gone_raises_for_every_tool(
+    pool: Pool, tools: ToolContext, tool: str, arguments: dict[str, Any]
+) -> None:
+    pool.close()
+    with pytest.raises(RetrievalError) as info:
+        call_tool(tool, arguments, tools)
+    assert isinstance(info.value.__cause__, psycopg.Error)
+
+
+def test_a_tool_s_read_is_read_only_and_bounded(retriever: Retriever) -> None:
+    with retriever.read_transaction() as conn:
+        assert conn.execute("SHOW transaction_read_only").fetchone() == ("on",)
+        assert conn.execute("SHOW statement_timeout").fetchone() == ("1min",)
+    with pytest.raises(psycopg.errors.ReadOnlySqlTransaction), retriever.read_transaction() as conn:
+        conn.execute("DELETE FROM reviews")
+
+
+def test_a_read_outlasting_the_query_budget_is_cancelled(pool: Pool) -> None:
+    impatient = Retriever.from_pool(
+        pool, UnitEncoder(), settings=SETTINGS.model_copy(update={"query_timeout_s": 0.2})
+    )
+    with pytest.raises(psycopg.errors.QueryCanceled), impatient.read_transaction() as conn:
+        conn.execute("SELECT pg_sleep(5)")
