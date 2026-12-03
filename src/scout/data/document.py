@@ -539,6 +539,17 @@ def plain_text(text: str) -> str:
     return " ".join(html.unescape(_TAG.sub(" ", text)).split())
 
 
+def review_display_text(comments: str) -> str:
+    """A stored review as anything outside the database may see it: names out, markup out.
+
+    The one path review text takes to the embedding and to a reader alike, so
+    the text a tool shows a model is scrubbed exactly as the embedded text was.
+    Scrubbed before the markup goes, so a `<br/>` still ends a sentence for the
+    scrubber, which is how its error rates were measured (`docs/DATA.md` § 4).
+    """
+    return plain_text(scrub_personal_names(comments))
+
+
 @dataclass(slots=True)
 class _Budget:
     """Estimated word pieces left in the document."""
@@ -654,9 +665,7 @@ def _review_excerpts(reviews: Iterable[ReviewText], budget: _Budget) -> list[str
     excerpts: list[str] = []
     words_left = MAX_REVIEW_WORDS
     for review in ordered:
-        # Scrubbed before the markup goes, so a `<br/>` still ends a sentence
-        # for the scrubber -- the same text the display path will scrub.
-        text = plain_text(scrub_personal_names(review.comments))
+        text = review_display_text(review.comments)
         if not text:
             continue
         excerpt = budget.take_words(text, max_words=words_left)

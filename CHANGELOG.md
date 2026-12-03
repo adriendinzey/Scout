@@ -273,6 +273,28 @@ Notable changes to Scout. Format loosely follows
   SDK's HTTP client or a model download would open one. The database is reached
   through libpq, below that module.
 
+- The five tools the agent loop will offer the model, in `scout.tools`:
+  `search_listings`, `count_matches`, `field_stats`, `get_listing` and
+  `get_reviews`, behind one registry that both modes will call. Each takes a
+  Pydantic input model, and its JSON schema is generated from that model, with
+  each filter's bounds from `Filters` and each name field enumerated from the
+  vocabulary Parse grounds in. Tests drive the validator with what the schema
+  declares: its example, every bound and one step past it, every listed name.
+  Arguments are flat, the shape Parse returns, and name lookups rather than
+  ids; Parse's response model and the tools now share that shape
+  (`NamedFilters`) and its resolution, so Parse's schema is byte-for-byte
+  unchanged. A mistake the model can correct comes back as a structured
+  refusal, kept small, from a closed set of codes (`invalid_argument`, `unknown_name`,
+  `unknown_field`, `guest_floor`, `not_found`, `unknown_tool`) naming the
+  arguments at fault; a database failure raises `RetrievalError` and is never
+  an empty result. The guest-count floor is enforced in the tools, so both
+  modes meet it. `count_matches` uses the search's own predicate and leaves out
+  listings without an embedding, and a test checks it against the search's own
+  statements run with no limit. A short search says why it is not a count. Review
+  text reaches the model through the same scrubbing function as the embedding,
+  and `get_listing` shows no description. Every read a tool makes beside a
+  search is read-only and bounded by the query's statement timeout.
+
 ### Changed
 
 - Parse and the agent default to **Claude Haiku 5.5** (`claude-haiku-5-5`)

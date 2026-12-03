@@ -66,29 +66,143 @@ diagram generated from the compiled graph rather than drawn by hand.
 
 ### The tools
 
-Each tool is a plain Python function with a JSON schema, a Pydantic-validated
-input model, and its own unit tests. Results are compact JSON, never prose.
-Filters are validated against the same model Parse produces, so invalid arguments
-come back as a structured error the model can read and correct — and the error is
-recorded in the trace, because how often the model gets its own tool arguments
-wrong is a number worth publishing.
+The tools live in `scout.tools`, and nothing in that package talks to a model.
+Each one is a Pydantic input model, a JSON schema generated from it, and a
+`run()`. The agent's loop offers `tool_specs(vocabulary)` to the model and runs
+whatever it asks for through `call_tool(name, arguments, context)`; the fixed
+baseline calls the same function. Results are compact JSON, never prose.
 
-| Tool | Input | Returns |
+| Tool | Arguments | Returns |
 |---|---|---|
-| `search_listings` | filters, semantic query, limit | ranked listings: id, name, distance, and the filter-relevant fields |
-| `count_matches` | filters | one count — how strict a filter set is, *before* spending a search on it |
-| `field_stats` | field name, filters | min, max, median, non-null count under those filters |
-| `get_listing` | listing id | the stored fields for one listing |
-| `get_reviews` | listing id, limit | stored review excerpts, personal names removed |
+| `search_listings` | filters, `semantic_query`, `limit` (default 10, at most 20, and never more than `SCOUT_CANDIDATE_POOL`) | ranked listings: id, name, distance, and the filter-relevant fields |
+| `count_matches` | filters | one exact count — how strict a filter set is, *before* spending a search on it |
+| `field_stats` | `field`, filters | min, median, max, and how many of the matches publish the field |
+| `get_listing` | `listing_id` | the stored fields for one listing, its full amenity list included |
+| `get_reviews` | `listing_id`, `limit` (default 3, at most 5) | the newest reviews that say anything, personal names removed, each cut at 500 characters |
+
+**Arguments are flat and complete.** The filter fields sit at the top level
+beside the tool's own arguments, exactly as Parse returns them, so the agent
+copies a filter set rather than translating it. Every call carries its whole
+filter set, and a filter left out is unconstrained: tools are stateless, and a
+repeated call is recognisably the same call. Lookups and amenities are names,
+never ids. The shape is `NamedFilters` in `scout.retrieval.vocabulary`, which
+Parse's own response model extends, and names are resolved by the same
+function. There is one difference. Parse records a name the database does not
+hold and carries on, while a tool refuses the call, because searching without
+the name would quietly widen the search the model asked for. As in Parse, a
+tool takes no `near`: Scout has no gazetteer.
 
 There is no `relax` tool. Relaxation is what it looks like when the agent calls
 `count_matches` or `search_listings` with different filters — which is the point:
 the interesting version of relaxation is a reasoned decision ("only 3 listings
 match at £150; the median in Hackney is £180") rather than a blind 15% bump.
 
-`field_stats` takes a column name chosen by the model, so it maps that name
-through an allowlist of filterable columns to a `psycopg.sql.Identifier`. An
-unknown field is a structured error, never interpolated text.
+**The schemas are generated, never written.** A schema that drifts from its
+validator gets the model refused for obeying it. Each comes from the tool's
+input model, with each filter's bounds taken from `Filters` (which the
+arguments are validated into) and each name field's items enumerated from the
+vocabulary, sorted. Titles and docstrings are left out, so renaming a class or
+editing a comment cannot move the cached prefix, and each schema carries one
+example call. The tests drive the validator with what the schema says: its
+example, a value at every declared bound and one just past it, and every name
+it lists.
+
+**What comes back.** A search:
+
+```json
+{"returned": 3, "limit": 10,
+ "listings": [{"id": 412, "name": "Canalside studio", "distance": 0.214,
+               "neighbourhood": "Hackney", "room_type": "Entire home/apt",
+               "price": 120.0, "accommodates": 2, "rating": 4.85, "reviews": 41}],
+ "excludes_unknown": ["max_price"],
+ "note": "Fewer than 10 came back, which is not a count of matches: ..."}
+```
+
+Every row carries those nine fields. A field the filter set narrowed on is
+added (`bedrooms`, `beds`, `bathrooms`, `minimum_nights`, `location_score`,
+`property_type`, `instant_bookable`, `host_is_superhost`), so the model can see
+how close to the bound each listing sits. `null` means the source does not
+publish the value, never zero. `post_filtered` names the filters applied after
+the ranked scan, and `excludes_unknown` the filters that dropped every listing
+without a value. Both use the argument names the model writes, never columns it
+has not seen. Each appears only when it is non-empty. `note` appears only when
+fewer rows came back than the limit. It says why that is not
+a count of matches, which the model cannot see for itself: a post-filter ran on
+at most the `ef_search` closest listings matching the other filters, or a very
+selective filter left the index a few matches short. It always points at `count_matches`.
+
+The others are `{"count": 57}`;
+`{"field": "price", "matches": 57, "non_null": 41, "min": 45.0, "median": 120.0, "max": 400.0}`;
+the listing keyed as a search row is, with every stored field; and
+`{"stored": 5, "reviews": [{"date": "2026-04-13", "text": "..."}]}`. Counts
+and stats carry `excludes_unknown` the same way. A refused call is
+`{"error": {"code": "unknown_name", "fields": ["neighbourhoods"], "message": "..."}}`.
+
+**A refusal is a result; a failure raises.** A model mistake comes back as a
+`ToolError` from a closed set of codes, so the evaluation counts invalid calls
+by kind rather than grepping prose:
+
+| Code | When |
+|---|---|
+| `invalid_argument` | the arguments do not fit the schema, or break a bound a filter enforces. An empty price window names both `min_price` and `max_price` |
+| `unknown_name` | a neighbourhood, room type, property type or amenity the database does not hold. The message suggests the closest real names |
+| `unknown_field` | a `field_stats` field off its allowlist |
+| `guest_floor` | a filter set that fits fewer guests than the request asked for |
+| `not_found` | a listing id that does not exist |
+| `unknown_tool` | a tool name that is not offered |
+
+`fields` names every argument at fault, and only names the tool defines: a key
+the model invented is recorded as `<unexpected argument>`, and a tool it
+invented as `<unknown tool>`, because the text itself is the model's own and
+could be anything, a listing's title included. `message` is written for the
+model and can quote what it sent, so a record of the call keeps the code and the
+fields and leaves the message out, and keeps no arguments at all for a refused
+call (`ToolOutcome.arguments` is `None`). A call that ran records its arguments
+in canonical form, as they ran, so two calls that mean the same thing are
+recorded the same way. The message spells out at most ten mistakes and cuts long
+text, so a refusal stays small, while `fields` still names every argument.
+
+Validation is stricter than Pydantic's default in three places, each of which
+would otherwise run a different call from the one meant or break the run:
+`true` is not the number 1, infinity is not a bound (it is not JSON either), and
+search text the encoder could not read is the model's mistake, not a system
+failure. A database failure is not a refusal. It
+raises `RetrievalError`, with the server's error as its cause, and is never
+returned as an empty result: the agent cannot tell "no listings matched" from
+"the database is down", and would start loosening filters to fix a broken
+connection.
+
+**The guest-count floor is enforced here**, not in the loop, so every call
+through a tool meets it, whichever mode made it. A filter set whose
+`min_accommodates` is below the group size Parse read from the request, or
+leaves it out, is refused. Raising it is fine.
+
+**`count_matches` counts what a search would rank.** Its predicate is
+`where_clause`, composed by the same code as the search's, so a `float4` bound
+rounds the same way and an amenity reaches the same column. It leaves out any
+listing without an embedding, because a ranked scan never returns one. The
+count is exact whichever conditions the index could have taken, so it is the
+check on a short search. A test runs the search's own statements, every
+fan-out branch, as exact scans with no limit, and compares the ids they match
+with the count.
+
+**`field_stats`** maps the field the model names through an allowlist
+(`price`, `accommodates`, `bedrooms`, `beds`, `bathrooms`, `minimum_nights`,
+`rating`, `location_score`, `reviews`) to a `psycopg.sql.Identifier`. A field
+off the list is refused before any SQL is composed, and the composition refuses
+it again. The median is `percentile_cont(0.5)`. Like the minimum and the
+maximum it ignores listings that do not publish the field, and `non_null` says
+how many values it was taken over.
+
+**`get_listing` leaves the description out**, along with Airbnb's id and the
+coordinates. Descriptions are host-written and some carry the host's first
+name, and showing them is still undecided (`docs/DATA.md` § 4). **`get_reviews`**
+passes every review through `review_display_text`, the one path review text
+takes to the embedding and to a reader, so names are removed exactly as they
+were before embedding.
+
+Every database read a tool makes beside a search runs on the search's pool, in
+a read-only transaction with the same statement timeout.
 
 ### The limits
 

@@ -64,6 +64,8 @@ from scout.llm.pricing import Usage
 from scout.llm.usage import UsageAccumulator
 from scout.retrieval.filters import Filters, NearFilter
 from scout.retrieval.search import Attempt, BranchRun, Candidate
+from scout.tools import TOOLS, call_tool
+from tests.unit.tool_fakes import FakeListings, context
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC = REPO_ROOT / "src" / "scout"
@@ -700,6 +702,23 @@ class TestRedactionForPostingFailsClosed:
             postable["filters"]  # type: ignore[arg-type]
         )
 
+    def test_every_argument_a_real_tool_takes_is_classified(self) -> None:
+        """The allowlist was written before the tools existed; this ties it to them.
+
+        Each argument is kept or deliberately withheld -- the agent's own search
+        text and any listing id -- so an argument a tool gains later fails here
+        until someone decides, rather than being posted or dropped by accident.
+        """
+        allowlist = POSTABLE["tool_calls"]
+        assert isinstance(allowlist, Each)
+        assert isinstance(allowlist.spec, Mapping)
+        kept = set(allowlist.spec["arguments"])  # type: ignore[arg-type]
+        withheld = {"semantic_query", "listing_id"}
+        assert not kept & withheld
+        for tool in TOOLS:
+            unclassified = set(tool.input_model.model_fields) - kept - withheld
+            assert not unclassified, f"{tool.name} takes {unclassified}"
+
     def test_tool_arguments_cover_the_filter_vocabulary(self) -> None:
         # A filter the agent changed is the most useful thing in a bug report,
         # so every one is kept (a `near` filter without its point).
@@ -887,3 +906,95 @@ class TestReviewTextIsScrubbedBeforeItIsEmbedded:
             and "scrub" in node.name.lower()
         )
         assert scrubbers == ["data/document.py:scrub_personal_names"]
+
+
+def _callers_of(name: str, module: ast.Module) -> list[str]:
+    """The innermost function (or ``<module>``) holding each call to ``name``.
+
+    However it is spelled -- ``name(...)`` or ``module.name(...)`` -- and in a
+    sync or async function, or at module level.
+    """
+    callers: list[str] = []
+
+    def visit(node: ast.AST, inside: str) -> None:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            inside = node.name
+        if isinstance(node, ast.Call):
+            called = node.func
+            spelled = (
+                called.id
+                if isinstance(called, ast.Name)
+                else called.attr
+                if isinstance(called, ast.Attribute)
+                else None
+            )
+            if spelled == name:
+                callers.append(inside)
+        for child in ast.iter_child_nodes(node):
+            visit(child, inside)
+
+    visit(module, "<module>")
+    return callers
+
+
+class TestReviewTextIsScrubbedBeforeItIsShown:
+    """The display half: review text reaching the agent goes through the same scrubber.
+
+    `get_reviews` is the first path that shows review text to anyone. It must
+    scrub as the embedding path does, through the one function both share, so
+    the measured error rates hold for what is shown as well as what is embedded.
+    """
+
+    def test_a_name_in_a_stored_review_never_reaches_a_tool_result(self) -> None:
+        listings = FakeListings(
+            reads=[
+                [(2,)],
+                [
+                    (date(2025, 6, 1), "Marisol was a wonderful host.<br/>Quiet street."),
+                    (date(2025, 5, 1), "Thanks Marisol, see you soon!"),
+                ],
+            ]
+        )
+        outcome = call_tool("get_reviews", {"listing_id": 7}, context(listings))
+        shown = outcome.content()
+        assert "Marisol" not in shown
+        assert shown.count(NAME_PLACEHOLDER) == 2
+
+    def test_only_the_shared_display_function_calls_the_scrubber(self) -> None:
+        """One call path: the template and the tools both go through
+        `review_display_text`, which scrubs before stripping markup. A module
+        calling the scrubber itself could do it in the other order."""
+        callers = sorted(
+            f"{path.relative_to(SRC)}:{function}"
+            for path in SRC.rglob("*.py")
+            for function in _callers_of(
+                "scrub_personal_names", ast.parse(path.read_text(encoding="utf-8"))
+            )
+        )
+        assert callers == ["data/document.py:review_display_text"]
+
+    def test_no_other_module_so_much_as_names_the_scrubber(self) -> None:
+        """Which also rules out passing it to `map`, or calling it by an alias."""
+        for path in SRC.rglob("*.py"):
+            if path == SRC / "data" / "document.py":
+                continue
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                named = (
+                    getattr(node, "id", None),
+                    getattr(node, "attr", None),
+                    getattr(node, "name", None),
+                )
+                assert "scrub_personal_names" not in named, path
+
+    @pytest.mark.parametrize(
+        ("planted", "caller"),
+        [
+            ("def show(t):\n    return scrub_personal_names(t)\n", "show"),
+            ("def show(t):\n    return document.scrub_personal_names(t)\n", "show"),
+            ("async def show(t):\n    return scrub_personal_names(t)\n", "show"),
+            ("SHOWN = [scrub_personal_names(t) for t in TEXTS]\n", "<module>"),
+        ],
+    )
+    def test_the_caller_scan_sees_every_way_of_calling_it(self, planted: str, caller: str) -> None:
+        """A scan that missed one spelling would pass with a second call path."""
+        assert _callers_of("scrub_personal_names", ast.parse(planted)) == [caller]
