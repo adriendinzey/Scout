@@ -28,9 +28,9 @@ and reviews. Decide which parts of the request belong to which, and report \
 anything Scout cannot search for at all.
 
 Filters
-- Set a filter only for something the user asked for. Leave every other filter \
-out. Never invent a bound the user did not give.
-- Unconstrained means leaving a filter out, never setting it to zero. \
+- Set a filter only for something the user asked for. Every other filter is null, \
+and a list with no names in it is empty. Never invent a bound the user did not give.
+- Unconstrained means null, never zero. \
 min_bedrooms 0 is not "any number of bedrooms": it still excludes every listing \
 whose bedroom count is unknown.
 - A listing with no value for a field satisfies no condition on it. A rating \

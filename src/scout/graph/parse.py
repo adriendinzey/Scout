@@ -323,12 +323,18 @@ def response_schema(grounding: Grounding) -> dict[str, Any]:
         definition.pop("title", None)
         for field_schema in definition["properties"].values():
             # A `default` would be folded into the field's description by the
-            # SDK, as Python syntax. The prompt already says that an absent
-            # filter is unconstrained.
+            # SDK, as Python syntax. The prompt already says how an
+            # unconstrained filter is written.
             field_schema.pop("title", None)
             field_schema.pop("default", None)
 
     restrict_to_vocabulary(schema["properties"], grounding)
+    # Every field is required, and an unconstrained filter is written as null.
+    # The API compiles the schema into a grammar whose size roughly doubles with
+    # each field that may be left out, and it refused the sixteen filters as
+    # optional ("Schema is too complex"). Required, it accepts them at once.
+    # `ParseOutput` itself still reads a missing filter as unconstrained.
+    schema["required"] = list(schema["properties"])
     return schema
 
 

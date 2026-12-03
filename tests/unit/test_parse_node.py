@@ -437,10 +437,43 @@ class TestTheResponseSchema:
         assert "amenities" not in response_schema(no_amenities)["properties"]
         assert "amenities (0):\n- (none" in no_amenities.render()
 
-    def test_requires_the_semantic_query_and_the_unsupported_list(self) -> None:
-        required = set(response_schema(GROUNDING)["required"])
+    def test_every_field_is_required_so_the_api_can_compile_the_schema(self) -> None:
+        """The API's schema compiler roughly doubles its work per optional field.
 
-        assert required == {"semantic_query", "unsupported_constraints"}
+        With the sixteen filters optional it refused every request: "Schema is
+        too complex." No scripted answer could show that. Its documented limit
+        on fields with a choice of types is 16, and each nullable filter is one.
+        """
+        sent = transform_schema(response_schema(GROUNDING))
+
+        assert set(sent["required"]) == set(sent["properties"])
+        choices = [name for name, field in sent["properties"].items() if "anyOf" in field]
+        assert len(choices) <= 16
+
+    def test_every_filter_can_be_left_unconstrained(self) -> None:
+        """Required must not mean constrained: each filter takes null, or no names."""
+        properties = response_schema(GROUNDING)["properties"]
+
+        for name, field in properties.items():
+            if name in {"semantic_query", "unsupported_constraints"}:
+                continue
+            is_list = field.get("type") == "array" and "minItems" not in field
+            assert is_list or {"type": "null"} in field["anyOf"], name
+
+    def test_an_answer_of_nulls_constrains_nothing(self) -> None:
+        nulls = {
+            name: [] if field.get("type") == "array" else None
+            for name, field in response_schema(GROUNDING)["properties"].items()
+        }
+        result, _, _ = run(json_turn({**nulls, "semantic_query": "quiet flat"}))
+
+        assert result.filters == Filters()
+
+    def test_an_answer_that_leaves_a_filter_out_is_still_accepted(self) -> None:
+        """Parse reads a missing filter as unconstrained, as it always has."""
+        result, _, _ = run(json_turn(body(min_rating=4.5)))
+
+        assert result.filters == Filters(min_rating=4.5)
 
     def test_sends_no_docstring_to_the_model(self) -> None:
         """A docstring edit must not move the cached prefix."""
@@ -956,7 +989,8 @@ class TestThePromptStates:
     @pytest.mark.parametrize(
         "statement",
         [
-            "Unconstrained means leaving a filter out, never setting it to zero",
+            "Every other filter is null, and a list with no names in it is empty",
+            "Unconstrained means null, never zero",
             "A listing with no value for a field satisfies no condition on it",
             "Prices are per night, in GBP",
             "Scout has no dates or availability",
