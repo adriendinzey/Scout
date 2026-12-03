@@ -118,7 +118,9 @@ misses its expectation is listed in the test as a known miss and runs as a
 strict expected failure. Of the first recording, on 2026-12-03 with Claude Haiku
 5.5, nine answers met their expectation and two did not. In one, "good for
 working remotely" became a workspace filter and "near the water" was reported as
-unsupported; in the other, "luxury" was. The test does not check one more rule
+unsupported; in the other, "luxury" was. One check was made stricter after its
+answer was seen: the "luxury" query had skipped the unsupported list, and
+checking it lowered the score from ten to nine. The test does not check one more rule
 of the prompt, that the semantic query leaves out numbers a filter already
 carries, and four of the eleven answers break it.
 

@@ -2,7 +2,9 @@
 
 Each query in ``tests/fixtures/parse/cases.json`` has an expected parse below,
 written by hand before any response was recorded. Recording first and asserting
-afterwards would only prove the model is consistent, not that it is right.
+afterwards would only prove the model is consistent, not that it is right. One
+was made stricter afterwards, ``contradiction``, which turned its pass into a
+known miss.
 
 The recorded answers are replayed through the real Parse node with the backend
 faked, so this runs in the unit suite with no key, no network and no cost.
@@ -448,7 +450,16 @@ def test_the_recordings_are_for_the_model_parse_runs_on(monkeypatch: pytest.Monk
 
     assert prefix["model"] == default, REFRESH
     # And it is the model that answered: the API names the one that served each call.
-    assert {model_alias(model) for model in prefix["served_by"]} == {default}
+    answered = {
+        call["response"]["model"] for slug in QUERIES for call in load_recording(slug)["calls"]
+    }
+    assert answered == set(prefix["served_by"])
+    assert {model_alias(model) for model in answered} == {default}
+
+
+@pytest.mark.parametrize("slug", sorted(QUERIES))
+def test_a_recording_is_filed_under_the_query_it_answers(slug: str) -> None:
+    assert load_recording(slug)["query"] == QUERIES[slug]
 
 
 # --- The recorded request is the one Parse sends --------------------------

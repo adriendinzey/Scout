@@ -462,7 +462,7 @@ def report_stop(spend: UsageAccumulator, staging: Path | None) -> None:
     """What an unfinished run cost, and where the answers it paid for are."""
     if spend.call_count:
         sys.stderr.write(f"spent ${spend.total_cost_usd:.6f} on {spend.call_count} calls\n")
-    if staging is not None and staging.exists():
+    if staging is not None and staging.exists() and spend.call_count:
         sys.stderr.write(
             f"the answers already paid for are kept in {staging}, for reading. "
             f"Delete it when done.\n"

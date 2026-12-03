@@ -307,7 +307,8 @@ Notable changes to Scout. Format loosely follows
   replaces the recordings as one directory. The first run made 13 calls for
   $0.0023. Nine of eleven answers met their expectation. The other two are
   listed as known misses, with exactly what is wrong, and run as strict expected
-  failures. Answers took 185 to 442 output tokens,
+  failures. One check was made stricter after its answer was seen, which lowered
+  the score from ten. Answers took 185 to 442 output tokens,
   thinking included, against the 4,096 allowed.
 
 ### Changed
