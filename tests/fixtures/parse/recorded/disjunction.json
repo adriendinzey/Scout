@@ -1,0 +1,30 @@
+{
+  "query": "A private room in Hackney or Tower Hamlets for two, max £150 per night",
+  "calls": [
+    {
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "A private room in Hackney or Tower Hamlets for two, max £150 per night"
+            }
+          ]
+        }
+      ],
+      "response": {
+        "model": "claude-haiku-5-5",
+        "stop_reason": "end_turn",
+        "text": "{\"neighbourhoods\":[\"Hackney\",\"Tower Hamlets\"],\"room_types\":[\"Private room\"],\"property_types\":[],\"min_price\":null,\"max_price\":150,\"min_accommodates\":2,\"min_bedrooms\":null,\"min_beds\":null,\"min_bathrooms\":null,\"max_minimum_nights\":null,\"min_rating\":null,\"min_location_score\":null,\"min_reviews\":null,\"instant_bookable\":null,\"host_is_superhost\":null,\"amenities\":[],\"semantic_query\":\"private room for two guests\",\"unsupported_constraints\":[]}",
+        "usage": {
+          "input_tokens": 32,
+          "output_tokens": 193,
+          "cache_read_tokens": 2878,
+          "cache_write_tokens": 0
+        },
+        "thinking_blocks": 0
+      }
+    }
+  ]
+}

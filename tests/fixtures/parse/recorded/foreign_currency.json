@@ -1,0 +1,30 @@
+{
+  "query": "A boat to stay on for 2, under 150 euros a night",
+  "calls": [
+    {
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "A boat to stay on for 2, under 150 euros a night"
+            }
+          ]
+        }
+      ],
+      "response": {
+        "model": "claude-haiku-5-5",
+        "stop_reason": "end_turn",
+        "text": "{\"neighbourhoods\":[],\"room_types\":[],\"property_types\":[\"Boat\"],\"min_price\":null,\"max_price\":150,\"min_accommodates\":2,\"min_bedrooms\":null,\"min_beds\":null,\"min_bathrooms\":null,\"max_minimum_nights\":null,\"min_rating\":null,\"min_location_score\":null,\"min_reviews\":null,\"instant_bookable\":null,\"host_is_superhost\":null,\"amenities\":[],\"semantic_query\":\"boat to stay on\",\"unsupported_constraints\":[{\"constraint\":\"under 150 euros a night\",\"reason\":\"price is in euros but Scout filters in GBP, so 150 is applied unconverted\"}]}",
+        "usage": {
+          "input_tokens": 25,
+          "output_tokens": 442,
+          "cache_read_tokens": 2878,
+          "cache_write_tokens": 0
+        },
+        "thinking_blocks": 1
+      }
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "query": "Somewhere for 4 people in Islington under £180 a night with at least 2 bedrooms",
+  "calls": [
+    {
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Somewhere for 4 people in Islington under £180 a night with at least 2 bedrooms"
+            }
+          ]
+        }
+      ],
+      "response": {
+        "model": "claude-haiku-5-5",
+        "stop_reason": "end_turn",
+        "text": "{\"neighbourhoods\":[\"Islington\"],\"room_types\":[],\"property_types\":[],\"min_price\":null,\"max_price\":180,\"min_accommodates\":4,\"min_bedrooms\":2,\"min_beds\":null,\"min_bathrooms\":null,\"max_minimum_nights\":null,\"min_rating\":null,\"min_location_score\":null,\"min_reviews\":null,\"instant_bookable\":null,\"host_is_superhost\":null,\"amenities\":[],\"semantic_query\":\"place to stay for 4 people with at least 2 bedrooms\",\"unsupported_constraints\":[]}",
+        "usage": {
+          "input_tokens": 37,
+          "output_tokens": 193,
+          "cache_read_tokens": 2878,
+          "cache_write_tokens": 0
+        },
+        "thinking_blocks": 0
+      }
+    }
+  ]
+}

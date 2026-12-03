@@ -8,6 +8,9 @@ which names London happens to have.
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from typing import Any
 
 import pytest
@@ -365,6 +368,42 @@ class TestThePrefixIsByteStable:
 
         assert forwards == backwards
 
+    def test_the_prefix_is_byte_identical_under_different_hash_seeds(self) -> None:
+        """Python randomises string hashing per process, and with it set order.
+
+        In-process tests cannot see that; fresh interpreters with different
+        seeds can. A vocabulary rendered in set order would differ between them,
+        and every run would silently miss the cache.
+        """
+        program = (
+            "import json\n"
+            "from scout.graph.parse import Grounding, build_request\n"
+            "from scout.llm.anthropic_backend import to_output_config, to_system_blocks\n"
+            "names = ['Wifi', 'Dedicated workspace', 'Crib', 'Bathtub', 'Gym', 'Elevator']\n"
+            "grounding = Grounding(city='London',\n"
+            "    neighbourhoods={n: i for i, n in enumerate(['Hackney', 'Camden', 'Islington'])},\n"
+            "    room_types={'Private room': 1, 'Entire home/apt': 2},\n"
+            "    property_types={'Boat': 1, 'Entire loft': 2}, amenities=frozenset(names))\n"
+            "r = build_request('a quiet flat', grounding, model='claude-haiku-5-5')\n"
+            "print(json.dumps([to_system_blocks(r.system, cache=True),\n"
+            "    to_output_config(r.response_schema, effort=r.effort)]))\n"
+        )
+        outputs = set()
+        for seed in ("1", "2", "3"):
+            # This interpreter, running a constant program: nothing untrusted
+            # reaches the command line.
+            done = subprocess.run(  # noqa: S603
+                [sys.executable, "-c", program],
+                env={**os.environ, "PYTHONHASHSEED": seed},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert done.returncode == 0, done.stderr
+            outputs.add(done.stdout)
+
+        assert len(outputs) == 1
+
     def test_a_retry_reuses_the_first_calls_prefix(self) -> None:
         _, backend, _ = run(json_turn("not json"), json_turn(body()))
 
@@ -398,10 +437,43 @@ class TestTheResponseSchema:
         assert "amenities" not in response_schema(no_amenities)["properties"]
         assert "amenities (0):\n- (none" in no_amenities.render()
 
-    def test_requires_the_semantic_query_and_the_unsupported_list(self) -> None:
-        required = set(response_schema(GROUNDING)["required"])
+    def test_every_field_is_required_so_the_api_can_compile_the_schema(self) -> None:
+        """The API's schema compiler roughly doubles its work per optional field.
 
-        assert required == {"semantic_query", "unsupported_constraints"}
+        With the sixteen filters optional it refused every request: "Schema is
+        too complex." No scripted answer could show that. Its documented limit
+        on fields with a choice of types is 16, and each nullable filter is one.
+        """
+        sent = transform_schema(response_schema(GROUNDING))
+
+        assert set(sent["required"]) == set(sent["properties"])
+        choices = [name for name, field in sent["properties"].items() if "anyOf" in field]
+        assert len(choices) <= 16
+
+    def test_every_filter_can_be_left_unconstrained(self) -> None:
+        """Required must not mean constrained: each filter takes null, or no names."""
+        properties = response_schema(GROUNDING)["properties"]
+
+        for name, field in properties.items():
+            if name in {"semantic_query", "unsupported_constraints"}:
+                continue
+            is_list = field.get("type") == "array" and "minItems" not in field
+            assert is_list or {"type": "null"} in field["anyOf"], name
+
+    def test_an_answer_of_nulls_constrains_nothing(self) -> None:
+        nulls = {
+            name: [] if field.get("type") == "array" else None
+            for name, field in response_schema(GROUNDING)["properties"].items()
+        }
+        result, _, _ = run(json_turn({**nulls, "semantic_query": "quiet flat"}))
+
+        assert result.filters == Filters()
+
+    def test_an_answer_that_leaves_a_filter_out_is_still_accepted(self) -> None:
+        """Parse reads a missing filter as unconstrained, as it always has."""
+        result, _, _ = run(json_turn(body(min_rating=4.5)))
+
+        assert result.filters == Filters(min_rating=4.5)
 
     def test_sends_no_docstring_to_the_model(self) -> None:
         """A docstring edit must not move the cached prefix."""
@@ -917,7 +989,10 @@ class TestThePromptStates:
     @pytest.mark.parametrize(
         "statement",
         [
-            "Unconstrained means leaving a filter out, never setting it to zero",
+            "Every other filter is null, or [] for a filter that is a list of names",
+            "Unconstrained means null, never zero and never false",
+            'host_is_superhost false is not "any host"',
+            "A property type is set only when the user names that kind of building",
             "A listing with no value for a field satisfies no condition on it",
             "Prices are per night, in GBP",
             "Scout has no dates or availability",
