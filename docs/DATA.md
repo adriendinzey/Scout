@@ -249,10 +249,17 @@ issue or PR for anyone skimming it. They ask, and the required checkbox is the
 poster's own word: nothing can enforce what a person pastes, and a trace run
 without `--redact` still names listings. A redaction that removed the details as
 well would leave a bug report with nothing to debug.
-Descriptions are not displayed anywhere yet, and the first feature that shows
-one, such as the cited answer, revisits this for them. The agent's
-`get_listing` tool leaves them out for that reason: the agent judges a listing
-from its title, its fields, its amenity list and its scrubbed reviews. The
+**Decided on 2026-12-03: descriptions are not shown to the agent.** They are embedded,
+so they still shape a search, but `get_listing` leaves them out. The agent
+judges a listing from its title, its fields, its amenity list and its scrubbed
+reviews. It has little need of them. They cannot be cleaned (above). They are
+long text a host controls, which could be written to steer the agent. And once
+run traces are stored, text that has been shown is harder to take back. The cost
+is that a detail found only in a description cannot be checked, which matters
+most for a listing with no reviews. The cited answer may revisit this, if testing
+shows the agent picking worse listings without them. One local command does
+print description text: `scout data show-doc`, which prints the document that was
+embedded so it can be checked. The
 amenity list is shown as the host spelled it. A scratch script outside the
 repository, printing only totals, found the host's own first name in none of the
 amenity lists of the 58,048 listings by hosts with at most three. Titles

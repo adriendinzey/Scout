@@ -317,7 +317,7 @@ class TestListingDetail:
         }
 
     def test_what_a_listing_does_not_show(self) -> None:
-        """The description is host-written and undecided; the ids and the point
+        """The description is host-written and kept out; the ids and the point
         lead back to the listing and its host (docs/DATA.md section 4)."""
         assert not {"description", "source_listing_id", "latitude", "longitude", "doc_text"} & set(
             _LISTING_COLUMNS
