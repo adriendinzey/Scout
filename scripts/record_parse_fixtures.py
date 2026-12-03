@@ -104,6 +104,7 @@ RETRY_WAIT_S = 30.0
 WORST_CALL_INPUT_TOKENS = 8_000
 
 CANARY = next(iter(QUERIES))
+CANARY_FILE = "canary.unfinished.json"
 
 
 def say(line: str) -> None:
@@ -298,7 +299,7 @@ def describe(label: str, usage: Usage, model: str, stop_reason: str) -> str:
 
 
 def canary_and_cache_check(
-    backend: LlmBackend, settings: Settings, spend: UsageAccumulator
+    backend: LlmBackend, settings: Settings, spend: UsageAccumulator, staging: Path
 ) -> dict[str, Any]:
     """One call that must be answered, then the same call again to see the cache.
 
@@ -312,7 +313,15 @@ def canary_and_cache_check(
     recorder = Recorder(backend, settings.model_parse, "canary, then the same again", spend)
     for label in ("canary", "cache check"):
         try:
-            response = recorder.complete(request)
+            try:
+                response = recorder.complete(request)
+            finally:
+                # Kept while the run lasts, so that a stop here loses nothing paid for.
+                kept = {
+                    "query": QUERIES[CANARY],
+                    "calls": [call.as_fixture() for call in recorder.calls],
+                }
+                (staging / CANARY_FILE).write_text(dump(kept), encoding="utf-8")
         except LlmSchemaError as exc:
             spend.record_failure("canary", exc)
             say(f"  {label}: answered, but not in the schema ({exc})")
@@ -433,7 +442,7 @@ def swap_in(staging: Path) -> None:
         RECORDED.rename(retired)
     try:
         staging.rename(RECORDED)
-    except OSError:
+    except BaseException:  # Ctrl-C between the two renames included
         if retired.exists() and not RECORDED.exists():
             retired.rename(RECORDED)
         raise
@@ -455,9 +464,12 @@ def report_stop(spend: UsageAccumulator, staging: Path | None) -> None:
         sys.stderr.write(f"spent ${spend.total_cost_usd:.6f} on {spend.call_count} calls\n")
     if staging is not None and staging.exists():
         sys.stderr.write(
-            f"the answers already paid for are kept in {staging}, for reading; "
-            f"the committed recordings are unchanged. Delete it when done.\n"
+            f"the answers already paid for are kept in {staging}, for reading. "
+            f"Delete it when done.\n"
         )
+    if retired_path().exists() and not RECORDED.exists():
+        sys.stderr.write(f"the previous recordings are in {retired_path()}; the next run\n")
+        sys.stderr.write("puts them back before it does anything else.\n")
 
 
 def record(settings: Settings, spend: UsageAccumulator) -> None:
@@ -468,10 +480,9 @@ def record(settings: Settings, spend: UsageAccumulator) -> None:
         refuse_unless_deliberate(settings)
         tidy_up_after_an_earlier_run()
         backend = recording_backend(settings)
-        wire = canary_and_cache_check(backend, settings, spend)
-
         RECORDED.parent.mkdir(parents=True, exist_ok=True)
         staging = Path(tempfile.mkdtemp(prefix=".recording-", dir=RECORDED.parent))
+        wire = canary_and_cache_check(backend, settings, spend, staging)
         served = record_all(backend, settings, spend, staging)
         prefix = {
             "recorded_on": datetime.date.today().isoformat(),
@@ -480,6 +491,7 @@ def record(settings: Settings, spend: UsageAccumulator) -> None:
             "wire": wire,
         }
         (staging / PREFIX_FILE.name).write_text(dump(prefix), encoding="utf-8")
+        (staging / CANARY_FILE).unlink()  # checks, not recordings
         swap_in(staging)
         finished = True
     finally:

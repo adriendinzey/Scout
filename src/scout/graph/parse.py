@@ -87,11 +87,11 @@ PARSE_EFFORT: Final[Effort] = "low"
 #: every filter and naming every neighbourhood, room type, property type and
 #: amenity is about 4,000. Even at a pessimistic two characters a token that is
 #: under half the budget, so more than 2,000 tokens are left for thinking at
-#: `low` effort, where the model often skips it. How long Haiku 5.5 actually
-#: thinks on these prompts is unmeasured until the first paid run, which records
-#: each call's output tokens, thinking included. A call that runs out meanwhile
-#: stops with `max_tokens`, which raises, is priced, and is not retried, so too
-#: small a budget fails loudly rather than truncating.
+#: `low` effort, where the model often skips it. Measured on the eleven recorded
+#: parses: 185 to 442 output tokens, thinking included, and two of the eleven
+#: thought at all. A call that runs out stops with `max_tokens`, which raises, is
+#: priced, and is not retried, so too small a budget fails loudly rather than
+#: truncating.
 PARSE_MAX_TOKENS: Final = 4096
 
 _CONNECT_TIMEOUT_S: Final = 5

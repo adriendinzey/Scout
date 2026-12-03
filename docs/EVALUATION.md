@@ -116,8 +116,11 @@ other, so a change to the request fails until the answers are recorded again,
 which is an operator action (`docs/DEVELOPMENT.md` § 7). A recorded answer that
 misses its expectation is listed in the test as a known miss and runs as a
 strict expected failure. Of the first recording, on 2026-12-03 with Claude Haiku
-5.5, ten answers matched and one missed: "good for working remotely" became a
-workspace filter, and "near the water" was reported as unsupported.
+5.5, nine answers met their expectation and two did not. In one, "good for
+working remotely" became a workspace filter and "near the water" was reported as
+unsupported; in the other, "luxury" was. The test does not check one more rule
+of the prompt, that the semantic query leaves out numbers a filter already
+carries, and four of the eleven answers break it.
 
 The same recorded-response approach covers the agent loop's shape: a scripted
 sequence of tool-use turns asserts that the loop executes them, enforces its

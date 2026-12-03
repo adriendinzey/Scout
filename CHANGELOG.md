@@ -305,8 +305,9 @@ Notable changes to Scout. Format loosely follows
   the paid API, starts with a canary and a cache check, refuses any backend or
   model but the real default, keeps what it paid for when it stops early, and
   replaces the recordings as one directory. The first run made 13 calls for
-  $0.0023. Ten of eleven answers matched; the other is listed as a known miss
-  and runs as a strict expected failure. Answers took 185 to 442 output tokens,
+  $0.0023. Nine of eleven answers met their expectation. The other two are
+  listed as known misses, with exactly what is wrong, and run as strict expected
+  failures. Answers took 185 to 442 output tokens,
   thinking included, against the 4,096 allowed.
 
 ### Changed

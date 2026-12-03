@@ -115,9 +115,11 @@ class Expected:
     semantic_mentions: tuple[str, ...] = ()
     #: Words each of which some unsupported constraint must mention, with no
     #: constraint left over that mentions none of them. ``()`` asserts there are
-    #: none at all; ``None`` leaves the list unchecked, for a query where either
-    #: reading is defensible.
-    unsupported_mentions: tuple[str, ...] | None = ()
+    #: none at all.
+    unsupported_mentions: tuple[str, ...] = ()
+    #: Words a constraint may mention but need not, where either reading of the
+    #: query is defensible.
+    unsupported_may_mention: tuple[str, ...] = ()
     #: Names the model emitted that the vocabulary lacks, as (field, value).
     ungrounded: tuple[tuple[str, str], ...] = ()
 
@@ -156,10 +158,11 @@ EXPECTED: Final[dict[str, Expected]] = {
     ),
     # Parsed as written: the ceiling is kept, the rest is left to ranking.
     # Whether "penthouse" is also reported as unsupported is a judgement call.
+    # "Cheap" and "luxury" are not: the prompt leaves descriptive qualities out.
     "contradiction": Expected(
         Filters(neighbourhood_ids=ids("neighbourhoods", "Westminster"), max_price=40),
         semantic_mentions=("penthouse",),
-        unsupported_mentions=None,
+        unsupported_may_mention=("penthouse",),
     ),
     # Several amenities mean all of them.
     "several_amenities": Expected(
@@ -205,17 +208,20 @@ EXPECTED: Final[dict[str, Expected]] = {
     ),
 }
 
-#: Queries whose recorded answer is wrong, each with what is wrong. A known
-#: miss is a published finding, not a skipped test: it runs as a strict xfail
-#: that expects only :class:`ExpectationMissedError`, so it shows in every run,
-#: fails again the day the answer comes out right, and still fails outright on
-#: a stale or missing recording. Filled only from a real recording, never to
-#: make a run pass.
-KNOWN_MISSES: Final[dict[str, str]] = {
-    "character_only": (
-        'reads "good for working remotely" as a Dedicated workspace filter, and reports '
-        '"near the water" as unsupported; the prompt names both as semantic_query only'
-    ),
+#: Queries whose recorded answer is wrong, each with exactly how. A known miss
+#: is a published finding, not a skipped test: it runs as a strict xfail that
+#: expects only :class:`ExpectationMissedError`, so it shows in every run, fails
+#: again the day the answer comes out right or wrong in any other way, and still
+#: fails outright on a stale or missing recording. Filled only from a real
+#: recording, never to make a run pass.
+KNOWN_MISSES: Final[dict[str, list[str]]] = {
+    # The prompt names both as qualities for semantic_query only.
+    "character_only": [
+        "filters.amenities: expected (), got ('Dedicated workspace',)",
+        "unexpected unsupported constraint 'near the water'",
+    ],
+    # A descriptive quality, reported as though a filter should have met it.
+    "contradiction": ["unexpected unsupported constraint 'luxury'"],
 }
 
 
@@ -395,13 +401,12 @@ def differences(expected: Expected, result: ParseResult | ParseError) -> list[st
     # other item's reason was not reported as an ask.
     reported = [item.constraint for item in result.unsupported_constraints]
     wanted = expected.unsupported_mentions
-    if wanted is not None:
-        for word in wanted:
-            if not any(mentions(text, word) for text in reported):
-                problems.append(f"no unsupported constraint mentions {word!r}: {reported!r}")
-        for text in reported:
-            if not any(mentions(text, word) for word in wanted):
-                problems.append(f"unexpected unsupported constraint {text!r}")
+    for word in wanted:
+        if not any(mentions(text, word) for text in reported):
+            problems.append(f"no unsupported constraint mentions {word!r}: {reported!r}")
+    for text in reported:
+        if not any(mentions(text, word) for word in (*wanted, *expected.unsupported_may_mention)):
+            problems.append(f"unexpected unsupported constraint {text!r}")
 
     ungrounded = tuple((item.field, item.value) for item in result.ungrounded)
     if ungrounded != expected.ungrounded:
@@ -529,7 +534,7 @@ def test_a_replay_refuses_a_request_it_was_not_recorded_for() -> None:
         pytest.param(
             slug,
             marks=pytest.mark.xfail(
-                strict=True, raises=ExpectationMissedError, reason=KNOWN_MISSES[slug]
+                strict=True, raises=ExpectationMissedError, reason="; ".join(KNOWN_MISSES[slug])
             )
             if slug in KNOWN_MISSES
             else (),
@@ -544,6 +549,8 @@ def test_the_recorded_answer_parses_as_expected(slug: str) -> None:
         f"{slug}: {len(router.calls)} calls were recorded and Parse made {router.made}. {REFRESH}"
     )
     problems = differences(EXPECTED[slug], result)
+    if slug in KNOWN_MISSES and problems:
+        assert problems == KNOWN_MISSES[slug], f"{slug} is wrong in a new way"
     if problems:
         raise ExpectationMissedError(f"{slug}: {QUERIES[slug]!r}\n  " + "\n  ".join(problems))
 

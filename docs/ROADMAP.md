@@ -35,8 +35,10 @@ them together behind `scout ask`, with a readable trace and a documented `--json
 shape, and an end-to-end test that runs the whole graph on a synthetic database
 with Claude faked, and real Parse answers recorded once and replayed on every
 push. On 2026-12-03 five `scout ask` queries ran on the London index with the
-real Parse call: each returned filtered results, and none of the 425 candidates
-broke the price, guest-count, bedroom or neighbourhood filter Parse had set.
+real Parse call: each returned filtered results, and a one-off check found none
+of the 425 candidates breaking the price, guest-count, bedroom or neighbourhood
+filter Parse had set. That is the exit below. The milestone's review gate is not
+done yet.
 *Exit: `scout ask` returns filtered results from Brindle for a real query.*
 
 ## M3: Agent tool loop ⬜ *(priority)*
