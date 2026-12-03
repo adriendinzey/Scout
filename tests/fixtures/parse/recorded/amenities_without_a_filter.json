@@ -1,0 +1,30 @@
+{
+  "query": "Place in Southwark with a hot tub and wifi for 3 guests",
+  "calls": [
+    {
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Place in Southwark with a hot tub and wifi for 3 guests"
+            }
+          ]
+        }
+      ],
+      "response": {
+        "model": "claude-haiku-5-5",
+        "stop_reason": "end_turn",
+        "text": "{\"neighbourhoods\":[\"Southwark\"],\"room_types\":[],\"property_types\":[],\"min_price\":null,\"max_price\":null,\"min_accommodates\":3,\"min_bedrooms\":null,\"min_beds\":null,\"min_bathrooms\":null,\"max_minimum_nights\":null,\"min_rating\":null,\"min_location_score\":null,\"min_reviews\":null,\"instant_bookable\":null,\"host_is_superhost\":null,\"amenities\":[],\"semantic_query\":\"place with a hot tub and wifi\",\"unsupported_constraints\":[{\"constraint\":\"hot tub\",\"reason\":\"not in the amenity vocabulary\"},{\"constraint\":\"wifi\",\"reason\":\"not in the amenity vocabulary\"}]}",
+        "usage": {
+          "input_tokens": 29,
+          "output_tokens": 242,
+          "cache_read_tokens": 2878,
+          "cache_write_tokens": 0
+        },
+        "thinking_blocks": 0
+      }
+    }
+  ]
+}

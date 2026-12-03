@@ -1,0 +1,30 @@
+{
+  "query": "Somewhere cosy and quiet, near the water, good for working remotely",
+  "calls": [
+    {
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Somewhere cosy and quiet, near the water, good for working remotely"
+            }
+          ]
+        }
+      ],
+      "response": {
+        "model": "claude-haiku-5-5",
+        "stop_reason": "end_turn",
+        "text": "{\"neighbourhoods\":[],\"room_types\":[],\"property_types\":[],\"min_price\":null,\"max_price\":null,\"min_accommodates\":null,\"min_bedrooms\":null,\"min_beds\":null,\"min_bathrooms\":null,\"max_minimum_nights\":null,\"min_rating\":null,\"min_location_score\":null,\"min_reviews\":null,\"instant_bookable\":null,\"host_is_superhost\":null,\"amenities\":[\"Dedicated workspace\"],\"semantic_query\":\"cosy quiet place near the water good for working remotely\",\"unsupported_constraints\":[{\"constraint\":\"near the water\",\"reason\":\"Scout has no map or distance search\"}]}",
+        "usage": {
+          "input_tokens": 29,
+          "output_tokens": 221,
+          "cache_read_tokens": 2878,
+          "cache_write_tokens": 0
+        },
+        "thinking_blocks": 0
+      }
+    }
+  ]
+}

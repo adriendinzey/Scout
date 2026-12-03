@@ -61,3 +61,8 @@ CLAUDE.md
 
 # Career / résumé / interview prep (personal — never publish)
 /career
+
+# A Parse recording run that stopped partway keeps what it paid for here, for
+# reading only (see scripts/record_parse_fixtures.py). Never commit it.
+/tests/fixtures/parse/.recording-*/
+/tests/fixtures/parse/recorded.old/

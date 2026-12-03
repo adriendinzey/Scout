@@ -295,14 +295,29 @@ Notable changes to Scout. Format loosely follows
   and `get_listing` shows no description. Every read a tool makes beside a
   search is read-only and bounded by the query's statement timeout.
 
+- **Parse regression tests on recorded answers.** Eleven queries, each with an
+  expectation written before any answer existed, replayed through the real Parse
+  node on every push with no key, network or cost. A recording keeps the request
+  it answered, taken from the one function that assembles the call, and the
+  replay refuses any other, so an edit to the prompt, schema, effort, budget or
+  model fails with a diff until the answers are recorded again.
+  `scripts/record_parse_fixtures.py` records them: an operator action that calls
+  the paid API, starts with a canary and a cache check, refuses any backend or
+  model but the real default, keeps what it paid for when it stops early, and
+  replaces the recordings as one directory. The first run made 13 calls for
+  $0.0023. Nine of eleven answers met their expectation. The other two are
+  listed as known misses, with exactly what is wrong, and run as strict expected
+  failures. One check was made stricter after its answer was seen, which lowered
+  the score from ten. Answers took 185 to 442 output tokens,
+  thinking included, against the 4,096 allowed.
+
 ### Changed
 
 - Parse and the agent default to **Claude Haiku 5.5** (`claude-haiku-5-5`)
   instead of Claude Haiku 4.5. It costs a tenth as much ($0.10 and $0.50 per
   million input and output tokens), and a prompt prefix caches from 512 tokens
-  rather than 4,096, so Parse's grounding block, an estimated 1.7K tokens, is
-  now expected to cache. That stays an expectation until a real call reports a
-  cache read. Haiku 5.5 thinks before it answers unless told not to, and its
+  rather than 4,096, so Parse's grounding block now caches: 3,790 tokens on
+  London, read back by each of four repeat searches. Haiku 5.5 thinks before it answers unless told not to, and its
   thinking is billed as output and drawn from `max_tokens`, so the switch is
   more than a new model ID:
   - A request can carry an effort level, sent as `output_config.effort` beside
@@ -343,6 +358,15 @@ Notable changes to Scout. Format loosely follows
 
 ### Fixed
 
+- **No real Parse call could succeed.** The API refused Parse's response schema
+  ("Schema is too complex") after about 170 seconds of compiling it, past the
+  client's 30-second limit, so `scout ask` would have timed out on every query.
+  Sixteen filters could each be left out, and the compiler's work roughly
+  doubles with each. Every field is now required, with an unset filter written
+  as `null` and an unset list as `[]`, and the full London schema is accepted in
+  under two seconds. The prompt says so, and adds that an unset yes/no filter is
+  never `false`, and which names are room types rather than property types. No
+  scripted test could have caught it: the fake backend compiles nothing.
 - The bug-report template asked for `scout ask --json` as it is, which would
   have carried up to `candidate_pool` (100 by default) host-written listing
   titles into a public issue, along with every listing's ids. 0.58% of all
