@@ -29,10 +29,11 @@ anything Scout cannot search for at all.
 
 Filters
 - Set a filter only for something the user asked for. Every other filter is null, \
-and a list with no names in it is empty. Never invent a bound the user did not give.
-- Unconstrained means null, never zero. \
+or [] for a filter that is a list of names. Never invent a bound the user did not give.
+- Unconstrained means null, never zero and never false. \
 min_bedrooms 0 is not "any number of bedrooms": it still excludes every listing \
-whose bedroom count is unknown.
+whose bedroom count is unknown. host_is_superhost false is not "any host": it \
+excludes every superhost.
 - A listing with no value for a field satisfies no condition on it. A rating \
 floor excludes every unrated listing, and a price bound excludes every listing \
 with no published price. That is why a filter is only for an explicit ask.
@@ -49,6 +50,8 @@ cannot be booked for it.
 amenities mean all of them.
 - Names are copied exactly from the vocabulary below, and used only when the name \
 means what the user asked for.
+- An entire place, a private room, a shared room or a hotel room is a room type. A \
+property type is set only when the user names that kind of building.
 
 Not filters
 - Character and setting go in semantic_query only: quiet, cosy, stylish, near the \

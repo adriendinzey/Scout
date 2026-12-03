@@ -358,6 +358,19 @@ def replay(slug: str) -> tuple[ParseResult | ParseError, Replay]:
 # --- Comparing a parse with its expectation --------------------------------
 
 
+def mentions(text: str, word: str) -> bool:
+    """Whether ``text`` contains ``word``, whatever its case, spacing or hyphens.
+
+    "Wi-Fi", "wifi" and "wi fi" are one word spelled three ways, and which one
+    the model picks says nothing about the parse.
+    """
+
+    def plain(value: str) -> str:
+        return value.casefold().replace("-", "").replace(" ", "")
+
+    return plain(word) in plain(text)
+
+
 def differences(expected: Expected, result: ParseResult | ParseError) -> list[str]:
     """Every way ``result`` falls short of ``expected``, one readable line each."""
     if isinstance(result, ParseError):
@@ -369,9 +382,8 @@ def differences(expected: Expected, result: ParseResult | ParseError) -> list[st
         if want != got:
             problems.append(f"filters.{name}: expected {want!r}, got {got!r}")
 
-    semantic = result.semantic_query.casefold()
     for word in expected.semantic_mentions:
-        if word.casefold() not in semantic:
+        if not mentions(result.semantic_query, word):
             problems.append(f"semantic_query {result.semantic_query!r} does not mention {word!r}")
 
     # The constraint is the user's own words. A word that appears only in some
@@ -380,10 +392,10 @@ def differences(expected: Expected, result: ParseResult | ParseError) -> list[st
     wanted = expected.unsupported_mentions
     if wanted is not None:
         for word in wanted:
-            if not any(word.casefold() in text.casefold() for text in reported):
+            if not any(mentions(text, word) for text in reported):
                 problems.append(f"no unsupported constraint mentions {word!r}: {reported!r}")
         for text in reported:
-            if not any(word.casefold() in text.casefold() for word in wanted):
+            if not any(mentions(text, word) for word in wanted):
                 problems.append(f"unexpected unsupported constraint {text!r}")
 
     ungrounded = tuple((item.field, item.value) for item in result.ungrounded)
@@ -547,6 +559,14 @@ def test_a_wrong_parse_is_reported_field_by_field() -> None:
         "filters.max_price: expected 150.0, got 15.0",
         "filters.min_accommodates: expected 2, got None",
     ]
+
+
+@pytest.mark.parametrize(
+    ("text", "found"),
+    [("a place with Wi-Fi", True), ("wifi", True), ("a wi fi place", True), ("a place", False)],
+)
+def test_spelling_does_not_decide_whether_a_word_is_mentioned(text: str, found: bool) -> None:
+    assert mentions(text, "wifi") is found
 
 
 def test_an_extra_or_missing_unsupported_ask_is_reported() -> None:

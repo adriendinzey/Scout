@@ -989,8 +989,10 @@ class TestThePromptStates:
     @pytest.mark.parametrize(
         "statement",
         [
-            "Every other filter is null, and a list with no names in it is empty",
-            "Unconstrained means null, never zero",
+            "Every other filter is null, or [] for a filter that is a list of names",
+            "Unconstrained means null, never zero and never false",
+            'host_is_superhost false is not "any host"',
+            "A property type is set only when the user names that kind of building",
             "A listing with no value for a field satisfies no condition on it",
             "Prices are per night, in GBP",
             "Scout has no dates or availability",

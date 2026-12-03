@@ -63,7 +63,7 @@ from tests.unit.test_parse_regression import (  # noqa: E402
 
 from scout.config import Settings, get_settings  # noqa: E402
 from scout.graph.parse import ParseError, ParseResult, parse_query  # noqa: E402
-from scout.llm import build_backend  # noqa: E402
+from scout.llm.anthropic_backend import AnthropicBackend  # noqa: E402
 from scout.llm.backend import (  # noqa: E402
     LlmApiError,
     LlmBackend,
@@ -87,12 +87,16 @@ from scout.llm.usage import UsageAccumulator  # noqa: E402
 #: The most calls a run can ask for: canary, cache check, and two per query.
 MAX_CALLS = 2 + 2 * len(QUERIES)
 
-#: How many times one call can be attempted: this script tries it twice, and the
-#: client tries each of those twice. A timed-out attempt may have been billed.
-ATTEMPTS_PER_CALL = 4
+#: How many times one call can be attempted. A timed-out attempt may be billed.
+ATTEMPTS_PER_CALL = 2
 
-#: The wait before trying a failed call again. The client has already retried
-#: quickly, so a second quick try would meet the same overload.
+#: Long enough to hear why a schema was refused. The API spends up to three
+#: minutes compiling one it has not seen before it answers "Schema is too
+#: complex"; at the client's usual limit that reads as a network problem.
+CALL_TIMEOUT_S = 300.0
+
+#: The wait before trying a failed call again, so that the second try does not
+#: meet the same overload.
 RETRY_WAIT_S = 30.0
 
 #: A generous worst case per call for the projection: a long prompt, and the
@@ -153,7 +157,8 @@ class Call:
 def complete_with_one_retry(backend: LlmBackend, request: LlmRequest) -> LlmResponse:
     """One call, tried once more if the API failed in a way that may pass.
 
-    Only the failed call is repeated, so nothing the model has already answered
+    The client's own retries are off, so this is the only one. Only the failed
+    call is repeated, so nothing the model has already answered
     is ever asked again.
     """
     try:
@@ -176,10 +181,12 @@ class Recorder:
     spend: UsageAccumulator
     calls: list[Call] = field(default_factory=list)
     prefixes: list[dict[str, Any]] = field(default_factory=list)
+    started: float = 0.0
 
     def complete(self, request: LlmRequest) -> LlmResponse:
         self.prefixes.append(wire_prefix(request))
         messages = wire_messages(request)
+        self.started = time.perf_counter()
         try:
             response = complete_with_one_retry(self.inner, request)
         except LlmResponseError as exc:
@@ -219,7 +226,8 @@ class Recorder:
         self.calls.append(call)
         say(describe(f"{self.label} #{len(self.calls)}", call.usage, call.model, call.stop_reason))
         thinking = "not observable" if call.thinking_blocks is None else call.thinking_blocks
-        say(f"  {'':<34} thinking blocks: {thinking}")
+        elapsed = time.perf_counter() - self.started
+        say(f"  {'':<34} {elapsed:.1f}s, thinking blocks: {thinking}")
         if call.error is not None:
             say(f"  {'':<34} {call.error}")
         if model_alias(call.model) != self.asked:
@@ -270,6 +278,13 @@ def worst_call_cost(settings: Settings) -> float:
     return cost_usd(
         settings.model_parse,
         Usage(cache_write_tokens=WORST_CALL_INPUT_TOKENS + budget, output_tokens=budget),
+    )
+
+
+def recording_backend(settings: Settings) -> LlmBackend:
+    """The real backend with a long wait. This script does its own retrying."""
+    return AnthropicBackend(
+        settings.require_anthropic_key(), timeout_s=CALL_TIMEOUT_S, max_retries=0
     )
 
 
@@ -452,7 +467,7 @@ def record(settings: Settings, spend: UsageAccumulator) -> None:
     try:
         refuse_unless_deliberate(settings)
         tidy_up_after_an_earlier_run()
-        backend = build_backend(settings)
+        backend = recording_backend(settings)
         wire = canary_and_cache_check(backend, settings, spend)
 
         RECORDED.parent.mkdir(parents=True, exist_ok=True)

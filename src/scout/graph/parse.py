@@ -82,15 +82,16 @@ USAGE_LABEL: Final = "parse"
 PARSE_EFFORT: Final[Effort] = "low"
 
 #: The ceiling on one parse call's output, thinking included. The answer is one
-#: small JSON object: a large realistic parse of a London request is about 1,700
-#: characters, and one setting every filter and naming every neighbourhood, room
-#: type, property type and amenity is about 4,000. Even at a pessimistic two
-#: characters a token that is under half the budget, so more than 2,000 tokens
-#: are left for thinking at `low` effort, where the model often skips it. How
-#: long Haiku 5.5 actually thinks on these prompts is unmeasured until the first
-#: paid run, which records each call's output tokens, thinking included. A call
-#: that runs out meanwhile stops with `max_tokens`, which raises, is priced, and
-#: is not retried, so too small a budget fails loudly rather than truncating.
+#: small JSON object with every filter written out, most of them null: a large
+#: realistic parse of a London request is about 1,700 characters, and one setting
+#: every filter and naming every neighbourhood, room type, property type and
+#: amenity is about 4,000. Even at a pessimistic two characters a token that is
+#: under half the budget, so more than 2,000 tokens are left for thinking at
+#: `low` effort, where the model often skips it. How long Haiku 5.5 actually
+#: thinks on these prompts is unmeasured until the first paid run, which records
+#: each call's output tokens, thinking included. A call that runs out meanwhile
+#: stops with `max_tokens`, which raises, is priced, and is not retried, so too
+#: small a budget fails loudly rather than truncating.
 PARSE_MAX_TOKENS: Final = 4096
 
 _CONNECT_TIMEOUT_S: Final = 5
@@ -291,9 +292,10 @@ class ParseOutput(NamedFilters):
         extra="forbid", frozen=True, json_schema_extra=_schema_without_description
     )
 
-    # Required, unlike the filters: an empty semantic query leaves nothing to
-    # rank by, and an omitted list of unsupported asks is indistinguishable from
-    # the model having forgotten to say.
+    # Required here, unlike the filters, which read as unconstrained when they
+    # are missing: an empty semantic query leaves nothing to rank by, and an
+    # omitted list of unsupported asks is indistinguishable from the model
+    # having forgotten to say.
     semantic_query: str
     unsupported_constraints: tuple[UnsupportedConstraint, ...]
 
@@ -309,8 +311,10 @@ class ParseOutput(NamedFilters):
 def response_schema(grounding: Grounding) -> dict[str, Any]:
     """The JSON schema the response must follow, with every name list enumerated.
 
-    Generated from :class:`ParseOutput`, so the schema the model sees and the
-    validation applied to its answer cannot drift. Each name field's items are
+    Generated from :class:`ParseOutput`, so the fields the model is offered and
+    the ones its answer is validated against cannot drift. It asks for more than
+    validation insists on: every field, where validation also reads a missing
+    filter as unconstrained. Each name field's items are
     restricted to that vocabulary, sorted so the schema is byte-stable: changing
     the response format invalidates the prompt cache just as editing the system
     prompt does. A vocabulary that is empty drops its field altogether, because
