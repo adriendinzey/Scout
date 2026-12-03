@@ -238,13 +238,16 @@ EXPECTED: Final[dict[str, Expected]] = {
 #: fails outright on a stale or missing recording. Filled only from a real
 #: recording, never to make a run pass.
 KNOWN_MISSES: Final[dict[str, list[str]]] = {
-    # The prompt names both as qualities for semantic_query only.
-    "character_only": [
-        "filters.amenities: expected (), got ('Dedicated workspace',)",
-        "unexpected unsupported constraint 'near the water'",
+    # Read "for 2 nights in June, under £200" as £200 for the stay. The query can
+    # be read that way; the expectation, written first, reads it as per night.
+    "dates_and_landmark": ["filters.max_price: expected 200.0, got 100.0"],
+    # The prompt names it as a quality for semantic_query only.
+    "character_only": ["unexpected unsupported constraint 'near the water'"],
+    # A purpose became an amenity filter, and a mood was reported as unsupported.
+    "unseen_character": [
+        "filters.amenities: expected (), got ('Crib',)",
+        "unexpected unsupported constraint 'Calm, grown-up place'",
     ],
-    # A descriptive quality, reported as though a filter should have met it.
-    "contradiction": ["unexpected unsupported constraint 'luxury'"],
 }
 
 

@@ -110,19 +110,26 @@ cost. A change to the Parse prompt, the grounding block, or the filter schema th
 breaks the mapping fails the build rather than being discovered in an eval run
 weeks later.
 
-Eleven queries are recorded, each with an expectation written before any answer
-existed. A recording keeps the request it answered and is replayed against no
-other, so a change to the request fails until the answers are recorded again,
+Thirteen queries are recorded, each with an expectation written before it was
+first answered. A recording keeps the request it answered and is replayed against
+no other, so a change to the request fails until the answers are recorded again,
 which is an operator action (`docs/DEVELOPMENT.md` § 7). A recorded answer that
-misses its expectation is listed in the test as a known miss and runs as a
-strict expected failure. Of the first recording, on 2026-12-03 with Claude Haiku
-5.5, nine answers met their expectation and two did not. In one, "good for
-working remotely" became a workspace filter and "near the water" was reported as
-unsupported; in the other, "luxury" was. One check was made stricter after its
-answer was seen: the "luxury" query had skipped the unsupported list, and
-checking it lowered the score from ten to nine. The test does not check one more rule
-of the prompt, that the semantic query leaves out numbers a filter already
-carries, and four of the eleven answers break it.
+misses its expectation is listed in the test as a known miss and runs as a strict
+expected failure.
+
+Two recordings have been made on Claude Haiku 5.5, on 2026-12-03. After the first,
+the checks were made stricter and the prompt was adjusted for the mistakes it
+showed, so the two are compared on today's checks:
+
+| | First prompt | Adjusted prompt |
+|---|---|---|
+| The eleven original queries | 5 met | 9 met |
+| Two queries the prompt was not adjusted for | not asked | 1 met |
+
+The adjustment stopped every repeated number. It only partly stopped a quality
+from becoming a filter or being reported as unsupported: both still happen on a
+query it was not written for. One answer got worse: "for 2 nights in June, under
+£200" is now read as a total, which the query allows and the expectation does not.
 
 The same recorded-response approach covers the agent loop's shape: a scripted
 sequence of tool-use turns asserts that the loop executes them, enforces its
@@ -137,8 +144,8 @@ variants, repeated whenever something changes. Three things keep that affordable
 2. **Prompt caching** — the Parse grounding block is byte-identical across every
    query in a run, and so is the effort level, which the API renders into the
    prompt. That pays only where a prefix clears the model's minimum cacheable
-   length, 512 tokens on `claude-haiku-5-5`. Parse's prefix measures 3,790 tokens
-   on London, and it caches: of five real searches in a row, the last four read
+   length, 512 tokens on `claude-haiku-5-5`. Parse's prefix measured 3,790 tokens
+   on London, before a later edit added about 120, and it caches: of five real searches in a row, the last four read
    all of it back. The agent loop's longer prefix is expected to cache too, and
    every priced call records its node and its cache-read tokens, so its first
    real run settles that.

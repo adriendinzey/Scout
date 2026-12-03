@@ -16,11 +16,11 @@
       "response": {
         "model": "claude-haiku-5-5",
         "stop_reason": "end_turn",
-        "text": "{\"neighbourhoods\":[\"Camden\"],\"room_types\":[],\"property_types\":[],\"min_price\":null,\"max_price\":null,\"min_accommodates\":null,\"min_bedrooms\":null,\"min_beds\":null,\"min_bathrooms\":null,\"max_minimum_nights\":null,\"min_rating\":4.5,\"min_location_score\":null,\"min_reviews\":20,\"instant_bookable\":null,\"host_is_superhost\":null,\"amenities\":[],\"semantic_query\":\"well reviewed place in Camden\",\"unsupported_constraints\":[]}",
+        "text": "{\"neighbourhoods\":[\"Camden\"],\"room_types\":[],\"property_types\":[],\"min_price\":null,\"max_price\":null,\"min_accommodates\":null,\"min_bedrooms\":null,\"min_beds\":null,\"min_bathrooms\":null,\"max_minimum_nights\":null,\"min_rating\":4.5,\"min_location_score\":null,\"min_reviews\":20,\"instant_bookable\":null,\"host_is_superhost\":null,\"amenities\":[],\"semantic_query\":\"well reviewed place\",\"unsupported_constraints\":[]}",
         "usage": {
           "input_tokens": 26,
-          "output_tokens": 185,
-          "cache_read_tokens": 2878,
+          "output_tokens": 181,
+          "cache_read_tokens": 2998,
           "cache_write_tokens": 0
         },
         "thinking_blocks": 0

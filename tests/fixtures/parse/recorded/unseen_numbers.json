@@ -1,0 +1,30 @@
+{
+  "query": "Rustic hideout in Greenwich that fits a group of ten, with three bathrooms, no more than £400",
+  "calls": [
+    {
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rustic hideout in Greenwich that fits a group of ten, with three bathrooms, no more than £400"
+            }
+          ]
+        }
+      ],
+      "response": {
+        "model": "claude-haiku-5-5",
+        "stop_reason": "end_turn",
+        "text": "{\"neighbourhoods\":[\"Greenwich\"],\"room_types\":[],\"property_types\":[],\"min_price\":null,\"max_price\":400,\"min_accommodates\":10,\"min_bedrooms\":null,\"min_beds\":null,\"min_bathrooms\":3,\"max_minimum_nights\":null,\"min_rating\":null,\"min_location_score\":null,\"min_reviews\":null,\"instant_bookable\":null,\"host_is_superhost\":null,\"amenities\":[],\"semantic_query\":\"rustic hideout\",\"unsupported_constraints\":[]}",
+        "usage": {
+          "input_tokens": 41,
+          "output_tokens": 181,
+          "cache_read_tokens": 2998,
+          "cache_write_tokens": 0
+        },
+        "thinking_blocks": 0
+      }
+    }
+  ]
+}

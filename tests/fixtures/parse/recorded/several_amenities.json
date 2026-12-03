@@ -16,11 +16,11 @@
       "response": {
         "model": "claude-haiku-5-5",
         "stop_reason": "end_turn",
-        "text": "{\"neighbourhoods\":[\"Greenwich\"],\"room_types\":[],\"property_types\":[],\"min_price\":null,\"max_price\":null,\"min_accommodates\":null,\"min_bedrooms\":null,\"min_beds\":null,\"min_bathrooms\":null,\"max_minimum_nights\":null,\"min_rating\":null,\"min_location_score\":null,\"min_reviews\":null,\"instant_bookable\":null,\"host_is_superhost\":null,\"amenities\":[\"Free parking on premises\",\"Dedicated workspace\",\"Pets allowed\"],\"semantic_query\":\"pet-friendly place in Greenwich with free parking and a dedicated workspace\",\"unsupported_constraints\":[]}",
+        "text": "{\"neighbourhoods\":[\"Greenwich\"],\"room_types\":[],\"property_types\":[],\"min_price\":null,\"max_price\":null,\"min_accommodates\":null,\"min_bedrooms\":null,\"min_beds\":null,\"min_bathrooms\":null,\"max_minimum_nights\":null,\"min_rating\":null,\"min_location_score\":null,\"min_reviews\":null,\"instant_bookable\":null,\"host_is_superhost\":null,\"amenities\":[\"Free parking on premises\",\"Dedicated workspace\",\"Pets allowed\"],\"semantic_query\":\"pet-friendly place\",\"unsupported_constraints\":[]}",
         "usage": {
           "input_tokens": 37,
-          "output_tokens": 225,
-          "cache_read_tokens": 2878,
+          "output_tokens": 206,
+          "cache_read_tokens": 2998,
           "cache_write_tokens": 0
         },
         "thinking_blocks": 0
