@@ -1,0 +1,255 @@
+{
+  "recorded_on": "2026-12-03",
+  "model": "claude-haiku-5-5",
+  "served_by": [
+    "claude-haiku-5-5"
+  ],
+  "wire": {
+    "model": "claude-haiku-5-5",
+    "max_tokens": 4096,
+    "system": [
+      {
+        "type": "text",
+        "text": "You turn one request for a short-term rental into a structured search for Scout. Reply with a single JSON object that follows the response schema.\n\nScout searches two ways at once. Filters are exact database conditions. The semantic query is ranked by meaning against each listing's description, amenities and reviews. Decide which parts of the request belong to which, and report anything Scout cannot search for at all.\n\nFilters\n- Set a filter only for something the user asked for. Every other filter is null, or [] for a filter that is a list of names. Never invent a bound the user did not give.\n- Unconstrained means null, never zero and never false. min_bedrooms 0 is not \"any number of bedrooms\": it still excludes every listing whose bedroom count is unknown. host_is_superhost false is not \"any host\": it excludes every superhost.\n- A listing with no value for a field satisfies no condition on it. A rating floor excludes every unrated listing, and a price bound excludes every listing with no published price. That is why a filter is only for an explicit ask.\n- Prices are per night, in GBP. A total for a stated number of nights is divided by the nights. A price in another currency keeps its number unconverted, and is also recorded as an unsupported constraint saying so.\n- Ratings and location scores are on a 0 to 5 scale. One vague phrase has a fixed meaning: \"well reviewed\" or \"highly rated\" is min_rating 4.5. No other vague word sets a bound.\n- The number of guests is min_accommodates. The length of the stay is max_minimum_nights, because a listing that insists on more nights than the stay cannot be booked for it.\n- Several neighbourhoods, room types or property types mean any of them. Several amenities mean all of them.\n- Names are copied exactly from the vocabulary below, and used only when the name means what the user asked for.\n- An entire place, a private room, a shared room or a hotel room is a room type. A property type is set only when the user names that kind of building.\n\nNot filters\n- Character and setting go in semantic_query only: quiet, cosy, stylish, near the water, good for working remotely. There is no column for them.\n- Scout has no dates or availability, and no map. It cannot place a landmark, a station, a street, or any area that is not in the neighbourhood list. Each of those is an unsupported constraint, and its words stay in semantic_query too, where they still help ranking.\n- An amenity that is not in the amenity vocabulary is an unsupported constraint, and belongs in semantic_query as well.\n- A contradictory request is parsed as written. \"A cheap luxury penthouse under £40\" is max_price 40, with the rest left to the semantic query. Do not resolve the contradiction; the search reports what it finds.\n\nsemantic_query\n- A short phrase describing the place wanted, in the user's terms, without the numbers the filters already carry. Never empty: if the request is all filters, describe the place in a few words.\n\nunsupported_constraints\n- Everything the user asked for that no filter expresses exactly, apart from the descriptive qualities semantic_query captures. Nothing the user asked for is dropped.\n- constraint is the user's own words. reason says in a few words why Scout cannot filter on it.\n\nVocabulary\n\nEvery listing is in London. Names are spelled exactly as Scout stores them, and a filter may use no other.\n\nneighbourhoods (7):\n- Camden\n- Greenwich\n- Hackney\n- Islington\n- Southwark\n- Tower Hamlets\n- Westminster\n\nroom_types (4):\n- Entire home/apt\n- Hotel room\n- Private room\n- Shared room\n\nproperty_types (6):\n- Boat\n- Entire home\n- Entire loft\n- Entire rental unit\n- Private room in home\n- Room in hotel\n\namenities (7):\n- Bathtub\n- Crib\n- Dedicated workspace\n- Free parking on premises\n- Patio or balcony\n- Pets allowed\n- Self check-in\n",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      }
+    ],
+    "output_config": {
+      "format": {
+        "type": "json_schema",
+        "schema": {
+          "$defs": {
+            "UnsupportedConstraint": {
+              "type": "object",
+              "properties": {
+                "constraint": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "constraint",
+                "reason"
+              ]
+            }
+          },
+          "type": "object",
+          "properties": {
+            "neighbourhoods": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "Camden",
+                  "Greenwich",
+                  "Hackney",
+                  "Islington",
+                  "Southwark",
+                  "Tower Hamlets",
+                  "Westminster"
+                ]
+              }
+            },
+            "room_types": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "Entire home/apt",
+                  "Hotel room",
+                  "Private room",
+                  "Shared room"
+                ]
+              }
+            },
+            "property_types": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "Boat",
+                  "Entire home",
+                  "Entire loft",
+                  "Entire rental unit",
+                  "Private room in home",
+                  "Room in hotel"
+                ]
+              }
+            },
+            "min_price": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "max_price": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "min_accommodates": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "min_bedrooms": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "min_beds": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "min_bathrooms": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "max_minimum_nights": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "min_rating": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "min_location_score": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "min_reviews": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "instant_bookable": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "host_is_superhost": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "amenities": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "Bathtub",
+                  "Crib",
+                  "Dedicated workspace",
+                  "Free parking on premises",
+                  "Patio or balcony",
+                  "Pets allowed",
+                  "Self check-in"
+                ]
+              }
+            },
+            "semantic_query": {
+              "type": "string"
+            },
+            "unsupported_constraints": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/UnsupportedConstraint"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "neighbourhoods",
+            "room_types",
+            "property_types",
+            "min_price",
+            "max_price",
+            "min_accommodates",
+            "min_bedrooms",
+            "min_beds",
+            "min_bathrooms",
+            "max_minimum_nights",
+            "min_rating",
+            "min_location_score",
+            "min_reviews",
+            "instant_bookable",
+            "host_is_superhost",
+            "amenities",
+            "semantic_query",
+            "unsupported_constraints"
+          ]
+        }
+      },
+      "effort": "low"
+    }
+  }
+}

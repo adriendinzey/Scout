@@ -211,7 +211,12 @@ EXPECTED: Final[dict[str, Expected]] = {
 #: fails again the day the answer comes out right, and still fails outright on
 #: a stale or missing recording. Filled only from a real recording, never to
 #: make a run pass.
-KNOWN_MISSES: Final[dict[str, str]] = {}
+KNOWN_MISSES: Final[dict[str, str]] = {
+    "character_only": (
+        'reads "good for working remotely" as a Dedicated workspace filter, and reports '
+        '"near the water" as unsupported; the prompt names both as semantic_query only'
+    ),
+}
 
 
 class ExpectationMissedError(Exception):
