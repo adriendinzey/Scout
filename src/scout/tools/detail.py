@@ -56,10 +56,10 @@ _MAX_BACKTRACK: Final = 40
 _LISTING_ID_DESCRIPTION: Final = "A listing id from a search result"
 
 
-def _not_found(listing_id: int) -> ToolError:
+def _not_found() -> ToolError:
     return ToolError(
         code="not_found",
-        message=f"No listing has id {listing_id}. Use an id from a search result.",
+        message="No listing has that id. Use an id from a search result.",
         fields=("listing_id",),
     )
 
@@ -216,7 +216,7 @@ class GetListing(Tool[GetListingInput]):
     def run(self, arguments: GetListingInput, context: ToolContext) -> ListingDetail | ToolError:
         """Raises: RetrievalError, if the database could not answer."""
         detail = fetch_listing(arguments.listing_id, context.services.listings)
-        return _not_found(arguments.listing_id) if detail is None else detail
+        return _not_found() if detail is None else detail
 
 
 # --- get_reviews -----------------------------------------------------------------
@@ -351,4 +351,4 @@ class GetReviews(Tool[GetReviewsInput]):
     def run(self, arguments: GetReviewsInput, context: ToolContext) -> ReviewsResult | ToolError:
         """Raises: RetrievalError, if the database could not answer."""
         result = fetch_reviews(arguments.listing_id, arguments.limit, context.services.listings)
-        return _not_found(arguments.listing_id) if result is None else result
+        return _not_found() if result is None else result

@@ -118,7 +118,8 @@ class TestShortResults:
         note = short_result_note(short)
         assert note is not None
         assert "the filters on neighbourhoods and room_types could not be applied" in note
-        assert "they were checked on only the 100 closest" in note
+        assert "only the 100 closest of the listings matching the rest" in note
+        assert "they were checked on" in note
         assert "neighbourhood_id" not in note
         assert "count_matches" in note
 
@@ -352,6 +353,12 @@ class TestReviewExcerpts:
         excerpt = review_excerpt("好" * before + NAME_PLACEHOLDER + "好" * 50)
         assert len(excerpt) <= MAX_EXCERPT_CHARS + 1
         assert "[" not in excerpt.replace(NAME_PLACEHOLDER, "")
+
+    def test_a_cut_moves_back_at_most_forty_characters(self) -> None:
+        near = review_excerpt("x" * 460 + " " + "y" * 600)
+        far = review_excerpt("x" * 459 + " " + "y" * 600)
+        assert near == "x" * 460 + "…"
+        assert len(far) == MAX_EXCERPT_CHARS + 1
 
     def test_a_word_ending_exactly_at_the_cap_is_kept_whole(self) -> None:
         raw = "x" * 480 + " " + "y" * 19 + " z"

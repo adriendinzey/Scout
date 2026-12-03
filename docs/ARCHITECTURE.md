@@ -159,8 +159,8 @@ model and can quote what it sent, so a record of the call keeps the code and the
 fields and leaves the message out, and keeps no arguments at all for a refused
 call (`ToolOutcome.arguments` is `None`). A call that ran records its arguments
 in canonical form, as they ran, so two calls that mean the same thing are
-recorded the same way. At most ten mistakes are spelled out, and long text is
-cut, so a refusal stays small however much was wrong.
+recorded the same way. The message spells out at most ten mistakes and cuts long
+text, so a refusal stays small, while `fields` still names every argument.
 
 Validation is stricter than Pydantic's default in three places, each of which
 would otherwise run a different call from the one meant or break the run:

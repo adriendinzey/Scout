@@ -263,8 +263,16 @@ def test_true_and_false_are_still_answers_to_a_yes_or_no_filter(value: bool) -> 
         {f"invented_{i}": 1 for i in range(1_000)},
         {"neighbourhoods": ["x" * 100_000]},
         {"y" * 100_000: 1},
+        {"neighbourhoods": ["\U000e0001" * 100 + str(i) for i in range(50)]},
     ],
-    ids=["unknown names", "wrong types", "invented keys", "a huge name", "a huge key"],
+    ids=[
+        "unknown names",
+        "wrong types",
+        "invented keys",
+        "a huge name",
+        "a huge key",
+        "names that grow when escaped",
+    ],
 )
 def test_a_refusal_is_small_however_much_was_wrong(arguments: dict[str, Any]) -> None:
     """It is read, and paid for, on every later turn of the conversation."""
@@ -273,6 +281,25 @@ def test_a_refusal_is_small_however_much_was_wrong(arguments: dict[str, Any]) ->
     assert len(outcome.content()) < 2_000
     assert len(error.fields) <= 10
     outcome.content().encode("utf-8")
+
+
+def test_an_enormous_listing_id_is_a_small_refusal() -> None:
+    outcome = call_tool("get_listing", {"listing_id": 10**4000}, context(FakeListings(reads=[[]])))
+    assert refused(outcome).code == "not_found"
+    assert len(outcome.content()) < 200
+
+
+@pytest.mark.parametrize("bad_items", [1, 10, 50])
+def test_fields_name_every_argument_however_many_mistakes_came_first(bad_items: int) -> None:
+    """`fields` is what a record keeps and what the evaluation counts by."""
+    wrong = {"neighbourhoods": [1] * bad_items, "max_price": "abc", "field": "zzz"}
+    error = refused(call_tool("field_stats", wrong, context()))
+    assert set(error.fields) == {"neighbourhoods", "max_price", "field"}
+    assert error.code == "unknown_field"
+
+    unknown = {"neighbourhoods": [f"N{i}" for i in range(bad_items)], "amenities": ["Moat"]}
+    error = refused(call_tool("count_matches", unknown, context()))
+    assert error.fields == ("neighbourhoods", "amenities")
 
 
 def test_a_refusal_says_how_many_mistakes_it_left_out() -> None:

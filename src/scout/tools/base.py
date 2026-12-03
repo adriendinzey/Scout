@@ -85,8 +85,8 @@ class ToolError:
 
     code: ToolErrorCode
     message: str
-    #: The arguments at fault, as dotted paths (``max_price``, ``neighbourhoods.0``).
-    #: Only names the tool defines: an argument it does not take is
+    #: Every argument at fault, each once, by name (``max_price``). Only names
+    #: the tool defines: an argument it does not take is
     #: :data:`UNEXPECTED_ARGUMENT`, because the key is the model's own text.
     #: Empty when the fault is the call as a whole, such as an unknown tool.
     fields: tuple[str, ...] = ()
@@ -108,7 +108,9 @@ _MAX_QUOTED_CHARS: Final = 80
 
 def quoted(text: str) -> str:
     """The model's own text, for a message to it: escaped, and cut if long."""
-    return repr(text if len(text) <= _MAX_QUOTED_CHARS else text[:_MAX_QUOTED_CHARS] + "…")
+    # Cut after escaping as well: one odd character can escape to ten.
+    shown = repr(text[: _MAX_QUOTED_CHARS + 1])
+    return shown if len(shown) <= _MAX_QUOTED_CHARS + 2 else shown[:_MAX_QUOTED_CHARS] + "…"
 
 
 def _and_more(total: int) -> str:
@@ -143,29 +145,26 @@ def invalid_arguments(
     The values sent are not echoed back (except the two prices of an empty
     price window): the model has its own call in the conversation already. A
     stats field off the allowlist is ``unknown_field``, so the evaluation can
-    count invented columns apart from malformed calls. At most
-    :data:`MAX_REPORTED_PROBLEMS` are spelled out.
+    count invented columns apart from malformed calls. The message spells out
+    at most :data:`MAX_REPORTED_PROBLEMS`; ``fields`` leaves no argument out.
     """
     errors = exc.errors(include_url=False, include_input=False)
     problems: list[str] = []
-    fields: list[str] = []
+    # A dict for its order: each argument once, however many of its items failed.
+    fields: dict[str, None] = {}
     unknown_field = False
-    for error in errors:
-        unknown_field |= error["loc"] == ("field",) and error["type"] == "literal_error"
-    for error in errors[:MAX_REPORTED_PROBLEMS]:
+    for number, error in enumerate(errors):
         loc = error["loc"]
+        unknown_field |= loc == ("field",) and error["type"] == "literal_error"
         if not loc:
-            locations = unlocated
+            at_fault, where = unlocated, " and ".join(unlocated) or "arguments"
         elif str(loc[0]) in known:
-            locations = (_location(loc),)
+            at_fault, where = (str(loc[0]),), _location(loc)
         else:
-            locations = (UNEXPECTED_ARGUMENT,)
-        fields.extend(location for location in locations if location not in fields)
-        if locations == (UNEXPECTED_ARGUMENT,):
-            where = quoted(str(loc[0]))
-        else:
-            where = " and ".join(locations) or "arguments"
-        problems.append(f"{where}: {error['msg']}")
+            at_fault, where = (UNEXPECTED_ARGUMENT,), quoted(str(loc[0]))
+        fields.update(dict.fromkeys(at_fault))
+        if number < MAX_REPORTED_PROBLEMS:
+            problems.append(f"{where}: {error['msg']}")
     return ToolError(
         code="unknown_field" if unknown_field else "invalid_argument",
         message="; ".join(problems) + _and_more(len(errors)),
