@@ -26,6 +26,7 @@ from scout.llm.anthropic_backend import (
     DEFAULT_MAX_RETRIES,
     DEFAULT_TIMEOUT_S,
     AnthropicBackend,
+    to_create_params,
     to_message_params,
     to_output_config,
     to_response,
@@ -215,12 +216,37 @@ def test_tool_definitions_carry_their_schema() -> None:
     assert param["input_schema"]["properties"]["limit"]["type"] == "integer"
 
 
+def test_the_call_sends_exactly_the_assembled_arguments() -> None:
+    """One function builds them, so a recorded request can be compared with the call."""
+    backend, stub = backend_for(
+        sdk_message(content=[SdkTextBlock(type="text", text='{"max_price": 90}')])
+    )
+    sent = request(
+        model="claude-haiku-5-5",
+        tools=(SEARCH_TOOL,),
+        response_schema={"type": "object", "properties": {"max_price": {"type": "number"}}},
+        effort="low",
+    )
+
+    backend.complete(sent)
+
+    assert stub.messages.kwargs == to_create_params(sent)
+    assert set(stub.messages.kwargs) == {
+        "model",
+        "max_tokens",
+        "messages",
+        "system",
+        "tools",
+        "output_config",
+    }
+
+
 def test_no_tools_and_no_schema_are_omitted_from_the_call() -> None:
     backend, stub = backend_for(sdk_message())
     backend.complete(request())
 
-    assert stub.messages.kwargs["tools"] is anthropic.omit
-    assert stub.messages.kwargs["output_config"] is anthropic.omit
+    assert "tools" not in stub.messages.kwargs
+    assert "output_config" not in stub.messages.kwargs
 
 
 # --- Structured output -----------------------------------------------------

@@ -1,0 +1,23 @@
+{
+  "about": "Queries for the Parse regression tests, and the vocabulary they are parsed against. Hand-written. The expected parse of each query lives in tests/unit/test_parse_regression.py, written before any response was recorded. The recorded responses sit beside this file and are refreshed only by scripts/record_parse_fixtures.py.",
+  "grounding": {
+    "city": "London",
+    "neighbourhoods": ["Camden", "Greenwich", "Hackney", "Islington", "Southwark", "Tower Hamlets", "Westminster"],
+    "room_types": ["Entire home/apt", "Hotel room", "Private room", "Shared room"],
+    "property_types": ["Boat", "Entire home", "Entire loft", "Entire rental unit", "Private room in home", "Room in hotel"],
+    "amenities": ["Bathtub", "Crib", "Dedicated workspace", "Free parking on premises", "Patio or balcony", "Pets allowed", "Self check-in"]
+  },
+  "cases": [
+    {"slug": "plain_conjunction", "query": "Somewhere for 4 people in Islington under £180 a night with at least 2 bedrooms"},
+    {"slug": "disjunction", "query": "A private room in Hackney or Tower Hamlets for two, max £150 per night"},
+    {"slug": "dates_and_landmark", "query": "Quiet place near the British Museum for 2 nights in June, under £200"},
+    {"slug": "quality_over_sparse_data", "query": "Well reviewed place in Camden with at least 20 reviews"},
+    {"slug": "contradiction", "query": "A cheap luxury penthouse in Westminster under £40 a night"},
+    {"slug": "several_amenities", "query": "Pet-friendly place in Greenwich with free parking and a dedicated workspace"},
+    {"slug": "amenities_without_a_filter", "query": "Place in Southwark with a hot tub and wifi for 3 guests"},
+    {"slug": "foreign_currency", "query": "A boat to stay on for 2, under 150 euros a night"},
+    {"slug": "total_price_for_a_stay", "query": "4 nights for a family of 5 with a crib, £800 in total"},
+    {"slug": "area_not_in_the_vocabulary", "query": "Somewhere in Shoreditch for 2 under £120"},
+    {"slug": "character_only", "query": "Somewhere cosy and quiet, near the water, good for working remotely"}
+  ]
+}

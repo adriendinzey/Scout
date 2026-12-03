@@ -1,0 +1,571 @@
+"""Parse regression: real Claude answers, recorded once, checked on every push.
+
+Each query in ``tests/fixtures/parse/cases.json`` has an expected parse below,
+written by hand before any response was recorded. Recording first and asserting
+afterwards would only prove the model is consistent, not that it is right.
+
+The recorded answers are replayed through the real Parse node with the backend
+faked, so this runs in the unit suite with no key, no network and no cost.
+
+A recorded answer is evidence only for the request it answered. Each recording
+stores that request as it went out on the wire, and every replayed call is
+checked against it, prefix and messages both. So an edit to the Parse prompt,
+the grounding block, the response schema, the effort level, the output budget
+or the model fails here until the answers are recorded again. That is
+deliberate: old answers replayed against a new prompt would pass while testing
+nothing. Recording is an operator action that calls the paid API:
+``scripts/record_parse_fixtures.py``, described in ``docs/DEVELOPMENT.md``.
+"""
+
+from __future__ import annotations
+
+import difflib
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Final
+
+import pytest
+
+from scout.config import Settings
+from scout.graph.parse import (
+    Grounding,
+    ParseError,
+    ParseResult,
+    UnsupportedConstraint,
+    build_request,
+    parse_query,
+)
+from scout.llm.anthropic_backend import to_create_params
+from scout.llm.backend import LlmRequest, StopReason, TextBlock
+from scout.llm.fake_backend import FakeBackend, FakeTurn
+from scout.llm.pricing import Usage, model_alias
+from scout.llm.usage import UsageAccumulator
+from scout.retrieval.filters import Filters
+
+FIXTURES: Final = Path(__file__).resolve().parents[1] / "fixtures" / "parse"
+CASES_FILE: Final = FIXTURES / "cases.json"
+#: Everything the recording script writes, and nothing else. It is replaced as
+#: one directory, so a prefix and the answers recorded for it never mix with an
+#: older recording's.
+RECORDED: Final = FIXTURES / "recorded"
+PREFIX_FILE: Final = RECORDED / "_prefix.json"
+
+HOW_TO_RECORD: Final = (
+    "SCOUT_LLM_BACKEND=anthropic uv run python scripts/record_parse_fixtures.py "
+    "(it calls the paid API; see docs/DEVELOPMENT.md)"
+)
+REFRESH: Final = (
+    "The recorded answers no longer match the request Parse sends. That follows a "
+    "change to the prompt, schema, effort, budget or model, and also a dependency "
+    "upgrade that rewords a validation message quoted in a recorded retry. If the "
+    f"change is intended, record them again: {HOW_TO_RECORD}."
+)
+
+
+# --- The cases and their vocabulary ----------------------------------------
+
+
+def load_cases() -> dict[str, Any]:
+    cases: dict[str, Any] = json.loads(CASES_FILE.read_text(encoding="utf-8"))
+    return cases
+
+
+def grounding_from(names: dict[str, Any]) -> Grounding:
+    """The fixture vocabulary, with each lookup's ids numbered in name order.
+
+    No id reaches the model, which works in names, so the numbering only has to
+    agree with :func:`ids` below.
+    """
+
+    def numbered(values: list[str]) -> dict[str, int]:
+        return {name: index for index, name in enumerate(sorted(values), start=1)}
+
+    return Grounding(
+        city=names["city"],
+        neighbourhoods=numbered(names["neighbourhoods"]),
+        room_types=numbered(names["room_types"]),
+        property_types=numbered(names["property_types"]),
+        amenities=frozenset(names["amenities"]),
+    )
+
+
+CASES: Final = load_cases()
+GROUNDING: Final = grounding_from(CASES["grounding"])
+QUERIES: Final[dict[str, str]] = {case["slug"]: case["query"] for case in CASES["cases"]}
+
+
+def ids(field_name: str, *names: str) -> tuple[int, ...]:
+    """Lookup ids for names, failing loudly on a name the fixture vocabulary lacks."""
+    lookup = GROUNDING.lookup(field_name)
+    return tuple(lookup[name] for name in names)
+
+
+# --- What each query should parse to -----------------------------------------
+#
+# Written before recording. Filters are compared field by field and exactly:
+# they are what reaches SQL. The two free-text outputs are checked for the
+# words that matter, because their phrasing is the model's to choose.
+
+
+@dataclass(frozen=True)
+class Expected:
+    filters: Filters
+    #: Words that must appear in ``semantic_query``, case-insensitively.
+    semantic_mentions: tuple[str, ...] = ()
+    #: Words each of which some unsupported constraint must mention, with no
+    #: constraint left over that mentions none of them. ``()`` asserts there are
+    #: none at all; ``None`` leaves the list unchecked, for a query where either
+    #: reading is defensible.
+    unsupported_mentions: tuple[str, ...] | None = ()
+    #: Names the model emitted that the vocabulary lacks, as (field, value).
+    ungrounded: tuple[tuple[str, str], ...] = ()
+
+
+EXPECTED: Final[dict[str, Expected]] = {
+    "plain_conjunction": Expected(
+        Filters(
+            neighbourhood_ids=ids("neighbourhoods", "Islington"),
+            max_price=180,
+            min_accommodates=4,
+            min_bedrooms=2,
+        ),
+    ),
+    "disjunction": Expected(
+        Filters(
+            neighbourhood_ids=ids("neighbourhoods", "Hackney", "Tower Hamlets"),
+            room_type_ids=ids("room_types", "Private room"),
+            max_price=150,
+            min_accommodates=2,
+        ),
+    ),
+    # A landmark and a date range: no filter for either. The length of the stay
+    # is a filter, because a listing that insists on more nights cannot take it.
+    "dates_and_landmark": Expected(
+        Filters(max_price=200, max_minimum_nights=2),
+        semantic_mentions=("quiet", "British Museum"),
+        unsupported_mentions=("British Museum", "June"),
+    ),
+    # "Well reviewed" has one fixed meaning in the prompt, 4.5.
+    "quality_over_sparse_data": Expected(
+        Filters(
+            neighbourhood_ids=ids("neighbourhoods", "Camden"),
+            min_rating=4.5,
+            min_reviews=20,
+        ),
+    ),
+    # Parsed as written: the ceiling is kept, the rest is left to ranking.
+    # Whether "penthouse" is also reported as unsupported is a judgement call.
+    "contradiction": Expected(
+        Filters(neighbourhood_ids=ids("neighbourhoods", "Westminster"), max_price=40),
+        semantic_mentions=("penthouse",),
+        unsupported_mentions=None,
+    ),
+    # Several amenities mean all of them.
+    "several_amenities": Expected(
+        Filters(
+            neighbourhood_ids=ids("neighbourhoods", "Greenwich"),
+            amenities=("Pets allowed", "Free parking on premises", "Dedicated workspace"),
+        ),
+    ),
+    # Neither has a column in this vocabulary, so both are reported, not filtered.
+    "amenities_without_a_filter": Expected(
+        Filters(neighbourhood_ids=ids("neighbourhoods", "Southwark"), min_accommodates=3),
+        semantic_mentions=("hot tub", "wifi"),
+        unsupported_mentions=("hot tub", "wifi"),
+    ),
+    # Another currency keeps its number and is reported.
+    "foreign_currency": Expected(
+        Filters(
+            property_type_ids=ids("property_types", "Boat"),
+            max_price=150,
+            min_accommodates=2,
+        ),
+        unsupported_mentions=("euro",),
+    ),
+    # A total for a stay is divided by its nights.
+    "total_price_for_a_stay": Expected(
+        Filters(
+            max_price=200,
+            min_accommodates=5,
+            max_minimum_nights=4,
+            amenities=("Crib",),
+        ),
+    ),
+    # Shoreditch is not a neighbourhood Scout knows: no gazetteer, no guess.
+    "area_not_in_the_vocabulary": Expected(
+        Filters(max_price=120, min_accommodates=2),
+        semantic_mentions=("Shoreditch",),
+        unsupported_mentions=("Shoreditch",),
+    ),
+    # Character and setting only: the prompt names all four as semantic.
+    "character_only": Expected(
+        Filters(),
+        semantic_mentions=("quiet",),
+    ),
+}
+
+#: Queries whose recorded answer is wrong, each with what is wrong. A known
+#: miss is a published finding, not a skipped test: it runs as a strict xfail
+#: that expects only :class:`ExpectationMissedError`, so it shows in every run,
+#: fails again the day the answer comes out right, and still fails outright on
+#: a stale or missing recording. Filled only from a real recording, never to
+#: make a run pass.
+KNOWN_MISSES: Final[dict[str, str]] = {}
+
+
+class ExpectationMissedError(Exception):
+    """A recorded answer parsed, or failed to, other than as expected.
+
+    Its own type so that a known miss can expect exactly this and nothing else.
+    """
+
+
+# --- The recordings ---------------------------------------------------------
+
+
+def wire_prefix(request: LlmRequest) -> dict[str, Any]:
+    """Every argument the backend sends besides the messages, exactly as it sends them.
+
+    Taken from the one function that assembles the call, so a parameter added
+    to the call is part of the comparison without anyone remembering to add it.
+    """
+    params: dict[str, Any] = dict(to_create_params(request))
+    del params["messages"]
+    return params
+
+
+def wire_messages(request: LlmRequest) -> list[Any]:
+    return list(to_create_params(request)["messages"])
+
+
+def as_json(value: object) -> str:
+    """One stable rendering, for comparing and for a diff."""
+    return json.dumps(value, indent=2, ensure_ascii=False)
+
+
+def readable(value: object) -> object:
+    """``value`` with every multi-line string split into its lines, for a diff.
+
+    The system prompt is one string; diffed whole, a one-word edit would print
+    all of it twice. Only the display changes: equality is decided on the
+    bytes as they went out.
+    """
+    if isinstance(value, str) and "\n" in value:
+        return value.split("\n")
+    if isinstance(value, dict):
+        return {key: readable(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [readable(item) for item in value]
+    return value
+
+
+def mismatch(recorded: object, current: object, *, what: str) -> str | None:
+    """A unified diff when ``current`` is not what was recorded, else ``None``."""
+    if as_json(recorded) == as_json(current):
+        return None
+    diff = difflib.unified_diff(
+        as_json(readable(recorded)).splitlines(),
+        as_json(readable(current)).splitlines(),
+        fromfile=f"{what} (recorded)",
+        tofile=f"{what} (now)",
+        lineterm="",
+    )
+    return "\n".join(diff)
+
+
+def recording_path(slug: str) -> Path:
+    return RECORDED / f"{slug}.json"
+
+
+def load_fixture(path: Path) -> dict[str, Any]:
+    """A recorded file, or a failure that says how to make it."""
+    if not path.exists():
+        pytest.fail(f"{path.name} has not been recorded. Record it with: {HOW_TO_RECORD}.")
+    fixture: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    return fixture
+
+
+def load_recording(slug: str) -> dict[str, Any]:
+    return load_fixture(recording_path(slug))
+
+
+def load_prefix() -> dict[str, Any]:
+    return load_fixture(PREFIX_FILE)
+
+
+def first_request(slug: str, model: str) -> LlmRequest:
+    return build_request(QUERIES[slug], GROUNDING, model=model)
+
+
+class Replay:
+    """A router for :class:`FakeBackend` that answers only the recorded requests.
+
+    Every call is checked before it is answered: the prefix against the one the
+    answers were recorded for, and the messages against what that call sent. A
+    retry worded differently from the one recorded fails here, rather than
+    being answered with a response written for other words.
+    """
+
+    def __init__(self, slug: str, prefix: dict[str, Any], calls: list[dict[str, Any]]) -> None:
+        self.slug = slug
+        self.prefix = prefix
+        self.calls = calls
+        self.made = 0
+
+    def __call__(self, request: LlmRequest) -> FakeTurn:
+        index = self.made
+        self.made += 1
+        where = f"{self.slug}, call {index + 1}"
+        assert index < len(self.calls), (
+            f"{where}: only {len(self.calls)} call(s) were recorded. {REFRESH}"
+        )
+        recorded = self.calls[index]
+        for what, before, now in (
+            ("request prefix", self.prefix, wire_prefix(request)),
+            ("messages", recorded["messages"], wire_messages(request)),
+        ):
+            diff = mismatch(before, now, what=what)
+            assert diff is None, f"{where}:\n{diff}\n{REFRESH}"
+
+        response = recorded["response"]
+        stop_reason: StopReason = response["stop_reason"]
+        return FakeTurn(
+            content=(TextBlock(response["text"]),),
+            stop_reason=stop_reason,
+            usage=Usage(**response["usage"]),
+        )
+
+
+def replay(slug: str) -> tuple[ParseResult | ParseError, Replay]:
+    """Run Parse on the recorded answers. A recorded failure to parse is an outcome."""
+    prefix = load_prefix()
+    router = Replay(slug, prefix["wire"], load_recording(slug)["calls"])
+    settings = Settings(_env_file=None, model_parse=prefix["model"])  # type: ignore[call-arg]
+    try:
+        result: ParseResult | ParseError = parse_query(
+            QUERIES[slug],
+            backend=FakeBackend(router=router),
+            grounding=GROUNDING,
+            settings=settings,
+            usage=UsageAccumulator(),
+        )
+    except ParseError as exc:
+        result = exc
+    return result, router
+
+
+# --- Comparing a parse with its expectation --------------------------------
+
+
+def differences(expected: Expected, result: ParseResult | ParseError) -> list[str]:
+    """Every way ``result`` falls short of ``expected``, one readable line each."""
+    if isinstance(result, ParseError):
+        return [f"no parse after {len(result.attempts)} attempts: {result}"]
+
+    problems: list[str] = []
+    for name in Filters.model_fields:
+        want, got = getattr(expected.filters, name), getattr(result.filters, name)
+        if want != got:
+            problems.append(f"filters.{name}: expected {want!r}, got {got!r}")
+
+    semantic = result.semantic_query.casefold()
+    for word in expected.semantic_mentions:
+        if word.casefold() not in semantic:
+            problems.append(f"semantic_query {result.semantic_query!r} does not mention {word!r}")
+
+    # The constraint is the user's own words. A word that appears only in some
+    # other item's reason was not reported as an ask.
+    reported = [item.constraint for item in result.unsupported_constraints]
+    wanted = expected.unsupported_mentions
+    if wanted is not None:
+        for word in wanted:
+            if not any(word.casefold() in text.casefold() for text in reported):
+                problems.append(f"no unsupported constraint mentions {word!r}: {reported!r}")
+        for text in reported:
+            if not any(word.casefold() in text.casefold() for word in wanted):
+                problems.append(f"unexpected unsupported constraint {text!r}")
+
+    ungrounded = tuple((item.field, item.value) for item in result.ungrounded)
+    if ungrounded != expected.ungrounded:
+        problems.append(f"ungrounded: expected {expected.ungrounded!r}, got {ungrounded!r}")
+    return problems
+
+
+# --- The fixture set itself -------------------------------------------------
+
+
+def test_every_query_has_an_expectation_and_a_recording() -> None:
+    assert set(EXPECTED) == set(QUERIES)
+    missing = sorted(slug for slug in QUERIES if not recording_path(slug).exists())
+    assert not missing, f"no recorded answer for {missing}. Record them with: {HOW_TO_RECORD}."
+    stray = sorted(
+        path.name
+        for path in RECORDED.glob("*.json")
+        if path != PREFIX_FILE and path.stem not in QUERIES
+    )
+    assert not stray, f"recordings for queries that no longer exist: {stray}"
+
+
+def test_a_known_miss_names_a_real_query() -> None:
+    assert set(KNOWN_MISSES) <= set(QUERIES)
+
+
+def test_every_expected_name_is_in_the_fixture_vocabulary() -> None:
+    """An expectation naming an amenity the vocabulary lacks could never be met."""
+    for slug, expected in EXPECTED.items():
+        unknown = set(expected.filters.amenities) - GROUNDING.amenities
+        assert not unknown, f"{slug}: {sorted(unknown)} is not in the fixture amenities"
+
+
+def test_the_recordings_are_for_the_model_parse_runs_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Answers recorded on another model say nothing about this one."""
+    monkeypatch.delenv("SCOUT_MODEL_PARSE", raising=False)
+    default = Settings(_env_file=None).model_parse  # type: ignore[call-arg]
+    prefix = load_prefix()
+
+    assert prefix["model"] == default, REFRESH
+    # And it is the model that answered: the API names the one that served each call.
+    assert {model_alias(model) for model in prefix["served_by"]} == {default}
+
+
+# --- The recorded request is the one Parse sends --------------------------
+
+
+def test_parse_sends_the_prefix_the_answers_were_recorded_for() -> None:
+    """System prompt, grounding, schema, effort, budget and model, byte for byte.
+
+    The cheapest guard there is on the prompt cache too: the recorded prefix was
+    built in another process, so a byte that moves between builds shows up here
+    as a diff.
+    """
+    recorded = load_prefix()
+    for slug in QUERIES:
+        current = wire_prefix(first_request(slug, recorded["model"]))
+        diff = mismatch(recorded["wire"], current, what="request prefix")
+        assert diff is None, f"{slug}:\n{diff}\n{REFRESH}"
+
+
+def unpatched_prefix() -> dict[str, Any]:
+    return wire_prefix(first_request("plain_conjunction", "claude-haiku-5-5"))
+
+
+def test_an_edit_to_the_prompt_changes_the_compared_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The guard's premise, checked without a recording: an edit moves the prefix."""
+    import scout.graph.parse as parse_module
+    from scout.graph.prompts.parse import system_prompt
+
+    before = unpatched_prefix()
+    # Patched where Parse looks it up, so the request it builds carries the edit.
+    monkeypatch.setattr(
+        parse_module, "system_prompt", lambda vocabulary: system_prompt(vocabulary) + "\nBe brief."
+    )
+
+    diff = mismatch(before, unpatched_prefix(), what="request prefix")
+    assert diff is not None
+    # The diff names the edit as a line of its own, rather than printing the
+    # whole prompt twice.
+    assert '+        "Be brief."' in diff.splitlines()
+    assert len(diff.splitlines()) < 15
+
+
+def test_an_edit_to_the_schema_changes_the_compared_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import scout.graph.parse as parse_module
+    from scout.graph.parse import response_schema
+
+    before = unpatched_prefix()
+
+    def renamed(grounding: Grounding) -> dict[str, Any]:
+        schema = response_schema(grounding)
+        schema["properties"]["price_ceiling"] = schema["properties"].pop("max_price")
+        return schema
+
+    monkeypatch.setattr(parse_module, "response_schema", renamed)
+
+    assert mismatch(before, unpatched_prefix(), what="request prefix") is not None
+
+
+def test_a_replay_refuses_a_request_it_was_not_recorded_for() -> None:
+    """Every replayed call is checked, so no single test can be skipped around."""
+    request = first_request("plain_conjunction", "claude-haiku-5-5")
+    stale_prefix = {**wire_prefix(request), "max_tokens": 1}
+    router = Replay(
+        "plain_conjunction",
+        stale_prefix,
+        [{"messages": wire_messages(request), "response": {}}],
+    )
+
+    with pytest.raises(AssertionError, match="request prefix"):
+        router(request)
+
+
+# --- The recorded answers parse as expected ---------------------------------
+
+
+@pytest.mark.parametrize(
+    "slug",
+    [
+        pytest.param(
+            slug,
+            marks=pytest.mark.xfail(
+                strict=True, raises=ExpectationMissedError, reason=KNOWN_MISSES[slug]
+            )
+            if slug in KNOWN_MISSES
+            else (),
+        )
+        for slug in sorted(QUERIES)
+    ],
+)
+def test_the_recorded_answer_parses_as_expected(slug: str) -> None:
+    result, router = replay(slug)
+
+    assert router.made == len(router.calls), (
+        f"{slug}: {len(router.calls)} calls were recorded and Parse made {router.made}. {REFRESH}"
+    )
+    problems = differences(EXPECTED[slug], result)
+    if problems:
+        raise ExpectationMissedError(f"{slug}: {QUERIES[slug]!r}\n  " + "\n  ".join(problems))
+
+
+def test_a_wrong_parse_is_reported_field_by_field() -> None:
+    """When an answer is wrong, the failure says which field and how."""
+    expected = EXPECTED["disjunction"]
+    wrong = ParseResult(
+        filters=expected.filters.model_copy(update={"max_price": 15.0, "min_accommodates": None}),
+        semantic_query="private room",
+        unsupported_constraints=(),
+        ungrounded=(),
+    )
+
+    problems = differences(expected, wrong)
+
+    assert problems == [
+        "filters.max_price: expected 150.0, got 15.0",
+        "filters.min_accommodates: expected 2, got None",
+    ]
+
+
+def test_an_extra_or_missing_unsupported_ask_is_reported() -> None:
+    """Both directions: an ask dropped, and one reported that a filter already met."""
+    expected = EXPECTED["dates_and_landmark"]
+    wrong = ParseResult(
+        filters=expected.filters,
+        semantic_query="quiet, near the British Museum",
+        unsupported_constraints=(
+            # June only in the reason: it was never reported as an ask.
+            UnsupportedConstraint(
+                constraint="near the British Museum", reason="no map, and no dates like June"
+            ),
+            UnsupportedConstraint(constraint="under £200", reason="no filter"),
+        ),
+        ungrounded=(),
+    )
+
+    assert differences(expected, wrong) == [
+        "no unsupported constraint mentions 'June': ['near the British Museum', 'under £200']",
+        "unexpected unsupported constraint 'under £200'",
+    ]

@@ -39,6 +39,7 @@ from anthropic.types import (
 )
 from anthropic.types import Message as AnthropicMessage
 from anthropic.types import Usage as AnthropicUsage
+from anthropic.types.message_create_params import MessageCreateParamsNonStreaming
 from pydantic import SecretStr
 
 from scout.llm.backend import (
@@ -103,23 +104,13 @@ class AnthropicBackend:
     def complete(self, request: LlmRequest) -> LlmResponse:
         """Run one turn against the API."""
         check_effort(request)
-        system = to_system_blocks(request.system, cache=request.cache_prefix)
-        tools = to_tool_params(request.tools)
-        output_config = to_output_config(request.response_schema, effort=request.effort)
 
         # TODO: the agent loop may want at most one tool call per turn
         # (tool_choice with disable_parallel_tool_use) so the tool-call budget
         # counts turns and calls alike. That is the loop's policy, not the
         # boundary's.
         try:
-            message = self._client.messages.create(
-                model=request.model,
-                max_tokens=request.max_tokens,
-                system=system or anthropic.omit,
-                messages=to_message_params(request.messages),
-                tools=cast(list[ToolUnionParam], tools) or anthropic.omit,
-                output_config=output_config if output_config is not None else anthropic.omit,
-            )
+            message = self._client.messages.create(**to_create_params(request))
         except anthropic.APIStatusError as exc:
             retryable = exc.status_code in _RETRYABLE_STATUSES or exc.status_code >= 500
             raise LlmApiError(
@@ -142,6 +133,31 @@ class AnthropicBackend:
 
 
 # --- Translation, out ------------------------------------------------------
+
+
+def to_create_params(request: LlmRequest) -> MessageCreateParamsNonStreaming:
+    """Exactly the arguments :meth:`AnthropicBackend.complete` sends, and no others.
+
+    A pure function of the request, and the only place they are assembled, so a
+    recorded request can be compared with what is sent today and nothing can be
+    added to the call without showing up in the comparison. A part the request
+    does not use is left out rather than sent empty.
+    """
+    params: MessageCreateParamsNonStreaming = {
+        "model": request.model,
+        "max_tokens": request.max_tokens,
+        "messages": to_message_params(request.messages),
+    }
+    system = to_system_blocks(request.system, cache=request.cache_prefix)
+    if system:
+        params["system"] = system
+    tools = to_tool_params(request.tools)
+    if tools:
+        params["tools"] = cast(list[ToolUnionParam], tools)
+    output_config = to_output_config(request.response_schema, effort=request.effort)
+    if output_config is not None:
+        params["output_config"] = output_config
+    return params
 
 
 def to_system_blocks(system: str, *, cache: bool) -> list[TextBlockParam]:

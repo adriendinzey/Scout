@@ -8,6 +8,9 @@ which names London happens to have.
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from typing import Any
 
 import pytest
@@ -364,6 +367,42 @@ class TestThePrefixIsByteStable:
         )
 
         assert forwards == backwards
+
+    def test_the_prefix_is_byte_identical_under_different_hash_seeds(self) -> None:
+        """Python randomises string hashing per process, and with it set order.
+
+        In-process tests cannot see that; fresh interpreters with different
+        seeds can. A vocabulary rendered in set order would differ between them,
+        and every run would silently miss the cache.
+        """
+        program = (
+            "import json\n"
+            "from scout.graph.parse import Grounding, build_request\n"
+            "from scout.llm.anthropic_backend import to_output_config, to_system_blocks\n"
+            "names = ['Wifi', 'Dedicated workspace', 'Crib', 'Bathtub', 'Gym', 'Elevator']\n"
+            "grounding = Grounding(city='London',\n"
+            "    neighbourhoods={n: i for i, n in enumerate(['Hackney', 'Camden', 'Islington'])},\n"
+            "    room_types={'Private room': 1, 'Entire home/apt': 2},\n"
+            "    property_types={'Boat': 1, 'Entire loft': 2}, amenities=frozenset(names))\n"
+            "r = build_request('a quiet flat', grounding, model='claude-haiku-5-5')\n"
+            "print(json.dumps([to_system_blocks(r.system, cache=True),\n"
+            "    to_output_config(r.response_schema, effort=r.effort)]))\n"
+        )
+        outputs = set()
+        for seed in ("1", "2", "3"):
+            # This interpreter, running a constant program: nothing untrusted
+            # reaches the command line.
+            done = subprocess.run(  # noqa: S603
+                [sys.executable, "-c", program],
+                env={**os.environ, "PYTHONHASHSEED": seed},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert done.returncode == 0, done.stderr
+            outputs.add(done.stdout)
+
+        assert len(outputs) == 1
 
     def test_a_retry_reuses_the_first_calls_prefix(self) -> None:
         _, backend, _ = run(json_turn("not json"), json_turn(body()))
