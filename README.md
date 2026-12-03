@@ -42,7 +42,7 @@ This is the state of `main` on 2026-12-02. Anything that is not ticked here is a
 | Ranking, review citations, and the Answer node | ⬜ M4 | Nothing yet |
 | The evaluation harness, and every number in the [Evaluation](#evaluation) section | ⬜ M5 | Nothing yet |
 
-1,575 tests pass in total, made up of 1,342 unit tests and 233 integration tests against the Compose database. Both `ruff` and `mypy --strict` are clean. The commands that are not implemented exit non-zero and name the milestone they land in, rather than printing nothing and returning 0.
+1,607 tests pass in total, made up of 1,374 unit tests and 233 integration tests against the Compose database. One more unit test is an expected failure, kept visible on purpose: of 11 hand-written queries recorded against the real model, Parse got 10 right, and reads "good for working remotely" as a required amenity in the other. Both `ruff` and `mypy --strict` are clean. The commands that are not implemented exit non-zero and name the milestone they land in, rather than printing nothing and returning 0.
 
 ## Why this exists
 
@@ -99,14 +99,14 @@ Four measures keep that cost down, and two of them are already implemented:
 
 | Measure | State | Detail |
 |---|---|---|
-| Prompt caching | ✅ built, savings unmeasured | The stable prefix is the grounding block together with the tool definitions, and it is byte-identical on every query, effort level included, with a test for it. The cache breakpoint is set at the boundary, and cache reads and writes are counted and priced. A cached prefix bills at 0.1×, but only once it clears the model's minimum cacheable length. That minimum is 512 tokens on `claude-haiku-5-5`, the default parse model. Parse's prefix is an estimated 1.7K tokens, and its system prompt alone is 4,437 characters on the London snapshot, so Parse is expected to cache. That stays an expectation until a real call reports cache reads above zero |
+| Prompt caching | ✅ measured for Parse | The stable prefix is the grounding block together with the tool definitions, and it is byte-identical on every query, effort level included, with a test for it. The cache breakpoint is set at the boundary, and cache reads and writes are counted and priced. A cached prefix bills at 0.1×, but only once it clears the model's minimum cacheable length. That minimum is 512 tokens on `claude-haiku-5-5`, the default parse model. On the London snapshot Parse's prefix is 3,790 tokens. Over five real searches in a row on 2026-12-03, the first wrote it to the cache and the other four read all of it back. Those four calls cost $0.00013 to $0.00017 each, against $0.00057 for the first |
 | A per-query ceiling | ⬜ M3 | `SCOUT_MAX_QUERY_COST_USD` defaults to $0.10 and is validated configuration today. The mid-loop check that stops the agent and answers with what it already has arrives with the loop itself |
 | The Batch API | ⬜ M5 | The half-price rates are in the cost model already, but the evaluation harness that submits the batches is still to come |
 | A backend switch | ✅ | `SCOUT_LLM_BACKEND=fake` is the default, and it returns scripted tool-use conversations without touching the network, so development and CI cost nothing. The unit suite also blocks socket access, so no test can reach the real API |
 
-Parse and the agent default to Claude Haiku 5.5, at $0.10 per million input tokens and $0.50 per million output tokens (prices checked 2026-12-01). A call whose prompt is over 100,000 tokens is billed at five times those rates, and Scout prices it that way, though Parse's prompt is about 2% of that length. Haiku 5.5 thinks before it answers unless it is told not to, and its thinking is billed as output, so Parse asks it for `low` effort.
+Parse and the agent default to Claude Haiku 5.5, at $0.10 per million input tokens and $0.50 per million output tokens (prices checked 2026-12-01). A call whose prompt is over 100,000 tokens is billed at five times those rates, and Scout prices it that way, though Parse's prompt is about 4% of that length. Haiku 5.5 thinks before it answers unless it is told not to, and its thinking is billed as output, so Parse asks it for `low` effort.
 
-Per-query cost is budgeted but not yet measured. The real figure for each mode comes from the evaluation run.
+Parse's five real searches cost $0.0011 in total. What a whole query costs, agent loop and answer included, is budgeted but not yet measured. The real figure for each mode comes from the evaluation run.
 
 A Claude Pro or Max subscription does not grant API access, because that is a separate product. Scout needs API credits.
 

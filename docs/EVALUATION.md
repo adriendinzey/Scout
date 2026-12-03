@@ -110,6 +110,15 @@ cost. A change to the Parse prompt, the grounding block, or the filter schema th
 breaks the mapping fails the build rather than being discovered in an eval run
 weeks later.
 
+Eleven queries are recorded, each with an expectation written before any answer
+existed. A recording keeps the request it answered and is replayed against no
+other, so a change to the request fails until the answers are recorded again,
+which is an operator action (`docs/DEVELOPMENT.md` § 7). A recorded answer that
+misses its expectation is listed in the test as a known miss and runs as a
+strict expected failure. Of the first recording, on 2026-12-03 with Claude Haiku
+5.5, ten answers matched and one missed: "good for working remotely" became a
+workspace filter, and "near the water" was reported as unsupported.
+
 The same recorded-response approach covers the agent loop's shape: a scripted
 sequence of tool-use turns asserts that the loop executes them, enforces its
 limits, and still reaches an answer.
@@ -123,10 +132,11 @@ variants, repeated whenever something changes. Three things keep that affordable
 2. **Prompt caching** — the Parse grounding block is byte-identical across every
    query in a run, and so is the effort level, which the API renders into the
    prompt. That pays only where a prefix clears the model's minimum cacheable
-   length, 512 tokens on `claude-haiku-5-5`. Parse's prefix is an estimated 1.7K
-   tokens, so Parse is expected to cache, and so is the agent loop's longer
-   prefix. Every priced call records its node and its cache-read tokens, so the
-   first real run settles whether either does.
+   length, 512 tokens on `claude-haiku-5-5`. Parse's prefix measures 3,790 tokens
+   on London, and it caches: of five real searches in a row, the last four read
+   all of it back. The agent loop's longer prefix is expected to cache too, and
+   every priced call records its node and its cache-read tokens, so its first
+   real run settles that.
 3. **A recorded run set** — reported figures come from a saved run, so writing up
    results does not mean paying to re-run.
 

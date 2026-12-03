@@ -262,7 +262,10 @@ express a tool loop, and Parse is just the one-turn case of the same call.
 Every LLM output is validated with Pydantic **before** it reaches the database or
 the answer — a parse into `Filters`, a tool call into that tool's input model. An
 invalid parse is retried once with the validation error fed back, then fails
-loudly. An invalid tool call is returned to the model as a structured error and
+loudly. The parse schema requires every field, with an unset filter written as
+`null` and an unset list as `[]`: the API compiles the schema, and refused it
+("Schema is too complex") while the sixteen filters were optional. Validation
+still reads a missing filter as unconstrained. An invalid tool call is returned to the model as a structured error and
 counts against the tool budget.
 
 Model IDs come from settings (`model_parse`, `model_agent`, `model_answer`), never
@@ -949,4 +952,4 @@ disagree on any key.
 | `candidates[].distance` | Cosine distance to the semantic query, where smaller is closer. `null` in any other candidate field means the source did not publish the value |
 | `tool_calls`, `stop_reason` | `[]` and `null` until the agent loop lands. The element shape of `tool_calls` is defined then |
 | `redacted` | `false` here. With `--redact`, `true`, and the document is built from the allowlist `POSTABLE` in `src/scout/graph/trace.py`. Each candidate keeps only its rank (its position), distance and the fields a filter tests. Each tool call keeps its tool name and the arguments named in the filter vocabulary, with their values as the agent wrote them. Coordinates and every attempt's and tool call's search text are left out (Parse's is kept as `parse.semantic_query`), as is any key, at any depth, that the allowlist does not name. A list item it cannot keep stays as `null`, so positions hold. It keeps the same `schema_version` and is that shape *minus* what was left out, so a consumer checks `redacted` before relying on a field |
-| `usage` | Every priced call, then the totals. All counts come from the API response, never from an estimate, and `output_tokens` includes any thinking. A call's `model` is the one the API says served it. For an alias such as `claude-haiku-4-5` that is the dated snapshot. `claude-haiku-5-5` has no dated snapshot. The figures in the example show the shape of a call that read Parse's prefix from the cache, priced at Haiku 5.5's rates. They are not a recorded run, and no real call has yet reported a cache read. Costs are printed as Python floats, so small ones appear in exponent form |
+| `usage` | Every priced call, then the totals. All counts come from the API response, never from an estimate, and `output_tokens` includes any thinking. A call's `model` is the one the API says served it. For an alias such as `claude-haiku-4-5` that is the dated snapshot. `claude-haiku-5-5` has no dated snapshot. The figures in the example show the shape of a call that read Parse's prefix from the cache, priced at Haiku 5.5's rates. They are not a recorded run. Costs are printed as Python floats, so small ones appear in exponent form |
