@@ -18,6 +18,8 @@
     {"slug": "foreign_currency", "query": "A boat to stay on for 2, under 150 euros a night"},
     {"slug": "total_price_for_a_stay", "query": "4 nights for a family of 5 with a crib, £800 in total"},
     {"slug": "area_not_in_the_vocabulary", "query": "Somewhere in Shoreditch for 2 under £120"},
-    {"slug": "character_only", "query": "Somewhere cosy and quiet, near the water, good for working remotely"}
+    {"slug": "character_only", "query": "Somewhere cosy and quiet, near the water, good for working remotely"},
+    {"slug": "unseen_character", "query": "Calm, grown-up place in Hackney, ideal for a first trip with a newborn"},
+    {"slug": "unseen_numbers", "query": "Rustic hideout in Greenwich that fits a group of ten, with three bathrooms, no more than £400"}
   ]
 }

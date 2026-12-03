@@ -54,8 +54,12 @@ means what the user asked for.
 property type is set only when the user names that kind of building.
 
 Not filters
-- Character and setting go in semantic_query only: quiet, cosy, stylish, near the \
-water, good for working remotely. There is no column for them.
+- Character and setting go in semantic_query only: quiet, cosy, stylish, luxury, \
+near the water, good for working remotely. There is no column for them, and \
+semantic_query covers them fully, so none is an unsupported constraint.
+- A mood or a purpose never becomes an amenity filter, even when an amenity would \
+help with it: "great for cooking" is not a request for a dishwasher. Another \
+wording of an amenity still names it: "has a lift" asks for an elevator.
 - Scout has no dates or availability, and no map. It cannot place a landmark, a \
 station, a street, or any area that is not in the neighbourhood list. Each of \
 those is an unsupported constraint, and its words stay in semantic_query too, \
@@ -67,8 +71,10 @@ and belongs in semantic_query as well.
 the contradiction; the search reports what it finds.
 
 semantic_query
-- A short phrase describing the place wanted, in the user's terms, without the \
-numbers the filters already carry. Never empty: if the request is all filters, \
+- A short phrase describing the place wanted, in the user's terms, without any \
+number a filter already carries, in digits or in words: "a sunny flat sleeping \
+eight" is "a sunny flat". That holds for words kept from an unsupported \
+constraint too. Never empty: if the request is all filters, \
 describe the place in a few words.
 
 unsupported_constraints
