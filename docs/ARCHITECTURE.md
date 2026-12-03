@@ -271,8 +271,8 @@ counts against the tool budget.
 Model IDs come from settings (`model_parse`, `model_agent`, `model_answer`), never
 from a node.
 
-Parse and the agent default to Claude Haiku 5.5, which thinks before it answers
-unless told not to. Both kinds of thinking block the API returns, `thinking` and
+Every model setting defaults to Claude Haiku 5.5, though only Parse is built so
+far. Haiku 5.5 thinks before it answers unless told not to. Both kinds of thinking block the API returns, `thinking` and
 the safety-redacted `redacted_thinking`, are kept verbatim, and nothing reads an
 answer from them: the text and the decoded body come from text blocks alone. How
 much a model thinks is set by an optional effort level on the request, sent as

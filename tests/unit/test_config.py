@@ -63,7 +63,7 @@ def test_ef_search_is_bounded_by_what_both_indexes_accept() -> None:
     assert Settings(_env_file=None, ef_search=1_000, candidate_pool=100).ef_search == 1_000
 
 
-def test_parse_and_the_agent_default_to_haiku_5_5_and_answer_is_unchanged(
+def test_every_model_defaults_to_haiku_5_5(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # `_env_file=None` still reads exported variables; this is about the defaults.
@@ -73,4 +73,4 @@ def test_parse_and_the_agent_default_to_haiku_5_5_and_answer_is_unchanged(
 
     assert settings.model_parse == "claude-haiku-5-5"
     assert settings.model_agent == "claude-haiku-5-5"
-    assert settings.model_answer == "claude-sonnet-5"
+    assert settings.model_answer == "claude-haiku-5-5"
