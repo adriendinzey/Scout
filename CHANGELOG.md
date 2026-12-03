@@ -295,7 +295,7 @@ Notable changes to Scout. Format loosely follows
   and `get_listing` shows no description. Every read a tool makes beside a
   search is read-only and bounded by the query's statement timeout.
 
-- **Parse regression tests on recorded answers.** Eleven queries, each with an
+- **Parse regression tests on recorded answers.** Thirteen queries, each with an
   expectation written before any answer existed, replayed through the real Parse
   node on every push with no key, network or cost. A recording keeps the request
   it answered, taken from the one function that assembles the call, and the
@@ -304,15 +304,16 @@ Notable changes to Scout. Format loosely follows
   `scripts/record_parse_fixtures.py` records them: an operator action that calls
   the paid API, starts with a canary and a cache check, refuses any backend or
   model but the real default, keeps what it paid for when it stops early, and
-  replaces the recordings as one directory. The first run made 13 calls for
-  $0.0023. Nine of eleven answers met their expectation. The other two are
-  listed as known misses, with exactly what is wrong, and run as strict expected
-  failures. One check was made stricter after its answer was seen, which lowered
-  the score from ten. Answers took 185 to 442 output tokens,
-  thinking included, against the 4,096 allowed.
+  replaces the recordings as one directory. Two runs have been made, for
+  $0.0023 and $0.0027. Ten of thirteen answers met their expectation. The other
+  three are listed as known misses, with exactly what is wrong, and run as strict
+  expected failures. Answers took 178 to 736 output tokens, thinking included,
+  against the 4,096 allowed.
 
 ### Changed
 
+- Eight runtime dependencies updated, `anthropic` to 2.14 among them, which sends
+  Parse's name lists in a slightly shorter form.
 - `model_answer` defaults to Claude Haiku 5.5 instead of Claude Sonnet 5, so every
   model setting now names the same model. Nothing reads it yet: the Answer node is
   not built. The reason is cost: Sonnet 5 is priced at 20 times as much per token,
@@ -364,6 +365,12 @@ Notable changes to Scout. Format loosely follows
 
 ### Fixed
 
+- Parse repeated in its semantic query numbers its filters already carried, turned
+  some qualities into amenity filters, and reported others as unsupported. The
+  prompt is clearer about all three, and a check now catches repeated numbers. On
+  that stricter check the eleven original queries went from 5 met to 9. The
+  repeated numbers are gone. The other two mistakes are fewer but not gone: of two
+  queries the prompt was not adjusted for, one still makes both.
 - **No real Parse call could succeed.** The API refused Parse's response schema
   ("Schema is too complex") after about 170 seconds of compiling it, past the
   client's 30-second limit, so `scout ask` would have timed out on every query.

@@ -2,9 +2,13 @@
 
 Each query in ``tests/fixtures/parse/cases.json`` has an expected parse below,
 written by hand before any response was recorded. Recording first and asserting
-afterwards would only prove the model is consistent, not that it is right. One
-was made stricter afterwards, ``contradiction``, which turned its pass into a
-known miss.
+afterwards would only prove the model is consistent, not that it is right.
+
+The first recording showed mistakes the checks let through, so they were made
+stricter before the second: a number a filter carries may not be said again in
+the semantic query, and more of the qualities asked for must be in it. The prompt
+was adjusted for those same mistakes. ``unseen_character`` and ``unseen_numbers``
+were added then, as queries it was not adjusted for.
 
 The recorded answers are replayed through the real Parse node with the backend
 faked, so this runs in the unit suite with no key, no network and no cost.
@@ -23,6 +27,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
@@ -163,7 +168,7 @@ EXPECTED: Final[dict[str, Expected]] = {
     # "Cheap" and "luxury" are not: the prompt leaves descriptive qualities out.
     "contradiction": Expected(
         Filters(neighbourhood_ids=ids("neighbourhoods", "Westminster"), max_price=40),
-        semantic_mentions=("penthouse",),
+        semantic_mentions=("penthouse", "luxury"),
         unsupported_may_mention=("penthouse",),
     ),
     # Several amenities mean all of them.
@@ -206,7 +211,23 @@ EXPECTED: Final[dict[str, Expected]] = {
     # Character and setting only: the prompt names all four as semantic.
     "character_only": Expected(
         Filters(),
-        semantic_mentions=("quiet",),
+        semantic_mentions=("quiet", "cosy", "water", "remote"),
+    ),
+    # Two queries the prompt was not adjusted for, added with the adjustment to
+    # show whether it reaches past the answers that prompted it. A newborn is a
+    # purpose, and does not ask for the Crib amenity.
+    "unseen_character": Expected(
+        Filters(neighbourhood_ids=ids("neighbourhoods", "Hackney")),
+        semantic_mentions=("calm", "newborn"),
+    ),
+    "unseen_numbers": Expected(
+        Filters(
+            neighbourhood_ids=ids("neighbourhoods", "Greenwich"),
+            min_accommodates=10,
+            min_bathrooms=3,
+            max_price=400,
+        ),
+        semantic_mentions=("rustic",),
     ),
 }
 
@@ -217,13 +238,16 @@ EXPECTED: Final[dict[str, Expected]] = {
 #: fails outright on a stale or missing recording. Filled only from a real
 #: recording, never to make a run pass.
 KNOWN_MISSES: Final[dict[str, list[str]]] = {
-    # The prompt names both as qualities for semantic_query only.
-    "character_only": [
-        "filters.amenities: expected (), got ('Dedicated workspace',)",
-        "unexpected unsupported constraint 'near the water'",
+    # Read "for 2 nights in June, under £200" as £200 for the stay. The query can
+    # be read that way; the expectation, written first, reads it as per night.
+    "dates_and_landmark": ["filters.max_price: expected 200.0, got 100.0"],
+    # The prompt names it as a quality for semantic_query only.
+    "character_only": ["unexpected unsupported constraint 'near the water'"],
+    # A purpose became an amenity filter, and a mood was reported as unsupported.
+    "unseen_character": [
+        "filters.amenities: expected (), got ('Crib',)",
+        "unexpected unsupported constraint 'Calm, grown-up place'",
     ],
-    # A descriptive quality, reported as though a filter should have met it.
-    "contradiction": ["unexpected unsupported constraint 'luxury'"],
 }
 
 
@@ -384,6 +408,63 @@ def mentions(text: str, word: str) -> bool:
     return plain(word) in plain(text)
 
 
+#: "One" is left out: in a semantic query it is far more often a pronoun.
+NUMBER_WORDS: Final = {
+    word: value
+    for value, word in (
+        *enumerate(
+            [
+                "two",
+                "three",
+                "four",
+                "five",
+                "six",
+                "seven",
+                "eight",
+                "nine",
+                "ten",
+                "eleven",
+                "twelve",
+                "thirteen",
+                "fourteen",
+                "fifteen",
+                "sixteen",
+                "seventeen",
+                "eighteen",
+                "nineteen",
+                "twenty",
+            ],
+            start=2,
+        ),
+        *zip(
+            range(30, 101, 10),
+            ["thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety", "hundred"],
+            strict=True,
+        ),
+    )
+}
+
+
+def repeated_numbers(filters: Filters, semantic_query: str) -> list[str]:
+    """Numbers a filter already carries that the semantic query says again.
+
+    The prompt asks for them to be left out: they are embedded for ranking, where
+    "for 4 people" pulls towards listings that merely mention a four.
+    """
+    carried = {
+        float(value)
+        for value in filters.model_dump(exclude={"near"}).values()
+        if isinstance(value, int | float) and not isinstance(value, bool)
+    }
+    # Whole tokens only: the 2 in "E2" and in "2nd floor" is not a number said.
+    said = re.findall(r"(?<![\w.])(?:[a-z]+|\d+(?:\.\d+)?)(?![\w])", semantic_query.casefold())
+    return [
+        token
+        for token in said
+        if (NUMBER_WORDS.get(token) if token.isalpha() else float(token)) in carried
+    ]
+
+
 def differences(expected: Expected, result: ParseResult | ParseError) -> list[str]:
     """Every way ``result`` falls short of ``expected``, one readable line each."""
     if isinstance(result, ParseError):
@@ -398,6 +479,9 @@ def differences(expected: Expected, result: ParseResult | ParseError) -> list[st
     for word in expected.semantic_mentions:
         if not mentions(result.semantic_query, word):
             problems.append(f"semantic_query {result.semantic_query!r} does not mention {word!r}")
+
+    for number in repeated_numbers(result.filters, result.semantic_query):
+        problems.append(f"semantic_query repeats {number!r}, which a filter carries")
 
     # The constraint is the user's own words. A word that appears only in some
     # other item's reason was not reported as an ask.
@@ -582,6 +666,40 @@ def test_a_wrong_parse_is_reported_field_by_field() -> None:
         "filters.max_price: expected 150.0, got 15.0",
         "filters.min_accommodates: expected 2, got None",
     ]
+
+
+def test_a_repeated_number_is_part_of_the_comparison() -> None:
+    expected = EXPECTED["disjunction"]
+    wrong = ParseResult(
+        filters=expected.filters,
+        semantic_query="private room for two guests",
+        unsupported_constraints=(),
+        ungrounded=(),
+    )
+
+    assert differences(expected, wrong) == ["semantic_query repeats 'two', which a filter carries"]
+
+
+@pytest.mark.parametrize(
+    ("semantic_query", "repeated"),
+    [
+        ("place to stay for 4 people with at least two bedrooms", ["4", "two"]),
+        ("a bright flat", []),
+        ("flat 14 on a quiet street", []),  # 14 is not the 4 a filter carries
+        ("quiet place near E2, 2nd floor", []),  # neither is a number said
+        ("the one with a great view", []),
+        ("at least twenty reviews", ["twenty"]),
+        ("up to £150 a night", ["150"]),
+    ],
+)
+def test_a_number_a_filter_carries_is_not_said_again(
+    semantic_query: str, repeated: list[str]
+) -> None:
+    filters = Filters(
+        min_accommodates=4, min_bedrooms=2, min_beds=1, min_reviews=20, max_price=150.0
+    )
+
+    assert repeated_numbers(filters, semantic_query) == repeated
 
 
 @pytest.mark.parametrize(
