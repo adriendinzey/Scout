@@ -9,10 +9,10 @@ authors = [{ name = "Adrien Dinzey" }]
 
 dependencies = [
     "langgraph>=1.2.14,<2.0",
-    "anthropic>=2.14.0",
+    "anthropic>=2.17.0",
     "psycopg[binary,pool]>=3.3.9",
     "pydantic>=2.14.4",
-    "pydantic-settings>=2.16.3",
+    "pydantic-settings>=2.16.4",
     "typer>=0.29.3",
     "numpy>=2.5.5",
 ]
@@ -23,7 +23,7 @@ dependencies = [
 embed = ["sentence-transformers>=6.3.0"]
 # Mirroring traces to LangSmith is optional by design: Scout's own tracing is
 # complete without it, and no test may depend on it.
-trace = ["langsmith>=0.16.3"]
+trace = ["langsmith>=0.16.9"]
 
 [project.scripts]
 scout = "scout.cli:app"
