@@ -67,8 +67,9 @@ NEIGHBOURHOODS = ("Northside", "Harbour", "Old Town", "Riverside")
 ROOM_TYPES = ("Entire home/apt", "Private room")
 PROPERTY_TYPES = ("Entire rental unit", "Loft")
 PETS = "Pets allowed"
-#: Another spelling of the same amenity: the column is set and the array does not
-#: hold the canonical name, as on many real listings.
+#: Invented, so that some rows have the column set and an array without the
+#: canonical name, and so that one amenity has no column of its own to filter on.
+#: The first is real for amenities with several spellings, such as a dryer.
 OTHER_PETS = "Dogs and cats welcome"
 UNINDEXED = "Wifi"
 
