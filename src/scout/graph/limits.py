@@ -86,7 +86,8 @@ def stop_before_call(spent: Spent, limits: Limits, *, is_search: bool) -> LimitR
     """Why the next tool call may not run, or ``None`` if it may.
 
     ``is_search`` is whether running it would spend a search: false for every
-    other tool, and for a search an earlier identical one will answer. The
+    other tool, for a search an earlier identical one will answer, and for one
+    that will be refused before it reaches the database. The
     money and the time are checked again, because the turn that asked for the
     call may have spent the last of either.
     """

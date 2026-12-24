@@ -15,7 +15,7 @@ import sys
 import pytest
 
 from scout.graph.state import ToolCall, ToolRefusal
-from scout.tools import TOOLS, UNKNOWN_TOOL, call_tool, canonical_call
+from scout.tools import REGISTRY, TOOLS, UNKNOWN_TOOL, call_tool, canonical_call
 from tests.unit.tool_fakes import SETTINGS, FakeListings, context, every_tool_answered
 
 
@@ -145,13 +145,31 @@ def test_a_limit_the_pool_holds_down_is_known_as_it_would_run() -> None:
 
 @pytest.mark.parametrize(
     ("name", "arguments"),
-    [("count_matches", {"max_price": "cheap"}), ("relax", {})],
-    ids=["does not fit the schema", "no such tool"],
+    [
+        ("count_matches", {"max_price": "cheap"}),
+        ("count_matches", {"min_rating": 7}),
+        ("search_listings", {"semantic_query": "a loft", "neighbourhoods": ["Atlantis"]}),
+        ("field_stats", {"field": "price", "min_accommodates": 1}),
+        ("relax", {}),
+    ],
+    ids=[
+        "does not fit the schema",
+        "breaks a filter's bound",
+        "a name the database does not hold",
+        "the group size lowered",
+        "no such tool",
+    ],
 )
-def test_a_call_that_cannot_run_as_it_stands_has_no_canonical_form(
+def test_a_call_that_will_be_refused_unrun_has_no_canonical_form(
     name: str, arguments: dict[str, object]
 ) -> None:
-    assert canonical_call(name, arguments, context()) is None
+    listings = FakeListings()
+    asked = context(listings, guest_floor=2)
+    arguments = {"min_accommodates": 2, **arguments} if name in REGISTRY else arguments
+
+    assert canonical_call(name, arguments, asked) is None
+    assert call_tool(name, arguments, asked).is_error
+    assert not listings.touched
 
 
 def test_the_tools_do_not_import_the_graph() -> None:

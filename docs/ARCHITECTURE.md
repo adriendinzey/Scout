@@ -229,7 +229,8 @@ How each is counted:
   `for` over one more turn than there are calls, so a model that has used its
   last call still gets to read the result and close.
 - **Searches that ran.** A refused search never reached the database and a
-  repeated one was answered from the first, so neither uses up a search.
+  repeated one was answered from the first, so neither uses up a search, and
+  either is still answered when no searches are left.
 - **Repeats** are recognised by the tool's name and its canonical arguments, so
   list order, a duplicate name or a filter written out as `null` does not make a
   call different. A refused call is remembered as well.
@@ -237,11 +238,15 @@ How each is counted:
   more, so a run can pass the ceiling by the one turn that crossed it, and no
   further. A model with no published rate is refused before the first call.
 - **The clock** is checked between steps, and a check cannot interrupt a step. So
-  each step also gets what is left as its own limit: the model call as its
-  timeout, shared between the client's tries, and every database statement as its
-  `statement_timeout`, set again before each branch of a search. A run can still
-  end a little late: the wait between two tries is not counted, and embedding the
-  query text is not interrupted.
+  each step is also held to the time that is left: every model call, Parse's
+  included, and every database transaction, whose `statement_timeout` is set
+  again before each branch of a search. A model call may use all of it. If a try
+  fails fast it is made again only while there is time to wait and be answered,
+  which is why the SDK's own retries are off for these calls: they sleep for as
+  long as the server asks. A run can still end a little late. Embedding the query
+  text is not interrupted, a second statement in one read shares the first one's
+  limit, and a socket timeout restarts whenever some of an answer arrives. A
+  Parse that runs out of time raises, since there is nothing yet to hand on.
 
 A run ends with one stop reason: `finished`, `tool_budget`, `search_budget`,
 `cost_ceiling`, `timeout`, or `error`. The last is a model turn that could not be
@@ -325,10 +330,11 @@ block or an answer stripped of the thinking that produced it.
 The agent asks for `medium`, a constant for the same reasons. It has to reason
 about which filter to loosen, and `low` is the level at which the model is
 documented as likelier to skip a search or stop early. Its conversation only
-grows, and each of the model's turns goes back whole, because a thinking block
-is valid only in the exact conversation that produced it. A request can also
-carry a time limit, which bounds the call and is no part of what the model is
-sent.
+grows, and each of the model's turns goes back as written, because a thinking
+block is valid only in the exact conversation that produced it. Two things are
+changed, since either would fail the next request: a blank text block is left
+out, and half of a surrogate pair becomes U+FFFD. A request can also carry a time
+limit, which bounds the call and is no part of what the model is sent.
 
 ## 4. Retrieval
 

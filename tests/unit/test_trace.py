@@ -391,25 +391,17 @@ def test_a_full_candidate_pool_is_not_presented_as_a_count_of_matches() -> None:
 
 
 def test_only_a_search_that_filled_its_limit_says_more_may_match() -> None:
-    """Candidates come from every search, so their number says nothing about one."""
+    """Candidates come from every search, so their number says nothing about one.
+    And any search that hit its ceiling leaves the list incomplete, not just the last."""
     gathered = tuple(candidate(i, 0.5 + i / 100) for i in range(1, 26))
-    short = render_trace(
-        run(
-            candidates=gathered,
-            attempts=(attempt(rows=20, limit=20), attempt(rows=12, limit=20)),
-        ),
-        NAMES,
-    )
-    full = render_trace(
-        run(
-            candidates=gathered,
-            attempts=(attempt(rows=12, limit=20), attempt(rows=20, limit=20)),
-        ),
-        NAMES,
-    )
 
-    assert "25 listings, closest first. Showing 10" in short
-    assert "25 listings, closest first. 20 is the most one search returns" in full
+    def results(*rows: int) -> str:
+        attempts = tuple(attempt(rows=found, limit=20) for found in rows)
+        return render_trace(run(candidates=gathered, attempts=attempts), NAMES)
+
+    assert "25 listings, closest first. Showing 10" in results(13, 12)
+    for full in (results(12, 20), results(20, 12)):
+        assert "25 listings, closest first. 20 is the most one search returns" in full
 
 
 def test_searches_for_different_things_are_not_called_closest_first() -> None:

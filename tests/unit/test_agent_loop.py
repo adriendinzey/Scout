@@ -32,6 +32,7 @@ from scout.graph.agent import (
 from scout.graph.build import parse_node
 from scout.graph.parse import ParseResult, UnsupportedConstraint
 from scout.graph.state import RunContext, ScoutState, Services, ToolRefusal
+from scout.llm.anthropic_backend import to_create_params
 from scout.llm.backend import (
     LlmApiError,
     LlmRequest,
@@ -368,6 +369,30 @@ def test_a_refused_search_does_not_use_one_up() -> None:
     assert len(update["tool_calls"]) == 5
 
 
+def test_with_no_searches_left_a_search_that_would_be_refused_still_is() -> None:
+    """It would not have used a search, so the budget has nothing to say about it."""
+    backend = FakeBackend(
+        [
+            *(tool_use_turn("search_listings", search(max_price=100 + n)) for n in range(4)),
+            calls_turn(
+                ("search_listings", search(neighbourhoods=["Atlantis"])),
+                ("search_listings", search(min_accommodates=1)),
+                ("search_listings", search(max_price="cheap")),
+            ),
+            text_turn(CLOSING),
+        ]
+    )
+
+    update = run(backend, FakeListings(search_candidates=[candidate(1)]))
+
+    assert update["stop_reason"] == "finished"
+    assert [call.error.code for call in update["tool_calls"] if call.error] == [
+        "unknown_name",
+        "guest_floor",
+        "invalid_argument",
+    ]
+
+
 # --- The cost ceiling -------------------------------------------------------------------
 
 #: One turn at Haiku 5.5's price: 90,000 x $0.10 + 2,000 x $0.50, per million.
@@ -668,6 +693,24 @@ def test_a_mistake_goes_back_to_the_model_which_can_correct_it() -> None:
     assert update["stop_reason"] == "finished"
 
 
+def test_a_broken_character_goes_back_as_a_mistake_and_the_run_carries_on() -> None:
+    """The tool refuses it. The turn that sent it still has to be sent back."""
+    backend = FakeBackend(
+        [
+            tool_use_turn("search_listings", search("quiet \ud83d flat")),
+            tool_use_turn("search_listings", search()),
+            text_turn(CLOSING),
+        ]
+    )
+
+    update = run(backend, FakeListings(search_candidates=[candidate(1)]))
+
+    assert update["stop_reason"] == "finished"
+    assert update["tool_calls"][0].error == ToolRefusal("invalid_argument", ("semantic_query",))
+    for request in backend.calls:
+        json.dumps(to_create_params(request), ensure_ascii=False).encode("utf-8")
+
+
 def test_mistakes_count_against_the_budget() -> None:
     backend = endless(lambda turn: tool_use_turn("count_matches", {"max_price": -turn}))
 
@@ -892,6 +935,19 @@ def test_the_node_writes_a_finished_run_to_the_state() -> None:
     assert [found.id for found in final["candidates"]] == [1]
     assert len(final["attempts"]) == len(final["tool_calls"]) == 1
     assert [call.label for call in usage.calls] == ["parse", "agent", "agent"]
+
+
+def test_parse_is_held_to_the_same_clock() -> None:
+    backend = FakeBackend([json_turn(PARSE_BODY), text_turn(CLOSING)])
+    shared = services(backend, FakeListings())
+    context = RunContext(services=shared, usage=UsageAccumulator())
+    late = replace(context, started=context.started - 50.0)
+
+    as_a_graph().invoke({"query": QUERY}, context=late)
+
+    given = [request.timeout_s for request in backend.calls]
+    assert len(given) == 2
+    assert all(timeout_s is not None and 0 < timeout_s <= 10.0 for timeout_s in given)
 
 
 def test_the_node_s_clock_starts_before_parse() -> None:

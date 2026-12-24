@@ -28,15 +28,15 @@ recorded as a repeat, and still uses up a call. That covers a call that was
 refused, so a model stuck on one mistake runs out of calls, not patience.
 
 **The conversation only grows.** The system prompt, the tools and every earlier
-message stay byte for byte as they were sent, and the model's turns go back
-whole. That keeps the prefix cached, and a model that thinks accepts its earlier
-thinking only in the exact conversation that produced it.
+message stay byte for byte as they were sent, and the model's turns go back as
+`LlmResponse.as_message` gives them, thinking included. That keeps the prefix
+cached, and a model that thinks accepts its earlier thinking only in the exact
+conversation that produced it.
 """
 
 from __future__ import annotations
 
 import logging
-import time
 from collections.abc import Callable, Iterable
 from dataclasses import replace
 from typing import Any, Final, TypedDict
@@ -112,10 +112,6 @@ AGENT_EFFORT: Final[Effort] = "medium"
 #: turn has been measured yet.
 AGENT_MAX_TOKENS: Final = 8192
 
-#: The least time a model call is given, so a clock that runs out between the
-#: check and the call gives a timeout rather than an argument the client refuses.
-_MIN_CALL_S: Final = 0.001
-
 
 class AgentUpdate(TypedDict):
     """What the node writes to the state, on every path that does not raise."""
@@ -144,7 +140,7 @@ def agent_node(state: ScoutState, runtime: Runtime[RunContext]) -> AgentUpdate:
         state["parsed"],
         services=context.services,
         usage=context.usage,
-        elapsed_s=lambda: time.perf_counter() - context.started,
+        elapsed_s=context.elapsed_s,
     )
 
 
@@ -291,9 +287,7 @@ class _Run:
         Scout knowing, so a run stopped that way reports a floor.
         """
         try:
-            response = self._backend.complete(
-                replace(request, timeout_s=max(_MIN_CALL_S, self._remaining_s()))
-            )
+            response = self._backend.complete(replace(request, timeout_s=self._remaining_s()))
         except LlmTimeoutError as exc:
             if self._remaining_s() > 0:
                 raise  # The query had time left, so this is the API failing.
@@ -320,7 +314,9 @@ class _Run:
             stopped = stop_before_call(
                 self.spent(),
                 self.limits,
-                is_search=earlier is None and block.name == SearchListings.name,
+                is_search=(
+                    earlier is None and canonical is not None and block.name == SearchListings.name
+                ),
             )
             if stopped is not None:
                 return stopped

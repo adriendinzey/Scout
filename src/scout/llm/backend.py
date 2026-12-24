@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal, Protocol, runtime_checkable
 
 from scout.llm.pricing import Usage, model_alias
@@ -312,11 +312,11 @@ class LlmRequest:
     # `None` sends no effort at all, so the model runs at its own default and a
     # model without effort levels is not sent a field it would reject.
     effort: Effort | None = None
-    # The longest the whole call may take, retries included; `None` leaves the
-    # client's own ceiling. Not part of what the model is sent, so it may change
-    # from one turn to the next without touching the cached prefix. A caller
-    # with a deadline sets it, because a clock checked between calls cannot
-    # interrupt one.
+    # About the longest the whole call may take, retries and the waits between
+    # them included; `None` leaves it to the client's own ceiling. Not part of
+    # what the model is sent, so it may change from one turn to the next without
+    # touching the cached prefix. A caller with a deadline sets it, because a
+    # clock checked between calls cannot interrupt one.
     timeout_s: float | None = None
 
 
@@ -352,8 +352,46 @@ class LlmResponse:
         return self.stop_reason in FINISHED_STOP_REASONS
 
     def as_message(self) -> Message:
-        """This turn, ready to append to the next request's message list."""
-        return Message(role="assistant", content=self.content)
+        """This turn, ready to append to the next request's message list.
+
+        As the model wrote it, but for two things that could not be sent back:
+        a blank text block, which the API refuses, and a broken character (half
+        of a surrogate pair), which cannot be encoded at all. Either would fail
+        the next request and lose the run with it. Thinking blocks are never
+        touched, because one is valid only exactly as it was produced.
+        """
+        return Message(
+            role="assistant",
+            content=tuple(_mended(block) for block in self.content if not _is_blank_text(block)),
+        )
+
+
+def _is_blank_text(block: ContentBlock) -> bool:
+    return isinstance(block, TextBlock) and not block.text.strip()
+
+
+def _mended(block: ContentBlock) -> ContentBlock:
+    if isinstance(block, TextBlock):
+        return TextBlock(_mend_text(block.text))
+    if isinstance(block, ToolUseBlock):
+        return replace(block, arguments=_mend_json(dict(block.arguments)))
+    return block
+
+
+def _mend_text(text: str) -> str:
+    """``text`` with each lone surrogate replaced by U+FFFD. Any other text is unchanged."""
+    return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
+# Any: decoded JSON of whatever shape the model sent.
+def _mend_json(value: Any) -> Any:
+    if isinstance(value, str):
+        return _mend_text(value)
+    if isinstance(value, Mapping):
+        return {_mend_text(str(key)): _mend_json(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [_mend_json(item) for item in value]
+    return value
 
 
 @runtime_checkable

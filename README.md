@@ -43,7 +43,7 @@ This is the state of `main` on 2026-12-03. Anything that is not ticked here is a
 | Ranking, review citations, and the Answer node | ⬜ M4 | Nothing yet |
 | The evaluation harness, and every number in the [Evaluation](#evaluation) section | ⬜ M5 | Nothing yet |
 
-1,794 tests pass in total, made up of 1,551 unit tests and 243 integration tests against the Compose database. Three more unit tests are expected failures, kept visible on purpose: of 13 hand-written queries recorded against the real model, 10 met their expectation. One reads "for 2 nights in June, under £200" as a total, one reports "near the water" as something Scout cannot search for, and one turns "ideal for a first trip with a newborn" into a required crib and reports "calm, grown-up place" as unsupported. Both `ruff` and `mypy --strict` are clean. The commands that are not implemented exit non-zero and name the milestone they land in, rather than printing nothing and returning 0.
+1,809 tests pass in total, made up of 1,566 unit tests and 243 integration tests against the Compose database. Three more unit tests are expected failures, kept visible on purpose: of 13 hand-written queries recorded against the real model, 10 met their expectation. One reads "for 2 nights in June, under £200" as a total, one reports "near the water" as something Scout cannot search for, and one turns "ideal for a first trip with a newborn" into a required crib and reports "calm, grown-up place" as unsupported. Both `ruff` and `mypy --strict` are clean. The commands that are not implemented exit non-zero and name the milestone they land in, rather than printing nothing and returning 0.
 
 ## Why this exists
 

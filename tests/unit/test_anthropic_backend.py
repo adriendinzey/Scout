@@ -22,6 +22,7 @@ from anthropic.types import Usage as SdkUsage
 from pydantic import BaseModel, Field, SecretStr
 
 from scout.config import Settings
+from scout.llm import anthropic_backend
 from scout.llm.anthropic_backend import (
     DEFAULT_MAX_RETRIES,
     DEFAULT_TIMEOUT_S,
@@ -40,6 +41,7 @@ from scout.llm.backend import (
     LlmEmptyResponseError,
     LlmRefusalError,
     LlmRequest,
+    LlmResponse,
     LlmResponseError,
     LlmSchemaError,
     LlmTimeoutError,
@@ -231,8 +233,6 @@ def test_the_call_sends_exactly_the_assembled_arguments() -> None:
 
     backend.complete(sent)
 
-    # How long to wait is the client's business, not part of what is sent.
-    del stub.messages.kwargs["timeout"]
     assert stub.messages.kwargs == to_create_params(sent)
     assert set(stub.messages.kwargs) == {
         "model",
@@ -802,29 +802,142 @@ def test_the_default_client_ceiling_fits_inside_a_query_budget() -> None:
     assert worst_case <= settings.query_timeout_s
 
 
-@pytest.mark.parametrize(
-    ("timeout_s", "max_retries", "attempt_s"),
-    [
-        (None, 1, 30.0),  # the client's own ceiling
-        (20.0, 1, 10.0),  # two tries share the time
-        (20.0, 0, 20.0),
-        (600.0, 1, 30.0),  # a request can lower the ceiling, never raise it
-    ],
-)
-def test_every_try_fits_in_the_time_the_request_gives_the_call(
-    timeout_s: float | None, max_retries: int, attempt_s: float
+class TimedClient:
+    """A client on a clock of its own: each try takes a while, then answers or fails.
+
+    ``tries`` is each try's outcome and how long it would take. One that would
+    outlast the timeout it is given times out instead, as a real one does.
+    """
+
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, *tries: tuple[SdkMessage | Exception, float]
+    ) -> None:
+        self.now = 0.0
+        self.tries = list(tries)
+        self.timeouts: list[float] = []
+        self.sdk_retries: list[int] = []
+        self.messages = self
+        monkeypatch.setattr(anthropic_backend.time, "monotonic", lambda: self.now)
+        monkeypatch.setattr(anthropic_backend.time, "sleep", self._sleep)
+
+    def _sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+    def with_options(self, *, max_retries: int) -> TimedClient:
+        self.sdk_retries.append(max_retries)
+        return self
+
+    def create(self, *, timeout: float, **sent: Any) -> SdkMessage:
+        self.timeouts.append(timeout)
+        outcome, takes = self.tries.pop(0)
+        if takes > timeout:
+            self.now += timeout
+            raise anthropic.APITimeoutError(request=cast(Any, None))
+        self.now += takes
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    def complete(self, timeout_s: float) -> LlmResponse:
+        backend = AnthropicBackend(
+            SecretStr("unused"),
+            client=cast(anthropic.Anthropic, self),
+            timeout_s=30.0,
+            max_retries=1,
+        )
+        return backend.complete(request(timeout_s=timeout_s))
+
+
+def overloaded(retry_after: str | None = None) -> anthropic.APIStatusError:
+    error = api_error(529)
+    if retry_after is not None:
+        error.response.headers["retry-after"] = retry_after
+    return error
+
+
+def test_a_call_with_a_deadline_may_use_all_of_the_time_that_is_left(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    stub = StubClient(sdk_message())
-    backend = AnthropicBackend(
-        SecretStr("unused"),
-        client=cast(anthropic.Anthropic, stub),
-        timeout_s=30.0,
-        max_retries=max_retries,
-    )
+    """Shared out between tries in advance, a healthy answer would be cut off at half."""
+    client = TimedClient(monkeypatch, (sdk_message(), 11.0))
 
-    backend.complete(request(timeout_s=timeout_s))
+    assert client.complete(timeout_s=20.0).text == "hi"
+    assert client.timeouts == [20.0]
+    assert client.sdk_retries == [0]
 
-    assert stub.messages.kwargs["timeout"] == attempt_s
+
+def test_a_call_that_fails_fast_is_tried_again_in_the_time_that_is_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = TimedClient(monkeypatch, (overloaded(), 1.0), (sdk_message(), 5.0))
+
+    assert client.complete(timeout_s=20.0).text == "hi"
+    assert client.timeouts == [20.0, 18.5]  # a second failing, and half a second's wait
+
+
+def test_no_try_is_given_more_than_the_client_s_own_ceiling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = TimedClient(monkeypatch, (sdk_message(), 31.0), (sdk_message(), 2.0))
+
+    assert client.complete(timeout_s=600.0).text == "hi"
+    assert client.timeouts == [30.0, 30.0]
+
+
+def test_a_wait_the_server_asks_for_is_kept_when_there_is_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = TimedClient(monkeypatch, (overloaded("4"), 0.0), (sdk_message(), 1.0))
+
+    client.complete(timeout_s=20.0)
+
+    assert client.timeouts == [20.0, 16.0]
+
+
+def test_a_wait_the_server_asks_for_never_outlasts_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The SDK sleeps for whatever Retry-After says, a minute if it says a minute."""
+    client = TimedClient(monkeypatch, (overloaded("60"), 0.0))
+
+    with pytest.raises(LlmApiError) as caught:
+        client.complete(timeout_s=5.0)
+    assert caught.value.retryable
+    assert client.now == 0.0
+
+
+def test_a_call_that_hangs_is_over_when_its_time_is(monkeypatch: pytest.MonkeyPatch) -> None:
+    hung = (sdk_message(), 1_000.0)
+    client = TimedClient(monkeypatch, (overloaded(), 1.0), hung)
+
+    with pytest.raises(LlmTimeoutError):
+        client.complete(timeout_s=20.0)
+    # Exactly used up, so a caller asking its own clock reads the deadline as reached.
+    assert client.now == 20.0
+
+
+def test_a_call_that_can_never_work_is_not_tried_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = TimedClient(monkeypatch, (api_error(400), 0.1))
+
+    with pytest.raises(LlmApiError) as caught:
+        client.complete(timeout_s=20.0)
+    assert not caught.value.retryable
+    assert len(client.timeouts) == 1
+
+
+def test_a_call_with_no_deadline_leaves_retrying_to_the_client() -> None:
+    backend, stub = backend_for(sdk_message())
+    backend.complete(request())
+    assert "timeout" not in stub.messages.kwargs
+
+
+def test_text_that_cannot_be_encoded_is_a_failed_call_not_a_crash() -> None:
+    """The HTTP layer raises its own error for it, which no caller expects."""
+    backend, _ = backend_for(UnicodeEncodeError("utf-8", "\ud83d", 0, 1, "surrogates not allowed"))
+
+    with pytest.raises(LlmApiError, match="broken character") as caught:
+        backend.complete(request())
+    assert not caught.value.retryable
 
 
 def test_the_time_left_never_reaches_the_model() -> None:

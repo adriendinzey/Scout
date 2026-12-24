@@ -23,6 +23,8 @@ their own error. Nothing here returns an empty result.
 
 from __future__ import annotations
 
+import logging
+import time
 from collections.abc import Mapping, Sequence
 from typing import Any, assert_never, cast, get_args
 
@@ -65,6 +67,8 @@ from scout.llm.backend import (
 )
 from scout.llm.pricing import Usage
 
+logger = logging.getLogger(__name__)
+
 _STOP_REASONS: frozenset[str] = frozenset(get_args(StopReason))
 
 # The SDK defaults to a 600-second read timeout and two retries — half an hour
@@ -79,6 +83,11 @@ DEFAULT_MAX_RETRIES = 1
 # server's own trouble. Everything else is a request that will fail the same way
 # however many times it is sent.
 _RETRYABLE_STATUSES: frozenset[int] = frozenset({408, 409, 429})
+
+# Before the first retry of a call held to a deadline, when the server did not
+# say how long to wait. The SDK's own figure.
+_FIRST_RETRY_WAIT_S = 0.5
+_MIN_TRY_S = 0.001
 
 
 class AnthropicBackend:
@@ -108,15 +117,16 @@ class AnthropicBackend:
         """Run one turn against the API."""
         check_effort(request)
 
+        params = to_create_params(request)
         try:
-            message = self._client.messages.create(
-                **to_create_params(request), timeout=self._attempt_timeout_s(request)
-            )
+            if request.timeout_s is None:
+                message = self._client.messages.create(**params)
+            else:
+                message = self._create_within(request.timeout_s, params)
         except anthropic.APIStatusError as exc:
-            retryable = exc.status_code in _RETRYABLE_STATUSES or exc.status_code >= 500
             raise LlmApiError(
                 f"Anthropic API returned {exc.status_code}: {exc.message}",
-                retryable=retryable,
+                retryable=_is_retryable(exc.status_code),
                 status_code=exc.status_code,
             ) from exc
         except anthropic.APITimeoutError as exc:
@@ -129,20 +139,70 @@ class AnthropicBackend:
             # retryable errors — which land here only once its retries are spent.
             # None of them is worth Scout trying the identical call again.
             raise LlmApiError(f"Anthropic client failure: {exc}", retryable=False) from exc
+        except UnicodeEncodeError as exc:
+            # Raised by the HTTP layer, not the SDK, before anything is sent.
+            raise LlmApiError(
+                f"the request holds a broken character that cannot be sent: {exc.reason}",
+                retryable=False,
+            ) from exc
 
         return to_response(message, response_schema=request.response_schema)
 
-    def _attempt_timeout_s(self, request: LlmRequest) -> float:
-        """How long the SDK may wait on each try, so that all of them fit the request's time.
+    def _create_within(
+        self, timeout_s: float, params: MessageCreateParamsNonStreaming
+    ) -> AnthropicMessage:
+        """The call, over within about ``timeout_s`` however many tries it takes.
 
-        The SDK gives every try the full timeout, so the request's time is
-        shared between them. Never more than the client's own ceiling. The wait
-        between tries comes on top, so a call that is retried can run a little
-        over.
+        The SDK's own retries cannot be held to that. They give every try the
+        same timeout, so a healthy answer would have to fit in half the time,
+        and between tries they sleep for as long as the server's Retry-After
+        asks. So they are off here, and a failed try is made again only while
+        there is time to wait and then to be answered. Each try may use all the
+        time that is left, up to the client's own ceiling.
+
+        "About", because the timeout is on the socket: it restarts whenever some
+        of the answer arrives.
         """
-        if request.timeout_s is None:
-            return self._timeout_s
-        return min(self._timeout_s, request.timeout_s / (1 + self._max_retries))
+        client = self._client.with_options(max_retries=0)
+        give_up_at = time.monotonic() + timeout_s
+        for retry in range(self._max_retries):
+            try:
+                return client.messages.create(
+                    **params, timeout=self._try_timeout_s(give_up_at - time.monotonic())
+                )
+            except (anthropic.APIStatusError, anthropic.APIConnectionError) as exc:
+                wait_s = _retry_wait_s(exc, retry)
+                if wait_s is None or time.monotonic() + wait_s >= give_up_at:
+                    raise
+                logger.warning("retrying an Anthropic call in %.1f s: %s", wait_s, exc)
+                time.sleep(wait_s)
+        return client.messages.create(
+            **params, timeout=self._try_timeout_s(give_up_at - time.monotonic())
+        )
+
+    def _try_timeout_s(self, left_s: float) -> float:
+        # Never zero or less, which the client refuses rather than timing out.
+        return max(_MIN_TRY_S, min(self._timeout_s, left_s))
+
+
+def _is_retryable(status_code: int) -> bool:
+    return status_code in _RETRYABLE_STATUSES or status_code >= 500
+
+
+def _retry_wait_s(
+    exc: anthropic.APIStatusError | anthropic.APIConnectionError, retry: int
+) -> float | None:
+    """How long to wait before trying again, or ``None`` if trying again cannot help.
+
+    What the server asked for if it said, or else a short wait that doubles.
+    """
+    if isinstance(exc, anthropic.APIStatusError):
+        if not _is_retryable(exc.status_code):
+            return None
+        asked = exc.response.headers.get("retry-after")
+        if asked is not None and asked.isdecimal():
+            return float(asked)
+    return _FIRST_RETRY_WAIT_S * float(2**retry)
 
 
 # --- Translation, out ------------------------------------------------------

@@ -92,8 +92,8 @@ def canonical_call(
 
     Two calls that mean the same thing have the same canonical arguments,
     whatever order they were written in. ``None`` for a call that will be
-    refused as it stands: a tool that is not offered, or arguments that do not
-    fit its schema.
+    refused before it reaches the database: a tool that is not offered, or
+    arguments it does not accept.
     """
     tool = REGISTRY.get(name)
     return None if tool is None else tool.canonical(arguments, context)

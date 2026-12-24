@@ -252,10 +252,13 @@ def _render_results(
 
     order = "closest first" if searched_one_text(attempts) else "the latest search's first"
     summary = f"{_plural(len(candidates), 'listing')}, {order}."
-    # The search's own count: the candidates may come from several searches.
-    if last is not None and last.rows >= last.limit:
-        # A full pool is the search's ceiling, not a count of what matches.
-        summary += f" {last.limit} is the most one search returns, so more may match."
+    # Each search's own count, because the candidates may come from several. One
+    # that filled its limit hit its ceiling, which is not a count of matches.
+    ceiling = max(
+        (attempt.limit for attempt in attempts if attempt.rows >= attempt.limit), default=0
+    )
+    if ceiling:
+        summary += f" {ceiling} is the most one search returns, so more may match."
     if len(candidates) > SHOWN_CANDIDATES:
         everything = "--json --redact" if redact else "--json"
         summary += f" Showing {SHOWN_CANDIDATES}; {everything} has all."

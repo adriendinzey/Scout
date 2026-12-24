@@ -70,6 +70,7 @@ def parse_node(state: ScoutState, runtime: Runtime[RunContext]) -> _ParseUpdate:
         grounding=services.grounding,
         settings=services.settings,
         usage=runtime.context.usage,
+        remaining_s=runtime.context.remaining_s,
     )
     return {"parsed": parsed, "parse_ms": _elapsed_ms(started)}
 

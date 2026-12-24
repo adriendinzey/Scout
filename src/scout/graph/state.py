@@ -250,6 +250,14 @@ class RunContext:
     #: limit runs from here, so Parse's share of it counts.
     started: float = field(default_factory=time.perf_counter)
 
+    def elapsed_s(self) -> float:
+        """How long the query has been running, Parse included."""
+        return time.perf_counter() - self.started
+
+    def remaining_s(self) -> float:
+        """What is left of the query's time limit. Negative once it has passed."""
+        return self.services.settings.query_timeout_s - self.elapsed_s()
+
 
 @dataclass(frozen=True)
 class RunResult:

@@ -466,12 +466,15 @@ class Retriever:
     def with_deadline(self, remaining_s: Callable[[], float]) -> Retriever:
         """This retriever for one query, held to the time that query has left.
 
-        ``remaining_s`` is asked before every statement, and before waiting for
-        a connection. A statement that outlasts it is cancelled by the database
-        and raises a `RetrievalError` whose ``timed_out`` is true. One that
-        found no connection in time raises too, with ``timed_out`` false: from
-        here a pool that is merely busy looks the same as a database that has
-        gone away, and that must not pass for a slow query.
+        ``remaining_s`` is asked before waiting for a connection, as each
+        transaction starts, and again before each branch of a search. A
+        statement that outlasts the answer is cancelled by the database and
+        raises a `RetrievalError` whose ``timed_out`` is true. (Two statements
+        run in one `read_transaction` share the limit it started with, so the
+        second can end that much late.) A search that found no connection in
+        time raises too, with ``timed_out`` false: from here a pool that is
+        merely busy looks the same as a database that has gone away, and that
+        must not pass for a slow query.
 
         Embedding the query text is not interrupted. It takes milliseconds, and
         the statements after it get what is left. Shares the pool, the encoder
