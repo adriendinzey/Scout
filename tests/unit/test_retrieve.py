@@ -391,7 +391,7 @@ def test_the_statement_timeout_is_the_query_budget_within_what_postgres_accepts(
     ("remaining_s", "expected_ms"),
     [
         (12.5, "12500"),
-        (0.0101, "11"),  # up, so a cancelled statement has used all that was left
+        (0.0101, "11"),  # up, so rounding never takes time away
         (90.0, "60000"),  # never more than the whole budget
         (0.0, "1"),  # 0 would mean no limit at all
         (-3.0, "1"),

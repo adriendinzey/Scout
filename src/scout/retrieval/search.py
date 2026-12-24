@@ -65,8 +65,9 @@ class RetrievalError(RuntimeError):
 
     @property
     def timed_out(self) -> bool:
-        """Whether the database cancelled a statement for running past its time limit.
+        """Whether the database cancelled a statement, as it does at its time limit.
 
+        An operator can cancel one too, and the server reports both the same way.
         True only when the cancellation is this error's direct cause, which is
         how every read here and in the tools raises it.
         """
@@ -476,6 +477,15 @@ class Retriever:
         merely busy looks the same as a database that has gone away, and that
         must not pass for a slow query.
 
+        The server enforces the limit, so a connection that goes silent is not
+        bounded by it. And ``timed_out`` says that a statement was cancelled,
+        not by whom, so a caller asks its own clock as well before calling that
+        the query's time running out.
+
+        For the search only. Work done once a run has ended, such as ranking or
+        fetching the reviews an answer cites, must use the original retriever:
+        after a timeout this one gives every statement a millisecond.
+
         Embedding the query text is not interrupted. It takes milliseconds, and
         the statements after it get what is left. Shares the pool, the encoder
         and the lookups, so it costs nothing to make one per query.
@@ -611,9 +621,10 @@ class Retriever:
     @property
     def _statement_timeout_ms(self) -> str:
         # Clamped as a float, before rounding: an infinite budget is a valid
-        # setting, and `ceil(inf)` raises. Rounded up, so that a cancelled
-        # statement has always used the whole of what was left. Never 0, which
-        # Postgres reads as no limit at all.
+        # setting, and `ceil(inf)` raises. Rounded up, so that rounding never
+        # takes time away; the server times the statement on its own clock, and
+        # can still cancel it a little early. Never 0, which Postgres reads as
+        # no limit at all.
         budget_ms = min(float(_MAX_STATEMENT_TIMEOUT_MS), self._budget_s * 1000)
         return str(max(1, math.ceil(budget_ms)))
 

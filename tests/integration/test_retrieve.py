@@ -822,7 +822,8 @@ def test_a_search_that_outlasts_the_deadline_is_cancelled_and_says_so(
     with pytest.raises(RetrievalError) as info:
         held.search(Filters(), "anything")
     assert info.value.timed_out
-    assert 0.3 <= time.monotonic() - started < 4
+    # No lower bound: the server times it on the wall clock, which can jump.
+    assert time.monotonic() - started < 4
 
 
 def test_a_read_that_outlasts_the_deadline_is_cancelled_too(retriever: Retriever) -> None:

@@ -35,6 +35,7 @@ from scout.graph.state import RunContext, ScoutState, Services, ToolRefusal
 from scout.llm.anthropic_backend import to_create_params
 from scout.llm.backend import (
     LlmApiError,
+    LlmRefusalError,
     LlmRequest,
     LlmTimeoutError,
     TextBlock,
@@ -559,30 +560,74 @@ def test_a_model_call_that_hangs_with_time_to_spare_is_a_failure() -> None:
 
 
 def timed_out_search() -> RetrievalError:
-    error = RetrievalError("the search failed at branch 2 of 3")
+    error = RetrievalError('the search for "Sarah\'s cosy flat" failed at branch 2 of 3')
     error.__cause__ = psycopg.errors.QueryCanceled("canceling statement due to statement timeout")
     return error
 
 
-def test_a_search_the_clock_cut_off_ends_the_run_with_what_came_before() -> None:
-    class SecondIsSlow(FakeListings):
+def cancelled_at(elapsed_s: float) -> tuple[FakeBackend, FakeListings, Clock]:
+    """A run whose first search answers and whose second is cancelled at ``elapsed_s``."""
+    clock = Clock()
+
+    class SecondIsCancelled(FakeListings):
         def search(self, *args: Any, **kwargs: Any) -> Any:
             if self.searches:
+                clock.at = elapsed_s
                 raise timed_out_search()
             return super().search(*args, **kwargs)
 
     backend = FakeBackend(
         [
             tool_use_turn("search_listings", search()),
-            tool_use_turn("search_listings", search(max_price=185)),
+            tool_use_turn("search_listings", search("Sarah's cosy flat", max_price=185)),
         ]
     )
+    return backend, SecondIsCancelled(search_candidates=[candidate(1)]), clock
 
-    update = run(backend, SecondIsSlow(search_candidates=[candidate(1)]))
+
+@pytest.mark.parametrize("elapsed_s", [60.2, 58.6], ids=["on time", "early, by a clock jump"])
+def test_a_search_the_clock_cut_off_ends_the_run_with_what_came_before(elapsed_s: float) -> None:
+    """Postgres times a statement on the wall clock, which can jump ahead of ours."""
+    backend, listings, clock = cancelled_at(elapsed_s)
+
+    update = run(backend, listings, clock=clock)
 
     assert update["stop_reason"] == "timeout"
     assert [found.id for found in update["candidates"]] == [1]
     assert len(update["attempts"]) == 1
+
+
+@pytest.mark.parametrize("elapsed_s", [0.5, 57.0])
+def test_a_statement_cancelled_with_time_to_spare_is_a_failure(elapsed_s: float) -> None:
+    """An operator cancelled it. Called a timeout, that would hide it."""
+    backend, listings, clock = cancelled_at(elapsed_s)
+
+    with pytest.raises(RetrievalError):
+        run(backend, listings, clock=clock)
+
+
+def test_the_log_of_a_timeout_names_the_tool_and_nothing_the_agent_wrote(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    backend, listings, clock = cancelled_at(60.0)
+
+    run(backend, listings, clock=clock)
+
+    assert "ran out of time during search_listings (RetrievalError)" in caplog.text
+    assert "Sarah" not in caplog.text
+    assert "branch 2 of 3" not in caplog.text
+
+
+def test_the_log_of_a_refusal_leaves_out_the_api_s_account_of_it(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    refusal = LlmRefusalError("declined: it mentions Sarah's cosy flat", category="cyber")
+
+    update = run(FakeBackend([error_turn(refusal)]))
+
+    assert update["stop_reason"] == "error"
+    assert "refused (cyber)" in caplog.text
+    assert "Sarah" not in caplog.text
 
 
 # --- An identical call is not run twice -----------------------------------------------

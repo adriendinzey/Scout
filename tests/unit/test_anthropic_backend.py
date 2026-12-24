@@ -894,16 +894,59 @@ def test_a_wait_the_server_asks_for_is_kept_when_there_is_time(
     assert client.timeouts == [20.0, 16.0]
 
 
-def test_a_wait_the_server_asks_for_never_outlasts_the_deadline(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("asked", "left_s"),
+    [("60", 5.0), ("57", 58.0), ("16", 20.0)],
+    ids=["past the deadline", "a second to spare", "too little to be answered in"],
+)
+def test_a_wait_that_leaves_no_time_for_an_answer_is_not_waited(
+    monkeypatch: pytest.MonkeyPatch, asked: str, left_s: float
 ) -> None:
-    """The SDK sleeps for whatever Retry-After says, a minute if it says a minute."""
-    client = TimedClient(monkeypatch, (overloaded("60"), 0.0))
+    """The SDK sleeps for whatever Retry-After says. Doing that and then giving the
+    last try a second would report the API's own error as a timeout, a minute late."""
+    client = TimedClient(monkeypatch, (overloaded(asked), 0.0), (sdk_message(), 4.5))
 
     with pytest.raises(LlmApiError) as caught:
-        client.complete(timeout_s=5.0)
-    assert caught.value.retryable
+        client.complete(timeout_s=left_s)
+    assert caught.value.status_code == 529
     assert client.now == 0.0
+
+
+@pytest.mark.parametrize("left_s", [30.3, 35.4])
+def test_a_try_gets_the_time_past_the_ceiling_that_is_too_short_for_another(
+    monkeypatch: pytest.MonkeyPatch, left_s: float
+) -> None:
+    """Cut off at 30 seconds it would fail with a moment left and no time to retry,
+    which reads as the API failing, and the run would lose what it had found."""
+    hung = TimedClient(monkeypatch, (sdk_message(), 1_000.0))
+    with pytest.raises(LlmTimeoutError):
+        hung.complete(timeout_s=left_s)
+    assert hung.timeouts == [left_s]
+    assert hung.now == left_s
+
+    slow = TimedClient(monkeypatch, (sdk_message(), left_s - 0.1))
+    assert slow.complete(timeout_s=left_s).text == "hi"
+
+
+def test_with_time_for_another_try_the_ceiling_holds(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = TimedClient(monkeypatch, (sdk_message(), 1_000.0), (sdk_message(), 5.0))
+
+    assert client.complete(timeout_s=36.0).text == "hi"
+    assert client.timeouts == [30.0, 5.5]
+
+
+def test_the_log_of_a_retry_carries_only_the_kind_of_failure(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    failure = anthropic.InternalServerError(
+        "Sarah's cosy flat", response=cast(Any, StubHttpResponse(500)), body=None
+    )
+    client = TimedClient(monkeypatch, (failure, 0.0), (sdk_message(), 1.0))
+
+    client.complete(timeout_s=20.0)
+
+    assert "retrying an Anthropic call in 0.5 s (InternalServerError)" in caplog.text
+    assert "Sarah" not in caplog.text
 
 
 def test_a_call_that_hangs_is_over_when_its_time_is(monkeypatch: pytest.MonkeyPatch) -> None:

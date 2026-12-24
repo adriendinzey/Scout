@@ -831,4 +831,5 @@ def test_a_database_that_stalls_ends_the_agent_s_run_on_time_with_what_it_had(
     assert update["stop_reason"] == "timeout"
     assert len(update["attempts"]) == 1
     assert len(update["candidates"]) == 10
-    assert 2.0 <= time.monotonic() - started < 10
+    # No lower bound: the server times it on the wall clock, which can jump.
+    assert time.monotonic() - started < 10

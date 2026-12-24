@@ -74,8 +74,10 @@ _STOP_REASONS: frozenset[str] = frozenset(get_args(StopReason))
 # The SDK defaults to a 600-second read timeout and two retries — half an hour
 # against a per-query budget of sixty seconds. A wall clock checked between turns
 # of the agent loop cannot interrupt a blocked socket, so the ceiling has to sit
-# on the client itself. A caller that knows how long its query has left sets
-# `LlmRequest.timeout_s`, which lowers this for one call and never raises it.
+# on the client itself. It is for one try, and it is fixed: a longer
+# `query_timeout_s` does not raise it, so an answer that takes longer than this
+# is cut off however much time the query has. A caller that knows how long its
+# query has left sets `LlmRequest.timeout_s` as well, for the whole call.
 DEFAULT_TIMEOUT_S = 30.0
 DEFAULT_MAX_RETRIES = 1
 
@@ -87,6 +89,11 @@ _RETRYABLE_STATUSES: frozenset[int] = frozenset({408, 409, 429})
 # Before the first retry of a call held to a deadline, when the server did not
 # say how long to wait. The SDK's own figure.
 _FIRST_RETRY_WAIT_S = 0.5
+
+# The least time in which a try could plausibly be answered. With less than this
+# left after the wait, a retry would only turn the API's own error into a
+# timeout, and spend the last of the query's time doing it.
+_WORTH_TRYING_S = 5.0
 _MIN_TRY_S = 0.001
 
 
@@ -156,9 +163,13 @@ class AnthropicBackend:
         The SDK's own retries cannot be held to that. They give every try the
         same timeout, so a healthy answer would have to fit in half the time,
         and between tries they sleep for as long as the server's Retry-After
-        asks. So they are off here, and a failed try is made again only while
-        there is time to wait and then to be answered. Each try may use all the
-        time that is left, up to the client's own ceiling.
+        asks. So they are off here, and a failed try is made again only if there
+        is time to wait and then to be answered.
+
+        A try gets the time that is left, up to the client's own ceiling, which
+        is there so that one hung socket cannot use up a whole query. When what
+        is left past the ceiling is too little for another try, the try gets
+        that too.
 
         "About", because the timeout is on the socket: it restarts whenever some
         of the answer arrives.
@@ -172,17 +183,22 @@ class AnthropicBackend:
                 )
             except (anthropic.APIStatusError, anthropic.APIConnectionError) as exc:
                 wait_s = _retry_wait_s(exc, retry)
-                if wait_s is None or time.monotonic() + wait_s >= give_up_at:
+                left_s = give_up_at - time.monotonic()
+                if wait_s is None or left_s < wait_s + _WORTH_TRYING_S:
                     raise
-                logger.warning("retrying an Anthropic call in %.1f s: %s", wait_s, exc)
+                logger.warning(
+                    "retrying an Anthropic call in %.1f s (%s)", wait_s, type(exc).__name__
+                )
                 time.sleep(wait_s)
         return client.messages.create(
             **params, timeout=self._try_timeout_s(give_up_at - time.monotonic())
         )
 
     def _try_timeout_s(self, left_s: float) -> float:
-        # Never zero or less, which the client refuses rather than timing out.
-        return max(_MIN_TRY_S, min(self._timeout_s, left_s))
+        if left_s < self._timeout_s + _FIRST_RETRY_WAIT_S + _WORTH_TRYING_S:
+            # Never zero or less, which the client refuses rather than timing out.
+            return max(_MIN_TRY_S, left_s)
+        return self._timeout_s
 
 
 def _is_retryable(status_code: int) -> bool:

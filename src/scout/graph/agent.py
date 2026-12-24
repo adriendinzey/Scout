@@ -16,7 +16,8 @@ stopped, and which of the request's filters those listings may not meet. The
 same holds when the model's own turn cannot be used -- it refused, said nothing,
 or was cut short -- which ends the run with the reason ``error``. A failure of
 the database or of the API raises, because "the search is broken" must never
-read as "nothing suited you".
+read as "nothing suited you". The exception is one that ran out of time when the
+query had too, which ends the run as ``timeout``.
 
 **One turn may ask for several tools.** That is allowed, because it saves the
 round trips the time limit is made of, and every call in the turn counts against
@@ -66,6 +67,7 @@ from scout.graph.state import (
 from scout.graph.trace import LookupNames, filters_to_json
 from scout.llm.backend import (
     Effort,
+    LlmRefusalError,
     LlmRequest,
     LlmResponse,
     LlmResponseError,
@@ -108,9 +110,16 @@ AGENT_EFFORT: Final[Effort] = "medium"
 #: is small: a few tool calls of a hundred or so tokens each, or three closing
 #: sentences. The rest is room to think. A turn that runs out ends the run with
 #: ``error``, so too little is expensive, while too much costs nothing unless it
-#: is used, and then at most $0.004 a turn at Haiku 5.5's price. No real agent
-#: turn has been measured yet.
+#: is used, and then at most $0.004 a turn at Haiku 5.5's price. A turn that did
+#: use it all might not fit in the 30 seconds the client gives one try. No real
+#: agent turn has been measured yet.
 AGENT_MAX_TOKENS: Final = 8192
+
+#: How near its time limit a query has to be for something that ran out of time
+#: to be the query's own clock. Not zero, because the clocks differ: Postgres
+#: times a statement on the wall clock, which can jump, and a jump cancels the
+#: statement early. Jumps of about 1.4 seconds were seen under WSL.
+_CLOCK_SLACK_S: Final = 2.0
 
 
 class AgentUpdate(TypedDict):
@@ -128,11 +137,12 @@ def agent_node(state: ScoutState, runtime: Runtime[RunContext]) -> AgentUpdate:
     """Let the model search for what Parse understood, within the query's limits.
 
     Raises:
-        RetrievalError: if the database could not answer, other than by running
-            out of the query's time.
-        LlmApiError: if a call to the model failed, with the same exception.
+        RetrievalError: if the database could not answer, unless a statement
+            was cancelled with the query's time about used up.
+        LlmApiError: if a call to the model failed, unless it timed out with the
+            query's time about used up.
         UnknownModelError: if ``settings.model_agent`` has no published rate.
-            Raised before anything is spent.
+            Raised before the agent spends anything. Parse has been paid for.
     """
     context = runtime.context
     return run_agent(
@@ -279,6 +289,10 @@ class _Run:
     def _remaining_s(self) -> float:
         return self.limits.elapsed_s - self._elapsed_s()
 
+    def _time_is_about_up(self) -> bool:
+        """Whether something that ran out of time did so because the query had."""
+        return self._remaining_s() <= _CLOCK_SLACK_S
+
     def ask_model(self, request: LlmRequest, turn: int) -> LlmResponse | RunStopReason:
         """The model's next turn, priced, or why the run ends without one.
 
@@ -288,14 +302,17 @@ class _Run:
         """
         try:
             response = self._backend.complete(replace(request, timeout_s=self._remaining_s()))
-        except LlmTimeoutError as exc:
-            if self._remaining_s() > 0:
+        except LlmTimeoutError:
+            if not self._time_is_about_up():
                 raise  # The query had time left, so this is the API failing.
-            logger.warning("the query ran out of time during the agent's turn %d: %s", turn, exc)
+            logger.warning("the query ran out of time during the agent's turn %d", turn)
             return "timeout"
         except LlmResponseError as exc:
             self._usage.record_failure(USAGE_LABEL, exc)
-            logger.warning("the agent's turn %d could not be used: %s", turn, exc)
+            # A refusal's text is the API's account of the conversation, which
+            # quotes listings. The other messages name only how the turn stopped.
+            why = f"refused ({exc.category})" if isinstance(exc, LlmRefusalError) else str(exc)
+            logger.warning("the agent's turn %d could not be used: %s", turn, why)
             return "error"
         self._usage.record(USAGE_LABEL, response)
         return response
@@ -325,9 +342,14 @@ class _Run:
                 try:
                     outcome = call_tool(block.name, block.arguments, self._tools)
                 except RetrievalError as exc:
-                    if not exc.timed_out:
+                    # A statement can be cancelled for other reasons, by an
+                    # operator for one, and that is the database failing.
+                    if not (exc.timed_out and self._time_is_about_up()):
                         raise
-                    logger.warning("the query ran out of time during a tool call: %s", exc)
+                    # Never the error's text: it quotes the agent's search or an id.
+                    logger.warning(
+                        "the query ran out of time during %s (%s)", block.name, type(exc).__name__
+                    )
                     return "timeout"
                 self._answered[key] = outcome
                 if isinstance(outcome.result, SearchListingsResult):
