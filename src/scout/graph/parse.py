@@ -284,9 +284,7 @@ class UnsupportedConstraint(BaseModel):
 #: The sorts of ask the model can call unsupported, in the prompt's order. Only
 #: "quality" changes what Parse does. The rest are there so that a quality is
 #: picked over real alternatives rather than offered as the only label.
-UnsupportedKind = Literal[
-    "dates", "named_place", "amenity", "building", "currency", "quality", "other"
-]
+UnsupportedKind = Literal["dates", "named_place", "amenity", "currency", "quality", "other"]
 
 
 class ReportedConstraint(BaseModel):
@@ -538,14 +536,18 @@ def unmet_asks(output: ParseOutput) -> tuple[UnsupportedConstraint, ...]:
 
     A quality has no filter, but it is not unmet: the semantic query ranks by it,
     and reporting it would tell the user that Scout ignored something it used.
-    The label alone is not enough to leave one out, because then a wrong label
-    would hide a real ask. The semantic query has to say it too, so "cosy and
-    free in June" stays in the report however it is labelled.
+    The label can be wrong, and leaving out a real ask would hide it, so two
+    checks have to agree with it. The semantic query must say all of it, which
+    keeps "cosy and free in June" in the report. And it must not look like a name,
+    which keeps "near the Thames": a named place is in the semantic query as well,
+    so the first check cannot tell. A missing amenity labelled a quality is the
+    case neither catches.
     """
     said = _content_words(output.semantic_query)
     unmet: list[UnsupportedConstraint] = []
     for item in output.unsupported_constraints:
-        if item.kind == "quality" and _content_words(item.constraint) <= said:
+        covered = _content_words(item.constraint) <= said
+        if item.kind == "quality" and covered and not _holds_a_name(item.constraint):
             logger.info("parse reported a quality the search covers: %r", item.constraint)
             continue
         unmet.append(UnsupportedConstraint(constraint=item.constraint, reason=item.reason))
@@ -554,6 +556,11 @@ def unmet_asks(output: ParseOutput) -> tuple[UnsupportedConstraint, ...]:
 
 def _content_words(text: str) -> set[str]:
     return set(re.findall(r"\w+", text.casefold())) - _FILLER
+
+
+def _holds_a_name(text: str) -> bool:
+    """Whether any word after the first is capitalised, as the name of a place is."""
+    return any(word[0].isupper() for word in re.findall(r"\w+", text)[1:])
 
 
 def _already_reported(name: str, reported: Iterable[UnsupportedConstraint]) -> bool:

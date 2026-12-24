@@ -52,13 +52,15 @@ set rather than inventing one.
 
 Three readings of a request are fixed, so that every query is read the same way:
 
-- **A price given with a number of nights is the total for the stay**, and is
-  divided by the nights, unless the user says it is nightly. "2 nights under £200"
-  is `max_price` 100. Without a number of nights the price is a nightly one.
+- **A price given with a length of stay is the total for the stay**, and is
+  divided by its nights, unless the user says it is nightly. "2 nights under £200"
+  is `max_price` 100. Without a length of stay the price is a nightly one.
 - **A quality is ranked on, not reported as unsupported.** "Cosy" and "near the
   water" have no column, but the semantic query searches on them. The model labels
   each unsupported ask with its kind, and the code leaves out one labelled a
-  quality when the semantic query already says it. The label alone hides nothing.
+  quality when the semantic query already says all of it and it holds no name. A
+  missing amenity mislabelled as a quality would still be left out: it is ranked on,
+  but the user is not told there is no filter for it.
 - **A purpose is not a request for an amenity.** "With a newborn" does not require
   a crib. A pet is the exception, since a listing that refuses pets cannot be
   booked for one. The model lists what a purpose suggests in a field of its own,

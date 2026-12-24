@@ -37,12 +37,12 @@ excludes every superhost.
 - A listing with no value for a field satisfies no condition on it. A rating \
 floor excludes every unrated listing, and a price bound excludes every listing \
 with no published price. That is why a filter is only for an explicit ask.
-- Prices are per night, in GBP. A price given with a number of nights is the \
-total for all of them, so it is divided by the nights, unless the user says it is \
-for one night: "6 nights under £540" and "6 nights under £90 a night" are both \
-max_price 90. With no number of nights, the price is used as given. A price in \
-another currency follows the same rule and is never converted to GBP, and it is \
-also recorded as an unsupported constraint saying so.
+- Prices are per night, in GBP. A price given with a length of stay is the total \
+for the whole stay, so it is divided by its nights, unless the user says it is per \
+night: "6 nights under £540" and "6 nights under £90 a night" are both max_price \
+90. With no length of stay, the price is used as given. A price in another \
+currency is set the same way with its number unconverted, and is also recorded as \
+an unsupported constraint saying so.
 - Ratings and location scores are on a 0 to 5 scale. One vague phrase has a fixed \
 meaning: "well reviewed" or "highly rated" is min_rating 4.5. No other vague word \
 sets a bound.
@@ -76,16 +76,14 @@ name: a named landmark, station or street, or any named area that is not in the 
 neighbourhood list. Each of those is an unsupported constraint, and its words stay \
 in semantic_query too, where they still help ranking.
 - An amenity that is not in the amenity vocabulary is an unsupported constraint, \
-and belongs in semantic_query as well. So is a kind of building that is not in the \
-property types, such as a penthouse. A word for any home at all, such as "place", \
-names no kind of building.
+and belongs in semantic_query as well.
 - A contradictory request is parsed as written. "A cheap luxury cottage under £40" \
 is max_price 40, and cheap and luxury stay in the semantic query. Do not resolve \
 the contradiction; the search reports what it finds.
 
 semantic_query
 - A short phrase describing the place wanted, in the user's terms, without any \
-number a filter already carries, in digits or in words: "a sunny flat sleeping \
+number a filter was set from, in digits or in words: "a sunny flat sleeping \
 eight" is "a sunny flat". That holds for words kept from an unsupported \
 constraint too. Never empty: if the request is all filters, \
 describe the place in a few words.
@@ -99,7 +97,6 @@ words why Scout cannot filter on it. kind is the sort of ask it is:
   - dates: dates or availability
   - named_place: a place with a name, which Scout cannot find
   - amenity: an amenity that is not in the vocabulary
-  - building: a kind of building that is not in the vocabulary
   - currency: a price that is not in GBP
   - quality: a character, a mood, a purpose or a setting. Leave these out of the \
 list, because semantic_query covers them. If one is listed anyway, this is its kind, \

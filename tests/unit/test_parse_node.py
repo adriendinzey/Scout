@@ -697,12 +697,28 @@ class TestUnsupportedAsks:
 
         assert result.unsupported_constraints == ()
 
-    def test_an_ask_without_a_label_is_reported(self) -> None:
-        """Only an explicit "quality" is left out. Anything unclear is shown to the user."""
-        asked = [{"constraint": "near the water", "reason": "no map"}]
-        result, _, _ = run(json_turn(body(unsupported_constraints=asked)))
+    @pytest.mark.parametrize(
+        "label",
+        [{}, *({"kind": kind} for kind in get_args(UnsupportedKind) if kind != "quality")],
+        ids=lambda label: label.get("kind", "no label"),
+    )
+    def test_only_an_ask_labelled_a_quality_is_left_out(self, label: dict[str, str]) -> None:
+        """The semantic query says this one too, so only the label can keep it."""
+        asked = [{"constraint": "with a hot tub", "reason": "no filter", **label}]
+        result, _, _ = run(
+            json_turn(body(semantic_query="flat with a hot tub", unsupported_constraints=asked))
+        )
 
-        assert [item.constraint for item in result.unsupported_constraints] == ["near the water"]
+        assert [item.constraint for item in result.unsupported_constraints] == ["with a hot tub"]
+
+    def test_a_named_place_is_reported_even_when_labelled_a_quality(self) -> None:
+        """The prompt keeps its words in the semantic query, so that check cannot see it."""
+        asked = [{"constraint": "near the Thames", "kind": "quality", "reason": "a setting"}]
+        result, _, _ = run(
+            json_turn(body(semantic_query="flat near the Thames", unsupported_constraints=asked))
+        )
+
+        assert [item.constraint for item in result.unsupported_constraints] == ["near the Thames"]
 
     def test_a_label_the_schema_does_not_offer_is_fed_back(self) -> None:
         asked = [{"constraint": "near the water", "kind": "vibe", "reason": "no map"}]
@@ -713,9 +729,9 @@ class TestUnsupportedAsks:
 
     def test_a_rejected_name_is_reported_though_a_quality_mentioned_it(self) -> None:
         """The quality is no longer reported, so it cannot stand in for the name."""
-        asked = [{"constraint": "calm like Atlantis", "kind": "quality", "reason": "a mood"}]
+        asked = [{"constraint": "calm like atlantis", "kind": "quality", "reason": "a mood"}]
         answer = body(
-            semantic_query="flat, calm like Atlantis",
+            semantic_query="flat, calm like atlantis",
             neighbourhoods=["Atlantis"],
             unsupported_constraints=asked,
         )
@@ -1112,9 +1128,10 @@ class TestThePromptStates:
             "A property type is set only when the user names that kind of building",
             "A listing with no value for a field satisfies no condition on it",
             "Prices are per night, in GBP",
-            "A price given with a number of nights is the total for all of them",
-            "With no number of nights, the price is used as given",
-            "A price in another currency follows the same rule and is never converted",
+            "A price given with a length of stay is the total for the whole stay",
+            "unless the user says it is per night",
+            "With no length of stay, the price is used as given",
+            "A price in another currency is set the same way with its number unconverted",
             "semantic_query covers them fully, so none is an unsupported constraint",
             "A setting is a kind of place without a name, and needs no map",
             "A mood or a purpose never becomes an amenity filter",
@@ -1124,7 +1141,7 @@ class TestThePromptStates:
             "An amenity the user names goes in amenities, whoever it is for",
             "It cannot find a place by its name",
             "Another wording of an amenity still names it",
-            "without any number a filter already carries, in digits or in words",
+            "without any number a filter was set from, in digits or in words",
             "Scout has no dates or availability",
             "An amenity that is not in the amenity vocabulary is an unsupported constraint",
             "A contradictory request is parsed as written",

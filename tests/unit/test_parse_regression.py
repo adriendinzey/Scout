@@ -132,7 +132,8 @@ def ids(field_name: str, *names: str) -> tuple[int, ...]:
 @dataclass(frozen=True)
 class Expected:
     filters: Filters
-    #: Words that must appear in ``semantic_query``, case-insensitively.
+    #: Words that must appear in ``semantic_query``, case-insensitively. ``"a|b"``
+    #: is met by either, where the user's meaning has more than one natural word.
     semantic_mentions: tuple[str, ...] = ()
     #: Words each of which some unsupported constraint must mention, with no
     #: constraint left over that mentions none of them. ``()`` asserts there are
@@ -261,12 +262,12 @@ EXPECTED: Final[dict[str, Expected]] = {
     # Writing is a purpose, and does not ask for the Dedicated workspace amenity.
     "writing_a_novel": Expected(
         Filters(neighbourhood_ids=ids("neighbourhoods", "Islington")),
-        semantic_mentions=("novel", "peace"),
+        semantic_mentions=("novel|writ", "peace"),
     ),
     # Nor does a toddler ask for a Crib.
     "toddler_at_home": Expected(
         Filters(neighbourhood_ids=ids("neighbourhoods", "Greenwich")),
-        semantic_mentions=("homely", "toddler"),
+        semantic_mentions=("homely", "toddler|child"),
     ),
     # Both are asked for, in words that are not the vocabulary's.
     "amenities_in_other_words": Expected(
@@ -464,14 +465,14 @@ def replay(slug: str) -> tuple[ParseResult | ParseError, Replay]:
 
 
 def mentions(text: str, word: str) -> bool:
-    """Whether ``text`` contains ``word``, whatever its case, spacing or hyphens.
+    """Whether ``text`` contains ``word``, whatever its case, spacing or punctuation.
 
     "Wi-Fi", "wifi" and "wi fi" are one word spelled three ways, and which one
     the model picks says nothing about the parse.
     """
 
     def plain(value: str) -> str:
-        return value.casefold().replace("-", "").replace(" ", "")
+        return re.sub(r"[-\s'\u2019]", "", value.casefold())
 
     return plain(word) in plain(text)
 
@@ -514,16 +515,20 @@ NUMBER_WORDS: Final = {
 
 
 def repeated_numbers(filters: Filters, semantic_query: str) -> list[str]:
-    """Numbers a filter already carries that the semantic query says again.
+    """Numbers a filter was set from that the semantic query says again.
 
     The prompt asks for them to be left out: they are embedded for ranking, where
-    "for 4 people" pulls towards listings that merely mention a four.
+    "for 4 people" pulls towards listings that merely mention a four. A price for
+    a whole stay counts too, though the filter holds only one night of it.
     """
     carried = {
         float(value)
         for value in filters.model_dump(exclude={"near"}).values()
         if isinstance(value, int | float) and not isinstance(value, bool)
     }
+    if filters.max_minimum_nights is not None:
+        prices = (filters.min_price, filters.max_price)
+        carried |= {price * filters.max_minimum_nights for price in prices if price is not None}
     # Whole tokens only: the 2 in "E2" and in "2nd floor" is not a number said.
     said = re.findall(r"(?<![\w.])(?:[a-z]+|\d+(?:\.\d+)?)(?![\w])", semantic_query.casefold())
     return [
@@ -545,7 +550,7 @@ def differences(expected: Expected, result: ParseResult | ParseError) -> list[st
             problems.append(f"filters.{name}: expected {want!r}, got {got!r}")
 
     for word in expected.semantic_mentions:
-        if not mentions(result.semantic_query, word):
+        if not any(mentions(result.semantic_query, either) for either in word.split("|")):
             problems.append(f"semantic_query {result.semantic_query!r} does not mention {word!r}")
 
     for number in repeated_numbers(result.filters, result.semantic_query):
@@ -773,6 +778,32 @@ def test_a_number_a_filter_carries_is_not_said_again(
     )
 
     assert repeated_numbers(filters, semantic_query) == repeated
+
+
+def test_the_price_of_a_whole_stay_is_not_said_again_either() -> None:
+    """The filter holds one night of it, so the total is not a number it carries."""
+    filters = Filters(max_price=100, max_minimum_nights=2)
+
+    assert repeated_numbers(filters, "quiet place under £200") == ["200"]
+    assert repeated_numbers(Filters(max_price=100), "quiet place under £200") == []
+
+
+def test_either_of_two_natural_words_meets_an_expectation() -> None:
+    expected = Expected(Filters(), semantic_mentions=("novel|writ",))
+
+    def problems(semantic_query: str) -> list[str]:
+        return differences(expected, ParseResult(Filters(), semantic_query, (), ()))
+
+    assert problems("a place for writing") == []
+    assert problems("a place to finish a novel") == []
+    assert problems("a place") == ["semantic_query 'a place' does not mention 'novel|writ'"]
+
+
+@pytest.mark.parametrize(
+    "text", ["near King's Cross", "near King\u2019s Cross", "near Kings Cross"]
+)
+def test_an_apostrophe_does_not_decide_whether_a_name_is_mentioned(text: str) -> None:
+    assert mentions(text, "King's Cross")
 
 
 @pytest.mark.parametrize(
