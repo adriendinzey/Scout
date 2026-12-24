@@ -48,6 +48,7 @@ from scout.data.document import NAME_PLACEHOLDER, ListingText, ReviewText, build
 # failure -- quieter than a scan that silently stops matching anything.
 from scout.data.load import _LISTING_COLUMNS, _REVIEW_COLUMNS
 from scout.data.parsers import DROPPED_PERSONAL_COLUMNS
+from scout.graph.evidence import fetch_evidence
 from scout.graph.parse import ParseAttempt, ParseResult, UngroundedValue, UnsupportedConstraint
 from scout.graph.state import RunResult, ToolCall
 from scout.graph.trace import (
@@ -63,9 +64,10 @@ from scout.graph.trace import (
 from scout.llm.pricing import Usage
 from scout.llm.usage import UsageAccumulator
 from scout.retrieval.filters import Filters, NearFilter
+from scout.retrieval.ranking import RankedListing
 from scout.retrieval.search import Attempt, BranchRun, Candidate
 from scout.tools import TOOLS, call_tool
-from tests.unit.tool_fakes import FakeListings, context
+from tests.unit.tool_fakes import FakeListings, candidate, context
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC = REPO_ROOT / "src" / "scout"
@@ -959,6 +961,16 @@ class TestReviewTextIsScrubbedBeforeItIsShown:
         shown = outcome.content()
         assert "Marisol" not in shown
         assert shown.count(NAME_PLACEHOLDER) == 2
+
+    def test_a_name_in_a_stored_review_never_reaches_what_an_answer_may_quote(self) -> None:
+        source = FakeListings(
+            reads=[[(1,)], [(date(2025, 6, 1), "Marisol was a wonderful host.<br/>Quiet street.")]]
+        )
+        listing = RankedListing(candidate=candidate(7), meets_request=True)
+        ((review,),) = (item.reviews for item in fetch_evidence([listing], source=source))
+        assert "Marisol" not in review.text
+        assert NAME_PLACEHOLDER in review.text
+        assert "Quiet street" in review.text
 
     def test_only_the_shared_display_function_calls_the_scrubber(self) -> None:
         """One call path: the template and the tools both go through

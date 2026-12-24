@@ -324,6 +324,31 @@ def test_a_database_failure_raises_with_context_and_is_never_an_empty_result() -
         retriever(pool=DeadPool()).search(Filters(), "quiet")
 
 
+# ------------------------------------------------ measuring known listings --
+
+
+def test_measuring_no_listings_touches_neither_the_encoder_nor_the_database() -> None:
+    never = FailingEncoder(AssertionError("nothing needed encoding"))
+    assert retriever(encoder=never).measure([], Filters(), "quiet") == {}
+
+
+def test_measuring_against_a_blank_request_is_refused() -> None:
+    with pytest.raises(ValueError, match="semantic_query is blank"):
+        retriever().measure([1], Filters(), "  ")
+
+
+def test_an_encoder_failure_while_measuring_raises_before_the_database() -> None:
+    error = RuntimeError("out of memory")
+    with pytest.raises(RetrievalError, match="could not embed the semantic query 'quiet'") as info:
+        retriever(encoder=FailingEncoder(error)).measure([1], Filters(), "quiet")
+    assert info.value.__cause__ is error
+
+
+def test_a_database_failure_while_measuring_raises_with_context() -> None:
+    with pytest.raises(RetrievalError, match="could not measure 2 listings against 'quiet'"):
+        retriever(pool=DeadPool()).measure([1, 2, 1], Filters(), "quiet")
+
+
 # ---------------------------------------------------------------- the node --
 
 

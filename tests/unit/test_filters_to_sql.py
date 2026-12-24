@@ -28,6 +28,7 @@ from scout.retrieval.query import (
     QueryPlan,
     RetrievalQuery,
     filters_to_sql,
+    measure_query,
     where_clause,
 )
 
@@ -674,3 +675,33 @@ def test_a_zero_bound_still_excludes_unknown_values_and_reports_it() -> None:
     assert where_of(only(plan)) == '"bedrooms" >= %s'
     assert plan.null_excluding_columns == ("bedrooms",)
     assert plan_for(Filters()).null_excluding_columns == ()
+
+
+# ------------------------------------------------ measuring known listings --
+
+
+def measured(filters: Filters) -> tuple[str, tuple[object, ...]]:
+    statement, params = measure_query(
+        [7, 9], filters, indexed_amenities=INDEXED_AMENITIES, query_embedding=EMBEDDING
+    )
+    return statement.as_string(), params
+
+
+def test_measuring_selects_the_searchs_own_predicate_and_never_ranks_or_limits() -> None:
+    filters = Filters(neighbourhood_ids=(1, 2), max_price=150, amenities=("Wifi", "Sauna"))
+    where = where_clause(filters, indexed_amenities=INDEXED_AMENITIES)
+    assert where.clause is not None
+    statement, params = measured(filters)
+
+    assert f"COALESCE({where.clause.as_string()}, false)" in statement
+    assert statement.endswith('WHERE "id" = ANY(%s) AND "embedding" IS NOT NULL')
+    assert "ORDER BY" not in statement
+    assert "LIMIT" not in statement
+    assert params == (EMBEDDING, *where.params, [7, 9])
+    assert statement.count("%s") == len(params)
+
+
+def test_measuring_with_no_filters_finds_every_listing_as_asked() -> None:
+    statement, params = measured(Filters())
+    assert ", true FROM" in statement
+    assert params == (EMBEDDING, [7, 9])

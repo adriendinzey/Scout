@@ -375,8 +375,9 @@ with no Postgres, alongside the schema-level check below, which needs one.
   `tests/integration/test_load.py`), and there is exactly one scrubber in the
   package. Its measured error rates are in § 4. **The display half holds too:**
   a name written into a stored review never reaches what `get_reviews` hands
-  the model, and only `review_display_text` calls the scrubber, so display and
-  embedding scrub alike (`tests/unit/test_privacy_audit.py`,
+  the model or what `fetch_evidence` hands an answer, and only
+  `review_display_text` calls the scrubber, so display and embedding scrub alike
+  (`tests/unit/test_privacy_audit.py`,
   `tests/integration/test_tools.py`). `get_listing` shows no description
   (`tests/unit/test_tool_results.py`).
 

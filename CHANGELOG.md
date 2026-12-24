@@ -310,6 +310,17 @@ Notable changes to Scout. Format loosely follows
   expected failures. Answers took 178 to 736 output tokens, thinking included,
   against the 4,096 allowed.
 
+- **One order for everything a run found, and the reviews an answer may quote.**
+  `rank_candidates` measures every listing against the request itself, whichever
+  search found it: its distance to Parse's semantic query, and whether it
+  satisfies Parse's own filters. Listings that meet the request come first, then
+  the closer ones. Listings within 0.02 of the closest of them count as equally
+  close, and a rating weighed by its review count settles those, so one five-star
+  review does not beat 4.9 from two hundred. `fetch_evidence` adds up to three of each listing's newest
+  reviews, names removed. A failed read, or a listing gone since it was found,
+  raises rather than shortening the list. No model is involved, and nothing calls
+  either yet: the Answer node will.
+
 ### Changed
 
 - Eight runtime dependencies updated, `anthropic` to 2.14 among them, which sends

@@ -11,6 +11,9 @@ What only a real database can show:
 * **`field_stats` describes the rows it claims to**, NULLs included, checked
   against values read independently and summarised in Python.
 * **Review text leaves scrubbed**, from real rows.
+* **Ranking judges a listing as a search would.** Whether a listing meets the
+  request is compared, for every row, with what the search's own statements
+  match, and its distance with the one the search reports.
 * **A real database failure raises**, with the server's own error as the cause,
   and never comes back as an empty answer or as a refusal.
 
@@ -25,6 +28,7 @@ import math
 import statistics
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import date
 from typing import Any
 
@@ -39,8 +43,10 @@ from scout.data.amenities import indexed_amenity_columns, indexed_amenity_names
 from scout.data.document import NAME_PLACEHOLDER
 from scout.data.index import build_indexes
 from scout.data.migrate import apply_migrations
-from scout.graph.parse import Grounding, load_grounding
+from scout.graph.evidence import fetch_evidence, rank_candidates
+from scout.graph.parse import Grounding, ParseResult, load_grounding
 from scout.retrieval import search as search_module
+from scout.retrieval.filters import Filters
 from scout.retrieval.pool import Pool, open_pool
 from scout.retrieval.query import RetrievalQuery, filters_to_sql
 from scout.retrieval.search import Lookups, RetrievalError, Retriever, float4_value
@@ -638,6 +644,114 @@ def test_get_reviews_refuses_an_id_that_does_not_exist(tools: ToolContext) -> No
     outcome = call_tool("get_reviews", {"listing_id": LISTINGS + 1_000}, tools)
     assert outcome.error is not None
     assert outcome.error.code == "not_found"
+
+
+# ------------------------------------------- ranking, and what may be cited --
+
+
+@pytest.mark.parametrize("arguments", list(COUNTED.values()), ids=list(COUNTED))
+def test_a_listing_meets_the_request_exactly_when_an_unlimited_search_would_match_it(
+    corpus: Connection, retriever: Retriever, vocabulary: Grounding, arguments: dict[str, Any]
+) -> None:
+    """Every listing in the table, so NULLs and values exactly on a bound are covered."""
+    filters = resolve_names(NamedFilters.model_validate(arguments), vocabulary).filters
+    measured = retriever.measure(range(1, LISTINGS + 1), filters, "flat")
+    assert len(measured) == LISTINGS
+    meets = {listing_id for listing_id, found in measured.items() if found.meets_request}
+    assert meets == _unlimited_search_ids(corpus, retriever, vocabulary, arguments)
+
+
+def test_a_measured_distance_is_the_one_a_search_reports_for_the_same_text(
+    retriever: Retriever,
+) -> None:
+    found = retriever.search(Filters(min_accommodates=2), "flat").candidates
+    measured = retriever.measure([c.id for c in found], Filters(), "flat")
+    assert len(found) == EF_SEARCH
+    assert {c.id: c.distance for c in found} == {
+        listing_id: measurement.distance for listing_id, measurement in measured.items()
+    }
+
+
+def test_more_listings_than_ef_search_can_be_measured(retriever: Retriever) -> None:
+    ids = range(1, EF_SEARCH * 4)
+    assert retriever.measure(ids, Filters(), "flat").keys() == set(ids)
+
+
+def test_a_listing_that_is_gone_raises_rather_than_going_unmeasured(retriever: Retriever) -> None:
+    with pytest.raises(RetrievalError, match=rf"1 of the listings .*first: {LISTINGS + 1}"):
+        retriever.measure([1, LISTINGS + 1], Filters(), "flat")
+
+
+class _OneConnectionPool:
+    """A pool that hands out the one connection the test controls."""
+
+    def __init__(self, conn: Connection) -> None:
+        self._conn = conn
+
+    @contextmanager
+    def connection(self) -> Iterator[Connection]:
+        yield self._conn
+
+
+def test_a_listing_with_no_embedding_raises_rather_than_going_unmeasured(
+    corpus: Connection, retriever: Retriever
+) -> None:
+    """It has no distance to rank by. Added and rolled back."""
+    with psycopg.connect(_conninfo(), connect_timeout=5) as conn:
+        added = conn.execute(
+            "INSERT INTO listings (source_listing_id, name, neighbourhood_id, room_type_id, "
+            "property_type_id, latitude, longitude, accommodates, minimum_nights, "
+            "number_of_reviews) VALUES (1, 'Unembedded', 1, 1, 1, 51.5, -0.1, 2, 1, 0) "
+            "RETURNING id"
+        ).fetchone()
+        assert added is not None
+        reader = Retriever(
+            _OneConnectionPool(conn),  # type: ignore[arg-type]
+            UnitEncoder(),
+            settings=SETTINGS,
+            lookups=retriever.lookups,
+        )
+        with pytest.raises(RetrievalError, match=f"no longer have an embedding .first: {added[0]}"):
+            reader.measure([1, added[0]], Filters(), "flat")
+        conn.rollback()
+
+
+def test_a_loosened_search_ranks_what_was_asked_for_first(retriever: Retriever) -> None:
+    """Two searches, as a loop would run them: the second gives up the price ceiling."""
+    asked = Filters(max_price=60, min_accommodates=2)
+    parsed = ParseResult(
+        filters=asked, semantic_query="flat", unsupported_constraints=(), ungrounded=()
+    )
+    strict = retriever.search(asked, "flat", limit=5).candidates
+    loosened = retriever.search(Filters(min_accommodates=2), "a flat, any price").candidates
+    ranked = rank_candidates([*loosened, *strict], parsed, retriever=retriever)
+
+    assert {r.candidate.id for r in ranked} == {c.id for c in (*strict, *loosened)}
+    for listing in ranked:
+        price = listing.candidate.price_gbp
+        assert listing.meets_request == (price is not None and price <= 60)
+    meets = [listing.meets_request for listing in ranked]
+    assert meets == sorted(meets, reverse=True)
+    assert 0 < sum(meets) < len(meets)
+
+
+def test_the_evidence_for_ranked_listings_is_their_newest_reviews_scrubbed(
+    retriever: Retriever,
+) -> None:
+    parsed = ParseResult(
+        filters=Filters(), semantic_query="flat", unsupported_constraints=(), ungrounded=()
+    )
+    (any_listing,) = retriever.search(Filters(), "flat", limit=1).candidates
+    found = [replace(any_listing, id=n) for n in (REVIEWED, UNREVIEWED, SAME_DAY)]
+    evidence = fetch_evidence(rank_candidates(found, parsed, retriever=retriever), source=retriever)
+    reviews = {item.listing.candidate.id: item.reviews for item in evidence}
+
+    assert [review.date for review in reviews[REVIEWED]] == [
+        written for written, _ in reversed(REVIEWS[1:])
+    ]
+    assert not any("Marisol" in review.text for review in reviews[REVIEWED])
+    assert reviews[UNREVIEWED] == ()
+    assert [review.text for review in reviews[SAME_DAY]] == list(reversed(SAME_DAY_REVIEWS))
 
 
 # --------------------------------------------------------------- failures --
