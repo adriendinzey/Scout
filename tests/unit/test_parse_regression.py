@@ -17,9 +17,10 @@ The second recording's three misses were then worked on in turn, ``newborn_trip`
 among them, so neither query counts as unseen any longer. Eight new ones do. They
 are marked ``unseen`` in ``cases.json`` and scored apart: a prompt that only
 fixes the answers it was adjusted for has learned those answers and nothing else.
-They were written before that work began. A review then reworded one query and let
-two expectations accept a second word, after the prompt was written but before
-any of the eight had been answered.
+They were written before that work began. A review then reworded one query, let
+two expectations accept a second word, and had the prompt's price rule say "length
+of stay", citing ``budget_for_a_week``. That was after the prompt was written but
+before any of the eight had been answered.
 
 The recorded answers are replayed through the real Parse node with the backend
 faked, so this runs in the unit suite with no key, no network and no cost.

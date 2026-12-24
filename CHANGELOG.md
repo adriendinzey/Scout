@@ -306,7 +306,7 @@ Notable changes to Scout. Format loosely follows
   model but the real default, keeps what it paid for when it stops early, and
   replaces the recordings as one directory. Three runs have been made, for
   $0.0023, $0.0027 and $0.0045. Twenty of the 21 answers met their expectation,
-  counting 7 of the 8 queries the prompt was not adjusted for. The other is listed
+  counting 7 of the 8 queries new to the prompt. The other is listed
   as a known miss, with exactly what is wrong, and runs as a strict expected
   failure. Answers took 188 to 583 output tokens, thinking included, against the
   4,608 allowed.
@@ -375,7 +375,8 @@ Notable changes to Scout. Format loosely follows
   a crib) and reported a quality as something Scout cannot search for ("near the
   water"). The answer now has a field for amenities a request only suggests, which
   never become filters, and a label on each unsupported ask, so that code can leave
-  out a quality the search does cover. A pet still asks for a place that allows
+  out a quality the search does cover. No recorded answer has needed that label yet,
+  so it is tested on scripted answers. A pet still asks for a place that allows
   pets. On the same checks the thirteen older queries went from 11 met to 13.
 - Parse repeated in its semantic query numbers its filters already carried, turned
   some qualities into amenity filters, and reported others as unsupported. The

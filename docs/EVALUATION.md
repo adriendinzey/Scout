@@ -134,6 +134,12 @@ decided that a price given with a length of stay is a total. That query was sett
 by a decision, not improved by the prompt. The prompt now states the rule, and all
 three unseen queries about prices met it.
 
+"Unseen" has one qualification. Before any of the eight was answered, a review
+reworded one of them, let two expectations accept a second word, and had the price
+rule say "length of stay" instead of "number of nights", citing the query about a
+week. The new words are the ones the decision was made in, but that query was in
+view when they were chosen. Without it, 6 of 7 met.
+
 What changed the other two answers:
 
 - **A purpose no longer becomes a filter.** The answer has a separate field for
