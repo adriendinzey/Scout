@@ -102,6 +102,10 @@ precision at triple the cost and double the latency is a trade-off to state, not
 an unambiguous win — **and if `fixed` wins on quality and costs less, the README
 says exactly that**, in the same typeface as anything favourable.
 
+Fixed mode spends database time where the agent spends tokens: one exact count per
+filter it could loosen, each time a search comes back thin. So queries per run are
+reported beside the table as well, read from each run's recorded tool calls.
+
 ### Prompt regression (runs in CI)
 
 A small set of queries with their expected parsed filters, checked against

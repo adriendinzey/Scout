@@ -228,18 +228,75 @@ trace and into the answer's transparency section.
 
 ### Why `--mode fixed` exists
 
-`--mode fixed` is the original hardcoded path: search, and if fewer than
-`thin_result_threshold` rows come back, loosen one filter by **rule** — the most
-restrictive constraint, measured by how many rows it excludes — and search again,
-at most `max_relaxations` times. It shares the retrieval code, the relaxation
-vocabulary, the guest-count rule, and the trace shape with agent mode; only the
-*decision* differs.
+`--mode fixed` is the hardcoded path: search, and if fewer than
+`thin_result_threshold` rows come back, loosen one filter by **rule** and search
+again, at most `max_relaxations` times. Its searches and counts go through the
+same tools as the agent's, with the same 20-row cap on a search, the same
+guest-count floor and the same record of each call. Only the *decision* differs.
 
 It is not dead code, and it is not a fallback. It is the comparison that makes the
 evaluation mean something: does letting the model choose tools actually beat a
 hardcoded path, on result rate, precision, latency, and dollars? If it does not,
 that is a real finding and the README says so. `--no-relax` narrows it further to
 a single search, for the "does the loop help at all" control.
+
+The path is built (`src/scout/graph/fixed.py`, with its rules in
+`relaxation.py`), but `scout ask` does not run it yet.
+
+**What it may loosen.** Every filter but two, so that it has no fewer moves than
+the agent. `min_accommodates` is never loosened: no rule can name it, and the
+tools would refuse it. `near` is left out because no tool takes one and Parse
+never sets one, so there is no radius to widen.
+
+| Move | Filters | Step |
+|---|---|---|
+| Raise a ceiling | `max_price` | +15% |
+| | `max_minimum_nights` | +1 night |
+| Lower a floor | `min_price` | −15% |
+| | `min_rating`, `min_location_score` | −0.2 |
+| | `min_bedrooms`, `min_beds` | −1 |
+| | `min_bathrooms` | −0.5 |
+| | `min_reviews` | halved |
+| Drop one of several | `amenities` | one amenity |
+| Give up a filter | `neighbourhoods`, `room_types`, `property_types`, `instant_bookable`, `host_is_superhost` | all of it |
+
+A floor that reaches zero is cleared, because a floor of zero still excludes
+every listing that does not publish the value.
+
+**How it chooses.** It counts what each permitted move would match, with one
+`count_matches` per move, and takes the one that opens up the most listings. The
+constraint loosened last time is never loosened again straight away, and each
+amenity is a constraint of its own. Four moves are last resorts: giving up the
+area, the room type or the property type, and lengthening the stay. They change
+what was asked for rather than how strictly, and are taken only when nothing else
+would add a listing. If no move adds one, two filters may be blocking together,
+so it loosens the first in a fixed order and tries again.
+
+That exception is a trade, not a free improvement. On 150 made-up requests that
+matched fewer than five London listings each, taking the biggest count every time
+gave up the neighbourhood first for 90 of them. With the exception that fell to
+36. Judged by counts alone, 135 of the 150 then reached five matches, against
+141 without it. The step sizes matter much less: price steps of 10% to 30% and
+rating steps of 0.1 to 0.3 gave between 132 and 137. One 15% price step typically
+matches 1.27 times as many listings, and one 0.2 rating step 1.23 times. These
+are read-only counts from one check on 2026-12-24, not the evaluation.
+
+**How it ends.** It records `finished` when the latest search returned enough, or
+when no filter is left that it may loosen, and `search_budget` when results are
+still thin after `max_relaxations`. It records `timeout` when Parse and its tool
+calls have used up the query's wall clock, which it checks before each
+relaxation. It writes down what it changed and why it stopped. A database failure
+ends the run and is never read as a thin result.
+
+**What it costs.** No tokens after Parse, but a count for every filter it could
+loosen, in every round. In the same check a request needed a median of 10 counts
+and at most 25, at about 45 ms each. The evaluation has to report that next to
+the agent's tokens.
+
+**What it cannot do.** It loosens one filter at a time, and it reacts to how few
+rows came back rather than why. When a search is thin because conditions were
+checked after the scan, the agent is told so and can search differently. This
+path loosens a filter either way.
 
 ## 3. The LLM boundary
 
