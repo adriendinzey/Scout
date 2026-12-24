@@ -19,6 +19,7 @@ from typing import Any, NoReturn
 
 import psycopg
 import pytest
+from psycopg_pool import PoolTimeout
 
 from scout.config import Settings
 from scout.graph.parse import ParseResult
@@ -381,3 +382,91 @@ def test_the_statement_timeout_is_the_query_budget_within_what_postgres_accepts(
     search would then fail before its first branch, looking like a dead
     database. Below one millisecond it would mean no timeout at all."""
     assert retriever(query_timeout_s=budget_s)._statement_timeout_ms == expected_ms
+
+
+# --------------------------------------------------------------- the deadline --
+
+
+@pytest.mark.parametrize(
+    ("remaining_s", "expected_ms"),
+    [
+        (12.5, "12500"),
+        (0.0101, "11"),  # up, so a cancelled statement has used all that was left
+        (90.0, "60000"),  # never more than the whole budget
+        (0.0, "1"),  # 0 would mean no limit at all
+        (-3.0, "1"),
+    ],
+)
+def test_with_a_deadline_a_statement_gets_only_what_the_query_has_left(
+    remaining_s: float, expected_ms: str
+) -> None:
+    held = retriever(query_timeout_s=60.0).with_deadline(lambda: remaining_s)
+    assert held._statement_timeout_ms == expected_ms
+
+
+def test_the_time_left_is_asked_for_afresh_each_time() -> None:
+    clock = iter([5.0, 2.0])
+    held = retriever().with_deadline(lambda: next(clock))
+    assert [held._statement_timeout_ms, held._statement_timeout_ms] == ["5000", "2000"]
+
+
+class BusyPool:
+    """Never has a connection to give, and records how long each caller would wait."""
+
+    timeout = 30.0
+
+    def __init__(self) -> None:
+        self.waits: list[float | None] = []
+
+    @contextmanager
+    def connection(self, timeout: float | None = None) -> Iterator[NoReturn]:
+        self.waits.append(timeout)
+        raise PoolTimeout("couldn't get a connection")
+        yield  # pragma: no cover
+
+
+@pytest.mark.parametrize(
+    ("remaining_s", "wait_s"),
+    [(12.5, 12.5), (45.0, 30.0), (0.002, 1.0), (-3.0, 1.0)],
+    ids=["what is left", "the pool's own limit", "a floor near the end", "a floor past it"],
+)
+def test_with_a_deadline_a_connection_is_waited_for_only_that_long(
+    remaining_s: float, wait_s: float
+) -> None:
+    pool = BusyPool()
+    held = retriever(pool).with_deadline(lambda: remaining_s)
+
+    with pytest.raises(RetrievalError) as info:
+        held.search(Filters(), "anything")
+    with pytest.raises(PoolTimeout), held.read_transaction():
+        pass
+
+    assert pool.waits == [wait_s, wait_s]
+    # A busy pool and a database that has gone look the same from here.
+    assert not info.value.timed_out
+
+
+def test_without_a_deadline_nothing_about_a_checkout_changes() -> None:
+    pool = BusyPool()
+    with pytest.raises(RetrievalError):
+        retriever(pool).search(Filters(), "anything")
+    assert pool.waits == [None]
+
+
+def test_a_deadline_is_one_query_s_and_leaves_the_shared_retriever_alone() -> None:
+    shared = retriever(query_timeout_s=60.0)
+    held = shared.with_deadline(lambda: 1.0)
+    assert held is not shared
+    assert held.lookups is shared.lookups
+    assert shared._statement_timeout_ms == "60000"
+
+
+def test_only_a_cancelled_statement_reads_as_out_of_time() -> None:
+    def raised_from(cause: Exception | None) -> RetrievalError:
+        error = RetrievalError("the search failed")
+        error.__cause__ = cause
+        return error
+
+    assert raised_from(psycopg.errors.QueryCanceled()).timed_out
+    assert not raised_from(psycopg.OperationalError()).timed_out
+    assert not raised_from(None).timed_out

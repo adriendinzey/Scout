@@ -50,6 +50,7 @@ from scout.llm.backend import (
     LlmRequest,
     LlmResponse,
     LlmResponseError,
+    LlmTimeoutError,
     Message,
     RedactedThinkingBlock,
     StopReason,
@@ -69,8 +70,8 @@ _STOP_REASONS: frozenset[str] = frozenset(get_args(StopReason))
 # The SDK defaults to a 600-second read timeout and two retries — half an hour
 # against a per-query budget of sixty seconds. A wall clock checked between turns
 # of the agent loop cannot interrupt a blocked socket, so the ceiling has to sit
-# on the client itself. The node that owns the budget should pass its own figures
-# derived from `query_timeout_s`; these are only a safe default.
+# on the client itself. A caller that knows how long its query has left sets
+# `LlmRequest.timeout_s`, which lowers this for one call and never raises it.
 DEFAULT_TIMEOUT_S = 30.0
 DEFAULT_MAX_RETRIES = 1
 
@@ -95,6 +96,8 @@ class AnthropicBackend:
         timeout_s: float = DEFAULT_TIMEOUT_S,
         max_retries: int = DEFAULT_MAX_RETRIES,
     ) -> None:
+        self._timeout_s = timeout_s
+        self._max_retries = max_retries
         self._client = client or anthropic.Anthropic(
             api_key=api_key.get_secret_value(),
             timeout=timeout_s,
@@ -105,12 +108,10 @@ class AnthropicBackend:
         """Run one turn against the API."""
         check_effort(request)
 
-        # TODO: the agent loop may want at most one tool call per turn
-        # (tool_choice with disable_parallel_tool_use) so the tool-call budget
-        # counts turns and calls alike. That is the loop's policy, not the
-        # boundary's.
         try:
-            message = self._client.messages.create(**to_create_params(request))
+            message = self._client.messages.create(
+                **to_create_params(request), timeout=self._attempt_timeout_s(request)
+            )
         except anthropic.APIStatusError as exc:
             retryable = exc.status_code in _RETRYABLE_STATUSES or exc.status_code >= 500
             raise LlmApiError(
@@ -119,7 +120,7 @@ class AnthropicBackend:
                 status_code=exc.status_code,
             ) from exc
         except anthropic.APITimeoutError as exc:
-            raise LlmApiError(f"Anthropic API call timed out: {exc}", retryable=True) from exc
+            raise LlmTimeoutError(f"Anthropic API call timed out: {exc}") from exc
         except anthropic.APIConnectionError as exc:
             raise LlmApiError(f"could not reach the Anthropic API: {exc}", retryable=True) from exc
         except anthropic.AnthropicError as exc:
@@ -130,6 +131,18 @@ class AnthropicBackend:
             raise LlmApiError(f"Anthropic client failure: {exc}", retryable=False) from exc
 
         return to_response(message, response_schema=request.response_schema)
+
+    def _attempt_timeout_s(self, request: LlmRequest) -> float:
+        """How long the SDK may wait on each try, so that all of them fit the request's time.
+
+        The SDK gives every try the full timeout, so the request's time is
+        shared between them. Never more than the client's own ceiling. The wait
+        between tries comes on top, so a call that is retried can run a little
+        over.
+        """
+        if request.timeout_s is None:
+            return self._timeout_s
+        return min(self._timeout_s, request.timeout_s / (1 + self._max_retries))
 
 
 # --- Translation, out ------------------------------------------------------

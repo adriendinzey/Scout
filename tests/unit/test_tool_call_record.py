@@ -15,8 +15,8 @@ import sys
 import pytest
 
 from scout.graph.state import ToolCall, ToolRefusal
-from scout.tools import TOOLS, UNKNOWN_TOOL, call_tool
-from tests.unit.tool_fakes import FakeListings, context, every_tool_answered
+from scout.tools import TOOLS, UNKNOWN_TOOL, call_tool, canonical_call
+from tests.unit.tool_fakes import SETTINGS, FakeListings, context, every_tool_answered
 
 
 def test_a_call_that_ran_records_its_arguments_in_canonical_form() -> None:
@@ -110,6 +110,48 @@ def test_a_repeated_call_is_marked_and_costs_no_time() -> None:
     assert call.latency_ms == 0.0
     assert call.turn == 3
     assert call.result == {"count": 57}
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"max_price": 150, "neighbourhoods": ["Islington", "Hackney"]},
+        {"neighbourhoods": ["Hackney", "Islington", "Hackney"], "max_price": 150.0},
+        {"neighbourhoods": ["Hackney", "Islington"], "max_price": 150, "min_beds": None},
+    ],
+)
+def test_a_call_is_known_before_it_runs_by_what_it_would_be_recorded_with(
+    arguments: dict[str, object],
+) -> None:
+    listings = FakeListings(reads=[[(57,)]])
+
+    known = canonical_call("count_matches", arguments, context(listings))
+
+    assert not listings.touched
+    assert known == call_tool("count_matches", arguments, context(listings)).arguments
+    assert known == {"neighbourhoods": ["Hackney", "Islington"], "max_price": 150.0}
+
+
+def test_a_limit_the_pool_holds_down_is_known_as_it_would_run() -> None:
+    """Asked for 20 or for 5, a pool of 5 runs the same search."""
+    small = context(settings=SETTINGS.model_copy(update={"candidate_pool": 5}))
+    asked = {"semantic_query": "a loft"}
+
+    known = canonical_call("search_listings", {**asked, "limit": 20}, small)
+
+    assert known == canonical_call("search_listings", {**asked, "limit": 5}, small)
+    assert known == {"semantic_query": "a loft", "limit": 5}
+
+
+@pytest.mark.parametrize(
+    ("name", "arguments"),
+    [("count_matches", {"max_price": "cheap"}), ("relax", {})],
+    ids=["does not fit the schema", "no such tool"],
+)
+def test_a_call_that_cannot_run_as_it_stands_has_no_canonical_form(
+    name: str, arguments: dict[str, object]
+) -> None:
+    assert canonical_call(name, arguments, context()) is None
 
 
 def test_the_tools_do_not_import_the_graph() -> None:

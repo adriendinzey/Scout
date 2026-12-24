@@ -1,0 +1,124 @@
+"""What the agent is allowed to do, decided by pure functions.
+
+The model chooses which tool to call; nothing here depends on what it chose, or
+on what the prompt asked of it. The loop in :mod:`scout.graph.agent` asks
+:func:`stop_before_turn` before every call to the model and
+:func:`stop_before_call` before every tool, and ends the run on any answer but
+``None``. A sentence in a prompt can be ignored. These cannot, and each has a
+test that fails if it is removed.
+
+What is counted:
+
+- **Tool calls**: every call the model asked for and got an answer to, one per
+  ``tool_use`` block rather than one per turn, because one turn may ask for
+  several. A refused call and a repeated one count too, so no kind of mistake is
+  free to make for ever.
+- **Searches**: searches that ran. A refused search never reached the database,
+  and a repeated one was answered from the first, so neither spends what this
+  budget is there to protect.
+- **Cost**: the whole query's, Parse included, from the token counts the API
+  returned. It is checked before spending more and never estimated, so a run can
+  pass the ceiling by what one model turn costs, and no further.
+- **Time**: the whole query's, from before Parse. A check cannot interrupt what
+  is already running, so the loop also hands the time that is left to the model
+  call and to the database.
+
+No I/O here, and no clock: the caller measures, these decide.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from scout.config import Settings
+
+#: A limit that ended a run, as the run records it. The other ways a run ends,
+#: finishing and failing, are not limits.
+LimitReached = Literal["tool_budget", "search_budget", "cost_ceiling", "timeout"]
+
+
+@dataclass(frozen=True, slots=True)
+class Limits:
+    """The most one query may use of each thing that is limited."""
+
+    tool_calls: int
+    searches: int
+    cost_usd: float
+    elapsed_s: float
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> Limits:
+        return cls(
+            tool_calls=settings.max_tool_calls,
+            searches=settings.max_searches,
+            cost_usd=settings.max_query_cost_usd,
+            elapsed_s=settings.query_timeout_s,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Spent:
+    """What a query has used so far. Counted as the module docstring says."""
+
+    tool_calls: int
+    searches: int
+    cost_usd: float
+    elapsed_s: float
+
+
+def stop_before_turn(spent: Spent, limits: Limits) -> LimitReached | None:
+    """Why the model may not be called again, or ``None`` if it may.
+
+    The call budgets are not looked at. A model that has used its last call still
+    gets the turn in which it reads the result and says what it found.
+    """
+    if spent.cost_usd >= limits.cost_usd:
+        return "cost_ceiling"
+    if spent.elapsed_s >= limits.elapsed_s:
+        return "timeout"
+    return None
+
+
+def stop_before_call(spent: Spent, limits: Limits, *, is_search: bool) -> LimitReached | None:
+    """Why the next tool call may not run, or ``None`` if it may.
+
+    ``is_search`` is whether running it would spend a search: false for every
+    other tool, and for a search an earlier identical one will answer. The
+    money and the time are checked again, because the turn that asked for the
+    call may have spent the last of either.
+    """
+    stopped = stop_before_turn(spent, limits)
+    if stopped is not None:
+        return stopped
+    if spent.tool_calls >= limits.tool_calls:
+        return "tool_budget"
+    if is_search and spent.searches >= limits.searches:
+        return "search_budget"
+    return None
+
+
+def max_turns(limits: Limits) -> int:
+    """The most model turns a run can take, which is what bounds the loop.
+
+    Every turn that does not end the run has at least one call answered, so the
+    calls run out after ``limits.tool_calls`` turns. One more lets the model
+    close.
+    """
+    return limits.tool_calls + 1
+
+
+#: What makes two calls the same call.
+CallKey = tuple[str, str]
+
+
+def call_key(tool: str, arguments: Mapping[str, Any]) -> CallKey:
+    """The identity of a call: its tool, and its arguments with their keys sorted.
+
+    Pass a call's canonical arguments, in which two ways of writing one filter
+    set are already the same (`scout.tools.canonical_call`); this adds only that
+    key order does not matter.
+    """
+    return tool, json.dumps(arguments, sort_keys=True, separators=(",", ":"))

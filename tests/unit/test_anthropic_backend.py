@@ -42,6 +42,7 @@ from scout.llm.backend import (
     LlmRequest,
     LlmResponseError,
     LlmSchemaError,
+    LlmTimeoutError,
     Message,
     RedactedThinkingBlock,
     TextBlock,
@@ -230,6 +231,8 @@ def test_the_call_sends_exactly_the_assembled_arguments() -> None:
 
     backend.complete(sent)
 
+    # How long to wait is the client's business, not part of what is sent.
+    del stub.messages.kwargs["timeout"]
     assert stub.messages.kwargs == to_create_params(sent)
     assert set(stub.messages.kwargs) == {
         "model",
@@ -617,12 +620,19 @@ def test_a_connection_failure_is_retryable() -> None:
     assert caught.value.retryable is True
 
 
-def test_a_timeout_is_retryable() -> None:
+def test_a_timeout_is_retryable_and_told_apart_from_other_failures() -> None:
+    """For a query that is out of time it is a limit; any other failure never is."""
     backend, _ = backend_for(anthropic.APITimeoutError(request=cast(Any, None)))
 
-    with pytest.raises(LlmApiError) as caught:
+    with pytest.raises(LlmTimeoutError) as caught:
         backend.complete(request())
     assert caught.value.retryable is True
+    assert isinstance(caught.value, LlmApiError)
+
+    refused, _ = backend_for(anthropic.APIConnectionError(request=cast(Any, None)))
+    with pytest.raises(LlmApiError) as other:
+        refused.complete(request())
+    assert not isinstance(other.value, LlmTimeoutError)
 
 
 def test_a_refusal_raises_with_its_category_and_its_cost() -> None:
@@ -790,3 +800,33 @@ def test_the_default_client_ceiling_fits_inside_a_query_budget() -> None:
     worst_case = DEFAULT_TIMEOUT_S * (DEFAULT_MAX_RETRIES + 1)
 
     assert worst_case <= settings.query_timeout_s
+
+
+@pytest.mark.parametrize(
+    ("timeout_s", "max_retries", "attempt_s"),
+    [
+        (None, 1, 30.0),  # the client's own ceiling
+        (20.0, 1, 10.0),  # two tries share the time
+        (20.0, 0, 20.0),
+        (600.0, 1, 30.0),  # a request can lower the ceiling, never raise it
+    ],
+)
+def test_every_try_fits_in_the_time_the_request_gives_the_call(
+    timeout_s: float | None, max_retries: int, attempt_s: float
+) -> None:
+    stub = StubClient(sdk_message())
+    backend = AnthropicBackend(
+        SecretStr("unused"),
+        client=cast(anthropic.Anthropic, stub),
+        timeout_s=30.0,
+        max_retries=max_retries,
+    )
+
+    backend.complete(request(timeout_s=timeout_s))
+
+    assert stub.messages.kwargs["timeout"] == attempt_s
+
+
+def test_the_time_left_never_reaches_the_model() -> None:
+    """It changes every turn, so in the prompt it would cost the cache every turn."""
+    assert to_create_params(request(timeout_s=12.0)) == to_create_params(request())

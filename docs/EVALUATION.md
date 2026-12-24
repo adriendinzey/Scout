@@ -137,7 +137,7 @@ so no result breaks one, but ranking has less to work with.
 
 The same recorded-response approach covers the agent loop's shape: a scripted
 sequence of tool-use turns asserts that the loop executes them, enforces its
-limits, and still reaches an answer.
+limits, and still ends normally.
 
 ## 4. Keeping it cheap
 

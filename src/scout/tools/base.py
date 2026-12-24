@@ -32,7 +32,7 @@ import difflib
 import json
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Any, Final, Literal, Protocol, get_args
@@ -368,6 +368,14 @@ class ListingSource(Protocol):
 
     def read_transaction(self) -> AbstractContextManager[Connection]: ...
 
+    def with_deadline(self, remaining_s: Callable[[], float]) -> ListingSource:
+        """This source for one query, its statements held to the time the query has left.
+
+        Bound to the source rather than passed to each tool, so no tool can
+        forget it.
+        """
+        ...
+
 
 @dataclass(frozen=True)
 class ToolServices:
@@ -503,6 +511,21 @@ class Tool[InputT: BaseModel](ABC):
         return ToolSpec(
             name=self.name, description=self.description, input_schema=self.input_schema(vocabulary)
         )
+
+    def canonical(
+        self, arguments: Mapping[str, Any], context: ToolContext
+    ) -> dict[str, Any] | None:
+        """The arguments :meth:`call` would record for this call, without running it.
+
+        What lets a caller recognise a repeat before paying for it. ``None``
+        when they do not fit the input model: :meth:`call` refuses those, and
+        says why.
+        """
+        try:
+            validated = self.input_model.model_validate(arguments)
+        except ValidationError:
+            return None
+        return canonical_arguments(self.normalize(validated, context))
 
     def call(self, arguments: Mapping[str, Any], context: ToolContext) -> ToolOutcome:
         """Validate ``arguments``, run, and report the outcome.

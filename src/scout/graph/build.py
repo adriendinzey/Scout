@@ -119,7 +119,8 @@ def run_query(
     elif usage.call_count:
         raise ValueError("a run needs a fresh usage accumulator; this one has calls recorded")
     started = time.perf_counter()
-    final = graph.invoke({"query": query}, context=RunContext(services=services, usage=usage))
+    context = RunContext(services=services, usage=usage, started=started)
+    final = graph.invoke({"query": query}, context=context)
     return RunResult(
         query=query,
         parsed=final["parsed"],

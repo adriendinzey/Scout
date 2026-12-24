@@ -20,9 +20,11 @@ names a tool accepts are the ones the database really holds.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import statistics
+import time
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import date
@@ -39,8 +41,14 @@ from scout.data.amenities import indexed_amenity_columns, indexed_amenity_names
 from scout.data.document import NAME_PLACEHOLDER
 from scout.data.index import build_indexes
 from scout.data.migrate import apply_migrations
-from scout.graph.parse import Grounding, load_grounding
+from scout.graph.agent import AgentUpdate, run_agent
+from scout.graph.parse import Grounding, ParseResult, load_grounding
+from scout.graph.state import Services
+from scout.llm.backend import LlmRequest
+from scout.llm.fake_backend import FakeBackend, FakeTurn, text_turn, tool_use_turn
+from scout.llm.usage import UsageAccumulator
 from scout.retrieval import search as search_module
+from scout.retrieval.filters import Filters
 from scout.retrieval.pool import Pool, open_pool
 from scout.retrieval.query import RetrievalQuery, filters_to_sql
 from scout.retrieval.search import Lookups, RetrievalError, Retriever, float4_value
@@ -713,3 +721,114 @@ def test_a_read_outlasting_the_query_budget_is_cancelled(pool: Pool) -> None:
     )
     with pytest.raises(psycopg.errors.QueryCanceled), impatient.read_transaction() as conn:
         conn.execute("SELECT pg_sleep(5)")
+
+
+# ------------------------------------------------- the agent, on this database --
+
+
+@contextmanager
+def _everyone_waits() -> Iterator[None]:
+    """Hold a lock no read of `listings` can get past, as a stuck migration would."""
+    with psycopg.connect(_conninfo()) as blocker:
+        blocker.execute("LOCK TABLE listings IN ACCESS EXCLUSIVE MODE")
+        yield
+        blocker.rollback()
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("count_matches", {}),
+        ("field_stats", {"field": "rating"}),
+        ("get_listing", {"listing_id": 1}),
+        ("get_reviews", {"listing_id": 1}),
+        ("search_listings", {"semantic_query": "flat"}),
+    ],
+)
+def test_every_tool_gives_up_when_the_query_s_time_does_and_says_that_was_why(
+    retriever: Retriever, vocabulary: Grounding, tool: str, arguments: dict[str, Any]
+) -> None:
+    """The run ends as out of time rather than as broken only if each one says so."""
+    started = time.monotonic()
+    held = retriever.with_deadline(lambda: started + 0.3 - time.monotonic())
+    with _everyone_waits(), pytest.raises(RetrievalError) as info:
+        call_tool(tool, arguments, _context(held, vocabulary))
+    assert info.value.timed_out
+    assert time.monotonic() - started < 5
+
+
+def _agent(
+    backend: FakeBackend, retriever: Retriever, vocabulary: Grounding, **settings: Any
+) -> AgentUpdate:
+    parsed = ParseResult(
+        filters=Filters(min_accommodates=2),
+        semantic_query="quiet flat",
+        unsupported_constraints=(),
+        ungrounded=(),
+    )
+    started = time.monotonic()
+    return run_agent(
+        "a quiet flat for two",
+        parsed,
+        services=Services(
+            settings=SETTINGS.model_copy(update=settings),
+            backend=backend,
+            grounding=vocabulary,
+            retriever=retriever,
+        ),
+        usage=UsageAccumulator(),
+        elapsed_s=lambda: time.monotonic() - started,
+    )
+
+
+def test_the_agent_runs_every_tool_against_the_real_thing(
+    retriever: Retriever, vocabulary: Grounding
+) -> None:
+    asked = {"min_accommodates": 2}
+    backend = FakeBackend(
+        [
+            tool_use_turn("count_matches", {**asked, "max_price": 200}),
+            tool_use_turn("field_stats", {**asked, "field": "price"}),
+            tool_use_turn("search_listings", {**asked, "semantic_query": "quiet flat"}),
+            tool_use_turn("get_listing", {"listing_id": REVIEWED}),
+            tool_use_turn("get_reviews", {"listing_id": REVIEWED}),
+            text_turn("I searched for a quiet flat for two and changed nothing."),
+        ]
+    )
+
+    update = _agent(backend, retriever, vocabulary)
+
+    assert update["stop_reason"] == "finished"
+    assert [call.name for call in update["tool_calls"]] == [
+        "count_matches",
+        "field_stats",
+        "search_listings",
+        "get_listing",
+        "get_reviews",
+    ]
+    assert all(call.error is None for call in update["tool_calls"])
+    assert len(update["candidates"]) == 10
+    assert all(found.accommodates >= 2 for found in update["candidates"])
+    assert update["unmet_filters"] == ()
+
+
+def test_a_database_that_stalls_ends_the_agent_s_run_on_time_with_what_it_had(
+    retriever: Retriever, vocabulary: Grounding
+) -> None:
+    asked = {"min_accommodates": 2, "semantic_query": "quiet flat"}
+    with contextlib.ExitStack() as held:
+
+        def search_then_stall(request: LlmRequest) -> FakeTurn:
+            if len(backend.calls) == 1:
+                return tool_use_turn("search_listings", asked)
+            held.enter_context(_everyone_waits())
+            return tool_use_turn("search_listings", {**asked, "max_price": 200})
+
+        backend = FakeBackend(router=search_then_stall)
+        started = time.monotonic()
+        update = _agent(backend, retriever, vocabulary, query_timeout_s=2.0)
+
+    assert update["stop_reason"] == "timeout"
+    assert len(update["attempts"]) == 1
+    assert len(update["candidates"]) == 10
+    assert 2.0 <= time.monotonic() - started < 10

@@ -11,24 +11,29 @@ Two things are kept apart on purpose:
   alongside the state. A connection pool is not a fact about a run, and keeping
   it off the state is what lets the state be printed, compared and stored.
 
-The state already carries ``tool_calls`` and ``stop_reason`` although the
-two-node graph never sets them. The agent loop and the fixed path slot in by
-writing to them, rather than by reshaping a state every consumer reads.
+The state carries what a search loop records -- ``tool_calls``, ``stop_reason``,
+``explanation``, ``unmet_filters`` -- although the two-node graph never sets
+them. The agent loop and the fixed path slot in by writing to them, rather than
+by reshaping a state every consumer reads.
 """
 
 from __future__ import annotations
 
 import operator
+import time
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import cached_property
 from typing import Annotated, Any, Literal, Required, Self, TypedDict
 
 from scout.config import Settings
 from scout.graph.parse import Grounding, ParseResult
-from scout.llm.backend import LlmBackend
+from scout.llm.backend import LlmBackend, ToolDefinition
 from scout.llm.usage import UsageAccumulator
+from scout.retrieval.filters import Filters
 from scout.retrieval.search import Attempt, Candidate, SearchResult
-from scout.tools import ListingSource, ResultSummary, ToolErrorCode, ToolOutcome
+from scout.retrieval.vocabulary import LOOKUP_FIELDS, NamedFilters
+from scout.tools import ListingSource, ResultSummary, ToolErrorCode, ToolOutcome, tool_specs
 
 #: Why a run's loop ended. Anything but ``finished`` is a limit or a failure,
 #: and the answer has to say so. Named apart from :data:`scout.llm.StopReason`,
@@ -122,6 +127,48 @@ def searched_one_text(attempts: Iterable[Attempt]) -> bool:
     return len({attempt.semantic_query for attempt in attempts}) <= 1
 
 
+def unmet_filters(asked: Filters, searches: Sequence[SearchResult]) -> tuple[str, ...]:
+    """The filters the request asked for that some candidate may not meet, by name.
+
+    A filter is met only if every search that found a listing applied it at
+    least as strictly as the request did. So this errs towards saying too much:
+    it is what an answer must not claim, not a list of what every listing
+    breaks. With no candidates nothing was met, and it is every filter asked
+    for. What no filter can express is on the parse, not here.
+    """
+    applied = [search.attempt.filters for search in searches if search.candidates]
+    return tuple(
+        name
+        for name in NamedFilters.model_fields
+        if _is_set(asked, name)
+        and not (applied and all(_at_least_as_strict(name, used, asked) for used in applied))
+    )
+
+
+def _is_set(filters: Filters, name: str) -> bool:
+    return _value(filters, name) not in (None, ())
+
+
+def _value(filters: Filters, name: str) -> Any:
+    return getattr(filters, LOOKUP_FIELDS.get(name, name))
+
+
+def _at_least_as_strict(name: str, used: Filters, asked: Filters) -> bool:
+    """Whether every listing ``used`` lets through also meets ``asked``'s filter ``name``."""
+    if not _is_set(used, name):
+        return False
+    applied, wanted = _value(used, name), _value(asked, name)
+    if name == "amenities":
+        return set(wanted) <= set(applied)  # all of them
+    if name in LOOKUP_FIELDS:
+        return set(applied) <= set(wanted)  # any of them
+    if name.startswith("min_"):
+        return bool(applied >= wanted)
+    if name.startswith("max_"):
+        return bool(applied <= wanted)
+    return bool(applied == wanted)
+
+
 class ScoutState(TypedDict, total=False):
     """One run of the graph. Only ``query`` is supplied; the nodes write the rest.
 
@@ -146,6 +193,15 @@ class ScoutState(TypedDict, total=False):
     tool_calls: Annotated[list[ToolCall], operator.add]
     #: ``None`` until a loop ends; the two-node graph has no loop to end.
     stop_reason: RunStopReason | None
+    #: The agent's own closing words: what it searched, what it changed and why,
+    #: what it could not satisfy. ``None`` when a limit or an error ended the run
+    #: before it gave any. Written after reading listing titles, so it is not
+    #: safe to post (`docs/DATA.md` § 4).
+    explanation: str | None
+    #: The request's filters that some candidate may not meet: see
+    #: :func:`unmet_filters`. Worked out by code, so it is there however the run
+    #: ended and whatever the agent said.
+    unmet_filters: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -164,18 +220,35 @@ class Services:
     grounding: Grounding
     retriever: ListingSource
 
+    @cached_property
+    def tool_definitions(self) -> tuple[ToolDefinition, ...]:
+        """The tools as a model is offered them, built once for the process.
+
+        They open the cached prefix of every agent request, so every query has
+        to send the same bytes.
+        """
+        return tuple(
+            ToolDefinition(
+                name=spec.name, description=spec.description, input_schema=spec.input_schema
+            )
+            for spec in tool_specs(self.grounding)
+        )
+
 
 @dataclass(frozen=True)
 class RunContext:
-    """One run's context: the shared services, and this run's own accumulator.
+    """One run's context: the shared services, and this run's own meter and clock.
 
     The accumulator is per run because a run's cost is reported per query, and
-    the per-query cost ceiling the agent loop will enforce reads it. One shared
-    across queries would charge every query for all the ones before it.
+    the per-query cost ceiling reads it. One shared across queries would charge
+    every query for all the ones before it.
     """
 
     services: Services
     usage: UsageAccumulator
+    #: When the run began, on `time.perf_counter`'s clock. The whole query's time
+    #: limit runs from here, so Parse's share of it counts.
+    started: float = field(default_factory=time.perf_counter)
 
 
 @dataclass(frozen=True)

@@ -783,6 +783,57 @@ def test_a_statement_outlasting_the_query_budget_is_cancelled_and_raised(
         assert conn.execute("SHOW statement_timeout").fetchone() == before
 
 
+def test_with_a_deadline_each_branch_gets_only_the_time_that_is_left(
+    monkeypatch: pytest.MonkeyPatch, retriever: Retriever, neighbourhoods: dict[str, int]
+) -> None:
+    """The server's own setting, read as each branch starts: a search begun with
+    ten seconds left must not hand ten to every branch."""
+    run_branch = search_module._fetch_branch
+    limits: list[str] = []
+
+    def note_the_limit(cursor: psycopg.Cursor[DictRow], query: RetrievalQuery) -> list[DictRow]:
+        row = cursor.execute("SHOW statement_timeout").fetchone()
+        assert row is not None
+        limits.append(str(row["statement_timeout"]))
+        return run_branch(cursor, query)
+
+    monkeypatch.setattr(search_module, "_fetch_branch", note_the_limit)
+    left = iter([12.0, 11.0, 10.0, 7.0])
+    held = retriever.with_deadline(lambda: next(left))
+    held.search(
+        Filters(neighbourhood_ids=(neighbourhoods["Area 1"], neighbourhoods["Area 2"])),
+        "anything",
+        limit=5,
+    )
+    # The first two answers went to the checkout and the start of the attempt.
+    assert limits == ["10s", "7s"]
+
+
+def test_a_search_that_outlasts_the_deadline_is_cancelled_and_says_so(
+    monkeypatch: pytest.MonkeyPatch, retriever: Retriever
+) -> None:
+    def stuck(cursor: psycopg.Cursor[DictRow], query: RetrievalQuery) -> list[DictRow]:
+        cursor.execute("SELECT pg_sleep(5)")
+        return []
+
+    monkeypatch.setattr(search_module, "_fetch_branch", stuck)
+    started = time.monotonic()
+    held = retriever.with_deadline(lambda: started + 0.3 - time.monotonic())
+    with pytest.raises(RetrievalError) as info:
+        held.search(Filters(), "anything")
+    assert info.value.timed_out
+    assert 0.3 <= time.monotonic() - started < 4
+
+
+def test_a_read_that_outlasts_the_deadline_is_cancelled_too(retriever: Retriever) -> None:
+    """A count and a listing read run on the same clock as a search."""
+    started = time.monotonic()
+    held = retriever.with_deadline(lambda: started + 0.3 - time.monotonic())
+    with pytest.raises(psycopg.errors.QueryCanceled), held.read_transaction() as conn:
+        conn.execute("SELECT pg_sleep(5)")
+    assert time.monotonic() - started < 4
+
+
 def test_an_unreachable_database_fails_to_open_rather_than_hanging(corpus: Connection) -> None:
     started = time.monotonic()
     with pytest.raises(psycopg.OperationalError):

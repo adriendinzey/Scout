@@ -310,6 +310,20 @@ Notable changes to Scout. Format loosely follows
   expected failures. Answers took 178 to 736 output tokens, thinking included,
   against the 4,096 allowed.
 
+- **The agent loop, and the limits it runs inside.** A tool-use conversation in
+  which the model picks the next tool and pure functions decide what it may do:
+  10 tool calls, counted one by one however many a turn asks for; 4 searches; a
+  cost ceiling and a 60-second clock that both include Parse; and no identical
+  call run twice, in whatever order its arguments were written. The time that is
+  left also bounds each model call and each database statement, since a check
+  between steps cannot interrupt one. However a run ends it hands on every
+  listing its searches found, the reason it stopped, the agent's closing words
+  if it gave any, and which of the request's filters those listings may not
+  meet. A failing API or database raises instead. Tool calls are recorded in one
+  shape for both search modes: validated arguments, results as numbers, and the
+  kind of any mistake, never its text. It is tested with a scripted model.
+  `scout ask` does not run it yet, and it has never called the real one.
+
 ### Changed
 
 - Eight runtime dependencies updated, `anthropic` to 2.14 among them, which sends

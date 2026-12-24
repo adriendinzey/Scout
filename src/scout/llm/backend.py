@@ -100,6 +100,19 @@ class LlmApiError(LlmError):
         self.status_code = status_code
 
 
+class LlmTimeoutError(LlmApiError):
+    """No answer came back in the time the call was given.
+
+    Its own type because what it means depends on the clock: for a query that
+    has used up its time it is that limit being reached, and for one that has
+    not it is the API failing like any other way. What the call cost is not
+    known, and it may have been billed.
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, retryable=True)
+
+
 class LlmResponseError(LlmError):
     """The call succeeded but the model returned something Scout cannot use.
 
@@ -299,6 +312,12 @@ class LlmRequest:
     # `None` sends no effort at all, so the model runs at its own default and a
     # model without effort levels is not sent a field it would reject.
     effort: Effort | None = None
+    # The longest the whole call may take, retries included; `None` leaves the
+    # client's own ceiling. Not part of what the model is sent, so it may change
+    # from one turn to the next without touching the cached prefix. A caller
+    # with a deadline sets it, because a clock checked between calls cannot
+    # interrupt one.
+    timeout_s: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -346,6 +365,7 @@ class LlmBackend(Protocol):
 
         Raises:
             LlmApiError: the call failed; ``retryable`` says whether to try again.
+            LlmTimeoutError: the call failed because no answer came in time.
             LlmRefusalError: the model declined.
             LlmEmptyResponseError: the turn finished with no content, or with
                 thinking alone. On a schema-constrained request a missing body
