@@ -277,11 +277,21 @@ def filter_arguments(columns: Iterable[str], filters: Filters) -> list[str]:
 # --- Results ---------------------------------------------------------------
 
 
+#: What a record of a call keeps of its result: counts and measurements by name.
+#: Numbers only, so a listing's name or a review's text has nowhere to go. An id
+#: is a number too, and must never be put here (`docs/DATA.md` § 4).
+ResultSummary = Mapping[str, int | float | None]
+
+
 class ToolResult(Protocol):
     """What a tool returns when it runs: typed for code, compact JSON for the model."""
 
     def to_json(self) -> dict[str, Any]:
         """The result as the model reads it. Short keys, no prose beyond a note."""
+        ...
+
+    def summary(self) -> ResultSummary:
+        """The result as the run's record keeps it: numbers only, and never an id."""
         ...
 
 

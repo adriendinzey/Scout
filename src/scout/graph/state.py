@@ -21,14 +21,14 @@ from __future__ import annotations
 import operator
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Annotated, Any, Literal, Required, TypedDict
+from typing import Annotated, Any, Literal, Required, Self, TypedDict
 
 from scout.config import Settings
 from scout.graph.parse import Grounding, ParseResult
-from scout.graph.retrieve import Searcher
 from scout.llm.backend import LlmBackend
 from scout.llm.usage import UsageAccumulator
 from scout.retrieval.search import Attempt, Candidate
+from scout.tools import ListingSource, ResultSummary, ToolErrorCode, ToolOutcome
 
 #: Why a run's loop ended. Anything but ``finished`` is a limit or a failure,
 #: and the answer has to say so. Named apart from :data:`scout.llm.StopReason`,
@@ -39,16 +39,61 @@ RunStopReason = Literal[
 
 
 @dataclass(frozen=True, slots=True)
-class ToolCall:
-    """One tool the agent asked for, with the arguments it chose.
+class ToolRefusal:
+    """Why a tool refused a call: the kind of mistake, and the arguments at fault.
 
-    Nothing records one yet: the two-node graph has no agent. The type is here
-    so the state's shape is settled before the loop lands; the loop adds what it
-    needs to record per call -- what came back, how long it took, any error.
+    The tool's own message is left out on purpose. It is written for the model
+    and quotes what the model sent, which can be a listing's title.
     """
 
+    code: ToolErrorCode
+    #: Names of arguments the tool defines, never a value. See `ToolError.fields`.
+    fields: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCall:
+    """The record of one tool call, the same whichever mode made it.
+
+    Built by :meth:`from_outcome` and nowhere else, so the agent and the fixed
+    baseline cannot record a call differently and then be compared. It holds
+    nothing a tool returned but numbers, and nothing the caller sent but
+    arguments the tool validated and grounded: an agent writes its arguments
+    after reading listing titles, and a record of the run may be posted
+    (`docs/DATA.md` § 4).
+    """
+
+    #: The tool, or `scout.tools.UNKNOWN_TOOL` for one that is not offered.
     name: str
-    arguments: Mapping[str, Any]
+    #: As they ran, in canonical form. ``None`` when the call was refused.
+    arguments: Mapping[str, Any] | None
+    #: What came back, in counts and measurements. ``None`` when refused.
+    result: ResultSummary | None
+    #: Why the call was refused. ``None`` when it ran.
+    error: ToolRefusal | None
+    #: Zero for a repeated call, which ran nothing.
+    latency_ms: float
+    #: Whether an identical earlier call answered this one, so nothing ran.
+    repeated: bool
+    #: Which of the agent's model turns asked for the call, from 1, so its tokens
+    #: can be found among the run's calls. ``None`` when no model asked for it.
+    turn: int | None
+
+    @classmethod
+    def from_outcome(
+        cls, outcome: ToolOutcome, *, repeated: bool = False, turn: int | None = None
+    ) -> Self:
+        """``outcome`` as the run records it."""
+        error = outcome.error
+        return cls(
+            name=outcome.tool,
+            arguments=outcome.arguments,
+            result=None if outcome.result is None else outcome.result.summary(),
+            error=None if error is None else ToolRefusal(code=error.code, fields=error.fields),
+            latency_ms=0.0 if repeated else outcome.latency_ms,
+            repeated=repeated,
+            turn=turn,
+        )
 
 
 class ScoutState(TypedDict, total=False):
@@ -79,14 +124,15 @@ class Services:
 
     The retriever holds a connection pool whose connections each decode the
     index once, and the encoder takes seconds to load, so neither may be built
-    per query. ``retriever`` is anything that can search; the real one is
+    per query. ``retriever`` is what the tools run on as well as what the
+    Retrieve node searches with; the real one is
     :class:`scout.retrieval.search.Retriever`.
     """
 
     settings: Settings
     backend: LlmBackend
     grounding: Grounding
-    retriever: Searcher
+    retriever: ListingSource
 
 
 @dataclass(frozen=True)

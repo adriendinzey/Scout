@@ -9,13 +9,15 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from datetime import date
 from typing import Any
 
 from scout.config import Settings
 from scout.graph.parse import Grounding
 from scout.retrieval.filters import Filters
 from scout.retrieval.search import Attempt, BranchRun, Candidate, Lookups, SearchResult
-from scout.tools import ToolContext, ToolServices
+from scout.tools import ToolContext, ToolOutcome, ToolServices, call_tool
+from scout.tools.detail import _LISTING_COLUMNS
 
 # Insertion order deliberately not sorted, so anything that relied on it
 # rather than sorting would render differently from London's real tables.
@@ -181,3 +183,58 @@ def context(
         ),
         guest_floor=guest_floor,
     )
+
+
+def stored_listing(**overrides: object) -> tuple[object, ...]:
+    """One row of `get_listing`'s query, as Postgres hands it back."""
+    values: dict[str, object] = {
+        "id": 7,
+        "name": "Loft &amp; garden<br />by the canal",
+        "neighbourhood_id": 1,
+        "room_type_id": 1,
+        "property_type_id": 2,
+        "price_gbp": 149.99000549316406,
+        "accommodates": 3,
+        "bedrooms": 1,
+        "beds": None,
+        "bathrooms": 1.5,
+        "minimum_nights": 2,
+        "rating": 4.699999809265137,
+        "location_score": None,
+        "cleanliness_score": 4.900000095367432,
+        "number_of_reviews": 12,
+        "instant_bookable": None,
+        "host_is_superhost": False,
+        "amenities": ["Wifi", "elevator", "Dedicated workspace"],
+    }
+    values.update(overrides)
+    return tuple(values[column] for column in _LISTING_COLUMNS)
+
+
+def every_tool_answered(
+    *, title: str = "Loft by the canal", review: str = "Quiet."
+) -> dict[str, ToolOutcome]:
+    """One call to each tool that ran, by tool name, with ``title`` and ``review`` behind it."""
+    calls: dict[str, tuple[dict[str, object], FakeListings]] = {
+        "search_listings": (
+            {"semantic_query": "a loft", "max_price": 150},
+            FakeListings(search_candidates=[candidate(7, name=title)]),
+        ),
+        "count_matches": ({"max_price": 150}, FakeListings(reads=[[(57,)]])),
+        "field_stats": (
+            {"field": "price", "max_price": 150},
+            FakeListings(reads=[[(57, 41, 45.0, 120.0, 150.0)]]),
+        ),
+        "get_listing": (
+            {"listing_id": 7},
+            FakeListings(reads=[[stored_listing(name=title)]]),
+        ),
+        "get_reviews": (
+            {"listing_id": 7},
+            FakeListings(reads=[[(5,)], [(date(2026, 5, 1), review)]]),
+        ),
+    }
+    return {
+        tool: call_tool(tool, arguments, context(listings))
+        for tool, (arguments, listings) in calls.items()
+    }

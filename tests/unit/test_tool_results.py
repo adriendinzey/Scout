@@ -29,7 +29,14 @@ from scout.tools.detail import (
     review_excerpt,
 )
 from scout.tools.search import SearchListingsResult, listing_row, short_result_note
-from tests.unit.tool_fakes import LOOKUPS, FakeListings, candidate, context, search_result
+from tests.unit.tool_fakes import (
+    LOOKUPS,
+    FakeListings,
+    candidate,
+    context,
+    search_result,
+    stored_listing,
+)
 
 ARCHITECTURE = Path(__file__).resolve().parents[2] / "docs" / "ARCHITECTURE.md"
 
@@ -267,34 +274,9 @@ def test_stats_over_nothing_are_null_not_zero() -> None:
 # --- get_listing -------------------------------------------------------------------
 
 
-def _listing_row(**overrides: object) -> tuple[object, ...]:
-    values: dict[str, object] = {
-        "id": 7,
-        "name": "Loft &amp; garden<br />by the canal",
-        "neighbourhood_id": 1,
-        "room_type_id": 1,
-        "property_type_id": 2,
-        "price_gbp": 149.99000549316406,
-        "accommodates": 3,
-        "bedrooms": 1,
-        "beds": None,
-        "bathrooms": 1.5,
-        "minimum_nights": 2,
-        "rating": 4.699999809265137,
-        "location_score": None,
-        "cleanliness_score": 4.900000095367432,
-        "number_of_reviews": 12,
-        "instant_bookable": None,
-        "host_is_superhost": False,
-        "amenities": ["Wifi", "elevator", "Dedicated workspace"],
-    }
-    values.update(overrides)
-    return tuple(values[column] for column in _LISTING_COLUMNS)
-
-
 class TestListingDetail:
     def test_the_stored_fields_come_back_by_name_and_as_written(self) -> None:
-        body = listing_detail(_listing_row(), LOOKUPS).to_json()
+        body = listing_detail(stored_listing(), LOOKUPS).to_json()
         assert body == {
             "id": 7,
             "name": "Loft & garden by the canal",
@@ -325,7 +307,7 @@ class TestListingDetail:
 
     def test_a_lookup_id_the_process_does_not_know_raises_rather_than_guessing(self) -> None:
         with pytest.raises(RetrievalError, match="neighbourhood id 99"):
-            listing_detail(_listing_row(neighbourhood_id=99), LOOKUPS)
+            listing_detail(stored_listing(neighbourhood_id=99), LOOKUPS)
 
 
 # --- get_reviews -------------------------------------------------------------------
