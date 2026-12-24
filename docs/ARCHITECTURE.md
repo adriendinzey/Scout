@@ -251,25 +251,50 @@ How each is counted:
 - **Repeats** are recognised by the tool's name and its canonical arguments, so
   list order, a duplicate name or a filter written out as `null` does not make a
   call different. A refused call is remembered as well.
-- **Cost** is the whole query's, Parse included. It is checked before spending
-  more, so a run can pass the ceiling by the one turn that crossed it, and no
-  further. A model with no published rate is refused before the first call.
+- **Cost** is the whole query's, Parse included. The loop checks it before each
+  model turn and each tool call, so the agent's priced spend can pass the ceiling
+  by the one turn that crossed it. Two things fall outside that check. Parse's
+  second attempt, after a rejected answer, is priced but not checked first. And a
+  try that timed out may have been billed, but no answer came back to price, so
+  the reported cost is then a floor. A model with no published rate is refused
+  before the agent's first call.
 - **The clock** is checked between steps, and a check cannot interrupt a step. So
-  each step is also held to the time that is left: every model call, Parse's
-  included, and every database transaction, whose `statement_timeout` is set
-  again before each branch of a search. A model call may use all of it. If a try
-  fails fast it is made again only while there is time to wait and be answered,
-  which is why the SDK's own retries are off for these calls: they sleep for as
-  long as the server asks. A run can still end a little late. Embedding the query
-  text is not interrupted, a second statement in one read shares the first one's
-  limit, and a socket timeout restarts whenever some of an answer arrives. A
-  Parse that runs out of time raises, since there is nothing yet to hand on.
+  the time that is left is also set as a limit on every model call, Parse's
+  included, and on every database transaction, whose `statement_timeout` is set
+  again before each branch of a search.
+  - **One try of a model call gets at most 30 seconds**, the client's own ceiling,
+    so that a hung socket cannot use up the query. It is fixed: raising
+    `SCOUT_QUERY_TIMEOUT_S` does not raise it. An answer that takes longer is cut
+    off, tried again if there is time, and cut off again, and the run can end as
+    `timeout` with neither try priced. A turn that used all 8,192 tokens it is
+    allowed might not fit. Only when what is left past the ceiling is too little
+    for another try does a try get that as well.
+  - **A failed try is made again** only if at least 5 seconds would be left after
+    the wait. Otherwise the API's error is raised at once. The SDK's own retries
+    are off for these calls, because they sleep for as long as the server asks.
+
+What the clock does not bound:
+
+- **A database connection that goes silent.** This is a known gap with no upper
+  limit. `statement_timeout` is enforced by the server, so if the server or the
+  network stops answering, nothing on Scout's side gives up, and the run waits
+  for as long as the operating system keeps the connection open.
+- Embedding the query text, which is not interrupted. A second statement in one
+  read, which shares the first one's limit. A model answer that arrives in
+  pieces, because the socket timeout restarts with each one. Each of these can
+  end a run late.
 
 A run ends with one stop reason: `finished`, `tool_budget`, `search_budget`,
 `cost_ceiling`, `timeout`, or `error`. The last is a model turn that could not be
 used, because the model refused, said nothing, or was cut short. All six end the
 run normally, with the listings found so far. A failure of the API or the
-database raises instead, and never becomes a stop reason.
+database raises instead, with one exception in each. A model call that timed out,
+or a statement the server cancelled, with two seconds or less of the query left
+ends the run as `timeout`. That is nearly always the query's own limit, but it
+cannot be told apart from an API that hung or an operator's cancel at the same
+moment. The two seconds allow for Postgres timing statements on the wall clock,
+which can jump. Earlier than that, both raise. So does a Parse that runs out of
+time, since there is nothing yet to hand on.
 
 When the loop stops for any reason other than Claude finishing, the Answer node
 **must say what could not be satisfied**. A truncated search that reads like a
@@ -433,9 +458,10 @@ the node, which they may not.
   budget. On its own that is a backstop against a hung statement, not the
   query's clock: each statement gets the whole budget, so a search of several
   branches can still outlast what is left of it. The agent loop, which owns the
-  clock, takes the retriever `with_deadline`: every statement then gets only the
-  time that is left, asked for again before each branch, and waiting for a
-  connection is bounded the same way.
+  clock, takes the retriever `with_deadline`: the limit is then the time that is
+  left, asked for again before each branch, and waiting for a connection is
+  bounded the same way. The server enforces it, so it does not bound a connection
+  that has gone silent (§ 2).
 - **Branches run sequentially**, on one connection, in that one transaction.
   Running them concurrently would need a connection per branch, and each
   connection decodes its own copy of the index: hundreds of megabytes for a few

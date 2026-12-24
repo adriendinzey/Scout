@@ -17,11 +17,14 @@ What is counted:
   and a repeated one was answered from the first, so neither spends what this
   budget is there to protect.
 - **Cost**: the whole query's, Parse included, from the token counts the API
-  returned. It is checked before spending more and never estimated, so a run can
-  pass the ceiling by what one model turn costs, and no further.
+  returned, never an estimate. It is checked before each turn and each call, so
+  what the agent is priced at can pass the ceiling by one model turn. Parse's
+  second attempt is not checked first, and a try that timed out may have been
+  billed without coming back to be priced.
 - **Time**: the whole query's, from before Parse. A check cannot interrupt what
   is already running, so the loop also hands the time that is left to the model
-  call and to the database.
+  call and to the database. Neither is a hard stop: one try of a model call has a
+  ceiling of its own, and a database connection that goes silent has none.
 
 No I/O here, and no clock: the caller measures, these decide.
 """
