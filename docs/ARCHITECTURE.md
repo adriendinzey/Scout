@@ -50,6 +50,23 @@ grounded, schema-validated call producing `filters`, `semantic_query`, and
 schema grounding cacheable, and it means the agent starts from a validated filter
 set rather than inventing one.
 
+Three readings of a request are fixed, so that every query is read the same way:
+
+- **A price given with a length of stay is the total for the stay**, and is
+  divided by its nights, unless the user says it is nightly. "2 nights under £200"
+  is `max_price` 100. Without a length of stay the price is a nightly one.
+- **A quality is ranked on, not reported as unsupported.** "Cosy" and "near the
+  water" have no column, but the semantic query searches on them. The model labels
+  each unsupported ask with its kind, and the code leaves out one labelled a
+  quality when the semantic query already says all of it and it does not look like
+  a name. A wrong label can still hide a missing amenity, or a place typed in lower
+  case or named in one word: it is ranked on, but the user is not told that Scout
+  has no filter for it.
+- **A purpose is not a request for an amenity.** "With a newborn" does not require
+  a crib. A pet is the exception, since a listing that refuses pets cannot be
+  booked for one. The model lists what a purpose suggests in a field of its own,
+  `implied_amenities`, and nothing in that field becomes a filter.
+
 ## 2. The agent loop, and what the code refuses to let it do
 
 In `--mode agent`, a single `agent` node runs a tool-use conversation with Claude:
