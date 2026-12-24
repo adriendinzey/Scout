@@ -403,14 +403,18 @@ def where_clause(filters: Filters, *, indexed_amenities: Mapping[str, str]) -> W
     here it is one un-pushed condition, there it is several pushed-down
     branches. Neither is degraded -- an exact count has no recall to lose.
     """
-    conditions = [
+    return _assemble(_whole_filter_set(filters, indexed_amenities))
+
+
+def _whole_filter_set(filters: Filters, indexed_amenities: Mapping[str, str]) -> list[Condition]:
+    """Every filter as one conjunction, each disjunction a single `= ANY(...)`."""
+    return [
         *_single_valued_conditions(filters),
         *(_any_of(column, values) for _, column, values in _fanout_fields(filters)),
         *_scalar_conditions(filters),
         *_near_conditions(filters),
         *_amenity_conditions(filters, indexed_amenities),
     ]
-    return _assemble(conditions)
 
 
 @dataclass(frozen=True)
@@ -538,6 +542,49 @@ def filters_to_sql(
     )
 
 
+# A ranked index scan never returns a listing with no embedding, so exact search
+# leaves it out as well: it is the reference the indexes are measured against.
+_IS_EMBEDDED: Final = Condition(
+    clause=sql.SQL("{} IS NOT NULL").format(_EMBEDDING),
+    params=(),
+    column="embedding",
+    pushed_down=True,
+)
+
+
+def exact_query(
+    filters: Filters,
+    *,
+    indexed_amenities: Mapping[str, str],
+    query_embedding: Sequence[float],
+    limit: int,
+    select_columns: Sequence[str] = DEFAULT_SELECT_COLUMNS,
+) -> RetrievalQuery:
+    """Compose the search `filters_to_sql` approximates, as one statement.
+
+    The same conditions and the same distance, with no fan-out: a disjunction is
+    one `= ANY(...)`, which loses nothing when every row is tested. The statement
+    is exact only when it runs without an index, and nothing in its text can
+    ensure that: the caller has to forbid index scans (`Retriever.search_exact`).
+
+    Ties are broken on the listing id, as the merge of a search's branches does.
+
+    Raises:
+        ValueError: if `limit` is below 1.
+    """
+    if limit < 1:
+        raise ValueError(f"limit must be at least 1, got {limit}")
+    where = _assemble([_IS_EMBEDDED, *_whole_filter_set(filters, indexed_amenities)])
+    vector = list(query_embedding)
+    return RetrievalQuery(
+        statement=_statement(where, select_columns, tie_break=True),
+        params=(vector, *where.params, vector, limit),
+        branch={},
+        # Every row is tested, so no condition costs this statement recall.
+        post_filter_columns=(),
+    )
+
+
 def _distance_expression() -> sql.Composed:
     """Cosine distance to a bound query vector.
 
@@ -551,16 +598,22 @@ def _distance_expression() -> sql.Composed:
     )
 
 
-def _statement(where: WhereClause, select_columns: Sequence[str]) -> sql.Composed:
+def _statement(
+    where: WhereClause, select_columns: Sequence[str], *, tie_break: bool = False
+) -> sql.Composed:
     """Compose the full ranked statement.
 
     The distance expression is bound twice -- once projected, once ordered by --
     rather than ordering by the output alias. The index serves an `ORDER BY` on
     the expression itself; an alias is a different thing to plan around, and the
     cost of getting that wrong is a sort on top of the index instead of an
-    `Order By` inside it.
+    `Order By` inside it. For the same reason `tie_break`, a second sort key, is
+    only for a statement that uses no index.
     """
     distance = _distance_expression()
+    order = distance
+    if tie_break:
+        order = sql.SQL("{}, {}").format(distance, sql.Identifier("id"))
     parts = [
         sql.SQL("SELECT {columns}, {distance} AS distance").format(
             columns=sql.SQL(", ").join(sql.Identifier(column) for column in select_columns),
@@ -572,7 +625,7 @@ def _statement(where: WhereClause, select_columns: Sequence[str]) -> sql.Compose
         parts.append(sql.SQL("WHERE {clause}").format(clause=where.clause))
     parts.extend(
         [
-            sql.SQL("ORDER BY {distance}").format(distance=distance),
+            sql.SQL("ORDER BY {order}").format(order=order),
             sql.SQL("LIMIT {limit}").format(limit=sql.Placeholder()),
         ]
     )

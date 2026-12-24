@@ -18,7 +18,7 @@ Scout turns that into structured filters plus a semantic query, and hands both t
 
 ## What works today
 
-This is the state of `main` on 2026-12-03. Anything that is not ticked here is a design note, not a claim.
+This is the state of `main` on 2026-12-24. Anything that is not ticked here is a design note, not a claim.
 
 | Component | State | Asserted by |
 |---|---|---|
@@ -40,9 +40,10 @@ This is the state of `main` on 2026-12-03. Anything that is not ticked here is a
 | The agent tool loop, the enforced budgets, and `--mode fixed` | ⬜ M3 | Nothing yet |
 | The run store, `scout trace`, `scout runs`, and the per-run cost that gets persisted and printed | ⬜ M3.5 | Nothing yet |
 | Ranking, review citations, and the Answer node | ⬜ M4 | Nothing yet |
-| The evaluation harness, and every number in the [Evaluation](#evaluation) section | ⬜ M5 | Nothing yet |
+| The eval set and the labeling command. 75 queries, each with the filters it should parse to and the asks that must be reported as unsupported. `scout eval check` compares them with the loaded database. `scout eval label` shows a person the nearest listings that match a query's filters, found by exact search with every index switched off, without their rank or distance, and saves each judgement as it is given | ✅ On the London snapshot all 75 queries use names the database holds, and the 8 written to have few matches have one to four. **No listing has been judged yet, and nothing has been scored.** Claude drafted the queries and no person has reviewed them; see [docs/EVALUATION.md](docs/EVALUATION.md) § 2 | `tests/unit/test_eval_queries.py`, `test_eval_labels.py`, `tests/integration/test_evaluation.py` |
+| The evaluation metrics and report, and every number in the [Evaluation](#evaluation) section | ⬜ M5 | Nothing yet |
 
-1,632 tests pass in total, made up of 1,399 unit tests and 233 integration tests against the Compose database. Three more unit tests are expected failures, kept visible on purpose: of 13 hand-written queries recorded against the real model, 10 met their expectation. One reads "for 2 nights in June, under £200" as a total, one reports "near the water" as something Scout cannot search for, and one turns "ideal for a first trip with a newborn" into a required crib and reports "calm, grown-up place" as unsupported. Both `ruff` and `mypy --strict` are clean. The commands that are not implemented exit non-zero and name the milestone they land in, rather than printing nothing and returning 0.
+1,711 tests pass in total, made up of 1,452 unit tests and 259 integration tests against the Compose database. Three more unit tests are expected failures, kept visible on purpose: of 13 hand-written queries recorded against the real model, 10 met their expectation. One reads "for 2 nights in June, under £200" as a total, one reports "near the water" as something Scout cannot search for, and one turns "ideal for a first trip with a newborn" into a required crib and reports "calm, grown-up place" as unsupported. Both `ruff` and `mypy --strict` are clean. The commands that are not implemented exit non-zero and name the milestone they land in, rather than printing nothing and returning 0.
 
 ## Why this exists
 

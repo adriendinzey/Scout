@@ -55,6 +55,7 @@ from scout.retrieval.query import (
     DEFAULT_SELECT_COLUMNS,
     QueryPlan,
     RetrievalQuery,
+    exact_query,
     filters_to_sql,
 )
 
@@ -363,6 +364,17 @@ _SET_READ_LIMITS: Final = (
     "set_config('transaction_read_only', 'on', true)"
 )
 
+# What makes `search_exact` exact. With either vector index in play the "ground
+# truth" would be the approximation it is there to judge. These switches add a
+# cost rather than forbid, so the sequential scan has to be left on: with every
+# kind of scan penalised alike, an index could win again.
+_FORBID_INDEX_SCANS: Final = (
+    "SELECT set_config('enable_seqscan', 'on', true), "
+    "set_config('enable_indexscan', 'off', true), "
+    "set_config('enable_indexonlyscan', 'off', true), "
+    "set_config('enable_bitmapscan', 'off', true)"
+)
+
 # Taken before the index is checked, and held until the attempt commits. A
 # reload's DROP INDEX needs an exclusive lock on the table, so from here on it
 # waits for this attempt instead of landing between the check and the first
@@ -596,3 +608,34 @@ class Retriever:
                 f"attempt is returned: {exc}"
             ) from exc
         return results, cold
+
+    def search_exact(
+        self, filters: Filters, semantic_query: str, *, limit: int
+    ) -> tuple[Candidate, ...]:
+        """The true nearest `limit` listings matching `filters`, by scanning every row.
+
+        The reference `search` is measured against, and what a person labelling
+        relevance is shown. Slower, never used to answer a query, and with no
+        `ef_search` to bound it: fewer than `limit` rows means fewer match.
+
+        Raises:
+            ValueError: if `semantic_query` is blank, or `limit` is below 1.
+            RetrievalError: if the query cannot be embedded, or the database
+                fails or takes longer than the query's wall-clock budget.
+        """
+        if not semantic_query.strip():
+            raise ValueError("semantic_query is blank; there is nothing to rank by")
+        query = exact_query(
+            filters,
+            indexed_amenities=self._lookups.indexed_amenities,
+            query_embedding=self._embed(semantic_query),
+            limit=limit,
+        )
+        try:
+            with self.read_transaction() as conn:
+                conn.execute(_FORBID_INDEX_SCANS)
+                with conn.cursor(row_factory=dict_row) as cursor:
+                    rows = _fetch_branch(cursor, query)
+        except psycopg.Error as exc:
+            raise RetrievalError(f"the exact search for {semantic_query!r} failed: {exc}") from exc
+        return tuple(_candidate(row, self._lookups) for row in rows)

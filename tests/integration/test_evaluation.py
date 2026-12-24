@@ -1,0 +1,615 @@
+"""Exact search and the `scout eval` commands on a real database with made-up rows.
+
+* **Exact search is exact.** It is the ground truth every recall figure will be
+  measured against, and a plan that used a vector index would still return
+  plausible rows. So its ranking is compared with one worked out in Python from
+  the stored vectors, and the plan it ran is read with both indexes present.
+* **A labelling session, end to end**: what the judge is shown, what lands in
+  the file, and that stopping partway loses nothing.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Callable, Iterator, Sequence
+from datetime import date
+from pathlib import Path
+from typing import Any, Final
+
+import psycopg
+import pytest
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
+from psycopg.rows import DictRow, TupleRow
+from typer.testing import CliRunner, Result
+
+from scout.cli import app
+from scout.config import Settings, get_settings
+from scout.data.amenities import indexed_amenity_columns, indexed_amenity_names
+from scout.data.embed import EmbeddingError
+from scout.data.index import build_indexes, plan_nodes
+from scout.data.migrate import apply_migrations
+from scout.evaluation import cli as eval_cli
+from scout.evaluation.labels import Snapshot, load_labels
+from scout.evaluation.queries import load_eval_set
+from scout.retrieval import search as search_module
+from scout.retrieval.filters import Filters
+from scout.retrieval.pool import open_pool
+from scout.retrieval.query import RetrievalQuery
+from scout.retrieval.search import RetrievalError, Retriever
+
+pytestmark = pytest.mark.integration
+
+Connection = psycopg.Connection[TupleRow]
+
+SCHEMA: Final = "scout_evaluation_test"
+DIMS: Final = 8
+#: No smaller: `build_indexes` checks that the planner uses the pgvector
+#: baseline, and on a table of a few hundred rows it prefers to scan.
+LISTINGS: Final = 3_000
+NEIGHBOURHOODS: Final = ("Northside", "Harbour", "Old Town")
+ROOM_TYPES: Final = ("Entire home/apt", "Private room")
+PROPERTY_TYPES: Final = ("Entire rental unit", "Boat")
+PETS: Final = "Pets allowed"
+UNINDEXED: Final = "Wifi"
+SNAPSHOT: Final = Snapshot(city="Synthetic City", released=date(2026, 1, 1))
+#: Left without a vector once the indexes are built, as a listing changed by a
+#: reload is until it is embedded again.
+UNEMBEDDED: Final = 1
+
+QUERY_TEXT: Final = "somewhere calm"
+DESCRIPTION: Final = "The host's own words about the harbour."
+REVIEW: Final = "Marisol was a wonderful host.<br/>Quiet street."
+
+
+class TextEncoder:
+    """A deterministic unit vector per text, in place of the real model."""
+
+    def encode(self, texts: Sequence[str]) -> Sequence[Sequence[float]]:
+        vectors = []
+        for text in texts:
+            seed = sum(map(ord, text)) * 0.013
+            raw = [math.sin(seed + d) for d in range(DIMS)]
+            norm = math.sqrt(sum(x * x for x in raw))
+            vectors.append([x / norm for x in raw])
+        return vectors
+
+
+# ------------------------------------------------------------------ fixture --
+
+
+def _conninfo() -> str:
+    return make_conninfo(get_settings().database_url, options=f"-c search_path={SCHEMA},public")
+
+
+def _drop_schema(conn: Connection) -> None:
+    conn.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(SCHEMA)))
+
+
+@pytest.fixture(scope="module")
+def corpus() -> Iterator[Connection]:
+    """The migrated schema, its rows and both indexes. Read-only once built."""
+    try:
+        conn = psycopg.connect(_conninfo(), connect_timeout=5, autocommit=True)
+    except psycopg.Error as exc:
+        # The error names the host and port; the DSN would print its password.
+        pytest.skip(f"database not reachable: {exc}")
+    with conn:
+        _drop_schema(conn)
+        try:
+            conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(SCHEMA)))
+            conn.execute(sql.SQL("SET search_path TO {}, public").format(sql.Identifier(SCHEMA)))
+            apply_migrations(conn)
+            _insert_lookups(conn)
+            _insert_listings(conn)
+            conn.execute("ANALYZE listings")
+            build_indexes(conn, dims=DIMS, ef_search=100)
+            conn.execute("UPDATE listings SET embedding = NULL WHERE id = %s", (UNEMBEDDED,))
+            yield conn
+        finally:
+            _drop_schema(conn)
+
+
+def _insert_lookups(conn: Connection) -> None:
+    conn.execute(
+        "INSERT INTO data_snapshot (snapshot_date, city, listing_count, review_count) "
+        "VALUES (%s, %s, %s, %s)",
+        (SNAPSHOT.released, SNAPSHOT.city, LISTINGS, LISTINGS),
+    )
+    for table, names in (
+        ("neighbourhoods", NEIGHBOURHOODS),
+        ("room_types", ROOM_TYPES),
+        ("property_types", PROPERTY_TYPES),
+    ):
+        for name in names:
+            conn.execute(
+                sql.SQL("INSERT INTO {} (name) VALUES (%s)").format(sql.Identifier(table)),
+                (name,),
+            )
+    for name, column in zip(indexed_amenity_names(), indexed_amenity_columns(), strict=True):
+        conn.execute(
+            "INSERT INTO amenities (name, indexed_column, is_canonical) VALUES (%s, %s, true)",
+            (name, column),
+        )
+    conn.execute("INSERT INTO amenities (name) VALUES (%s)", (UNINDEXED,))
+
+
+def _insert_listings(conn: Connection) -> None:
+    """Each listing a fixed function of its position, with a pseudo-random vector.
+
+    One in eleven has no price and one in nine no rating, so a filter on either
+    has rows to exclude. Boats are rare: three, all in Harbour.
+    """
+    conn.execute(
+        """
+        INSERT INTO listings (
+            source_listing_id, name, description, neighbourhood_id, room_type_id,
+            property_type_id, latitude, longitude, price_gbp, accommodates, bedrooms, beds,
+            bathrooms, minimum_nights, rating, location_score, number_of_reviews,
+            instant_bookable, host_is_superhost, amenities, has_pets_allowed, embedding
+        )
+        SELECT 70000000 + g, 'Listing ' || (g + 1), %(description)s,
+               (SELECT id FROM neighbourhoods
+                 WHERE name = (%(neighbourhoods)s::text[])[1 + g %% 3]),
+               (SELECT id FROM room_types
+                 WHERE name = (%(room_types)s::text[])[1 + g / 3 %% 2]),
+               (SELECT id FROM property_types WHERE name =
+                    CASE WHEN g IN (301, 1201, 2401) THEN 'Boat' ELSE 'Entire rental unit' END),
+               51.234567, -0.123456,
+               CASE WHEN g %% 11 = 0 THEN NULL ELSE (40 + g * 37 %% 300)::float4 END,
+               (1 + g %% 5)::int2, (g %% 4)::int2, 1::int2, 1::float4, 1 + g %% 5,
+               CASE WHEN g %% 9 = 0 THEN NULL ELSE (3.5 + g %% 16 / 10.0)::float4 END,
+               4.5::float4, 1, NULL, g %% 3 = 1,
+               CASE WHEN g %% 2 = 0 THEN ARRAY[%(wifi)s, %(pets)s] ELSE ARRAY[%(pets)s] END,
+               true,
+               (SELECT array_agg(
+                           (('x' || substr(md5(g || ':' || d), 1, 8))::bit(32)::int
+                            / 2147483648.0)::real ORDER BY d)
+                  FROM generate_series(0, %(dims)s - 1) d)::real[]::brindle_vector
+        FROM generate_series(0, %(listings)s - 1) AS g
+        ORDER BY g
+        """,
+        {
+            "description": DESCRIPTION,
+            "neighbourhoods": list(NEIGHBOURHOODS),
+            "room_types": list(ROOM_TYPES),
+            "wifi": UNINDEXED,
+            "pets": PETS,
+            "dims": DIMS,
+            "listings": LISTINGS,
+        },
+    )
+    conn.execute(
+        """
+        UPDATE listings SET embedding = (
+            SELECT array_agg(v / norm ORDER BY o)::real[]::brindle_vector
+            FROM unnest(embedding::real[]) WITH ORDINALITY AS u(v, o),
+                 (SELECT sqrt(sum(x * x)) AS norm FROM unnest(embedding::real[]) x) s
+        )
+        """
+    )
+    conn.execute(
+        "INSERT INTO reviews (listing_id, date, comments) SELECT id, %s, %s FROM listings",
+        (date(2025, 6, 1), REVIEW),
+    )
+
+
+@pytest.fixture(scope="module")
+def settings(corpus: Connection) -> Settings:
+    return Settings(  # type: ignore[call-arg]
+        _env_file=None,
+        database_url=_conninfo(),
+        llm_backend="fake",
+        embedding_dims=DIMS,
+        ef_search=100,
+        candidate_pool=100,
+        query_timeout_s=60.0,
+        thin_result_threshold=5,
+    )
+
+
+@pytest.fixture(scope="module")
+def retriever(settings: Settings) -> Iterator[Retriever]:
+    with open_pool(settings.database_url, max_size=1) as pool:
+        yield Retriever.from_pool(pool, TextEncoder(), settings=settings)
+
+
+# -------------------------------------------------------------- exact search --
+
+
+def _ids(conn: Connection, table: str) -> dict[str, int]:
+    query = sql.SQL("SELECT name, id FROM {}").format(sql.Identifier(table))
+    return {str(name): int(lookup_id) for name, lookup_id in conn.execute(query)}
+
+
+Row = dict[str, Any]
+Keep = Callable[[Row], bool]
+
+
+def _nearest(conn: Connection, keep: Keep, limit: int) -> list[int]:
+    """The nearest listings that pass `keep`, filtered and ranked here rather than in SQL."""
+    (target,) = TextEncoder().encode([QUERY_TEXT])
+    with conn.cursor(row_factory=psycopg.rows.dict_row) as cursor:
+        rows = cursor.execute(
+            "SELECT l.id, n.name AS area, r.name AS room, price_gbp, rating, accommodates, "
+            "amenities, embedding::real[] AS vector FROM listings l "
+            "JOIN neighbourhoods n ON n.id = neighbourhood_id "
+            "JOIN room_types r ON r.id = room_type_id WHERE embedding IS NOT NULL"
+        ).fetchall()
+
+    def distance(row: Row) -> float:
+        dot = math.fsum(a * b for a, b in zip(target, row["vector"], strict=True))
+        length = math.sqrt(math.fsum(b * b for b in row["vector"]))
+        return 1.0 - dot / length
+
+    ranked = sorted((distance(row), row["id"]) for row in rows if keep(row))
+    return [listing_id for _, listing_id in ranked[:limit]]
+
+
+def _filter_sets(conn: Connection) -> dict[str, tuple[Filters, Keep]]:
+    areas = _ids(conn, "neighbourhoods")
+    rooms = _ids(conn, "room_types")
+    return {
+        "nothing": (Filters(), lambda row: True),
+        "bounds that exclude unknowns": (
+            Filters(max_price=150, min_rating=4.5, min_accommodates=3),
+            lambda row: (
+                row["price_gbp"] is not None
+                and row["price_gbp"] <= 150
+                and row["rating"] is not None
+                and row["rating"] >= 4.5
+                and row["accommodates"] >= 3
+            ),
+        ),
+        # Six branches, past the cap: the ranked search post-filters this one.
+        "a disjunction past the fan-out cap": (
+            Filters(
+                neighbourhood_ids=tuple(areas.values()),
+                room_type_ids=tuple(rooms.values()),
+                max_price=60,
+            ),
+            lambda row: row["price_gbp"] is not None and row["price_gbp"] <= 60,
+        ),
+        "an amenity with no column": (
+            Filters(neighbourhood_ids=(areas["Harbour"],), amenities=(UNINDEXED, PETS)),
+            lambda row: row["area"] == "Harbour" and UNINDEXED in row["amenities"],
+        ),
+    }
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "nothing",
+        "bounds that exclude unknowns",
+        "a disjunction past the fan-out cap",
+        "an amenity with no column",
+    ],
+)
+def test_exact_search_returns_the_true_nearest_in_order(
+    corpus: Connection, retriever: Retriever, name: str
+) -> None:
+    filters, keep = _filter_sets(corpus)[name]
+    expected = _nearest(corpus, keep, 50)
+    assert len(expected) == 50
+    found = retriever.search_exact(filters, QUERY_TEXT, limit=50)
+    assert [candidate.id for candidate in found] == expected
+
+
+def test_exact_search_returns_every_match_when_fewer_than_the_limit(
+    corpus: Connection, retriever: Retriever
+) -> None:
+    """Past `ef_search`, which bounds an index scan and must not bound this."""
+    filters, keep = _filter_sets(corpus)["bounds that exclude unknowns"]
+    expected = _nearest(corpus, keep, LISTINGS)
+    assert len(expected) > 100
+    found = retriever.search_exact(filters, QUERY_TEXT, limit=LISTINGS)
+    assert [candidate.id for candidate in found] == expected
+
+
+def test_a_listing_with_no_embedding_is_left_out(retriever: Retriever) -> None:
+    """No ranked scan returns one, so counting it would charge every index a miss."""
+    found = retriever.search_exact(Filters(), QUERY_TEXT, limit=LISTINGS)
+    assert len(found) == LISTINGS - 1
+    assert UNEMBEDDED not in {candidate.id for candidate in found}
+
+
+EXPLAIN: Final = sql.SQL("EXPLAIN (COSTS OFF, FORMAT JSON) {}")
+
+
+def _indexes(plan: Any) -> list[str]:
+    return [node["Index Name"] for node in plan_nodes(plan) if "Index Name" in node]
+
+
+@pytest.fixture
+def executed(monkeypatch: pytest.MonkeyPatch) -> list[tuple[RetrievalQuery, Any]]:
+    """Each statement a search runs, with the plan its own connection gave it."""
+    recorded: list[tuple[RetrievalQuery, Any]] = []
+    run = search_module._fetch_branch
+
+    def explained(cursor: psycopg.Cursor[DictRow], query: RetrievalQuery) -> list[DictRow]:
+        row = cursor.execute(EXPLAIN.format(query.statement), query.params).fetchone()
+        assert row is not None
+        recorded.append((query, row["QUERY PLAN"][0]["Plan"]))
+        return run(cursor, query)
+
+    monkeypatch.setattr(search_module, "_fetch_branch", explained)
+    return recorded
+
+
+def test_exact_search_uses_no_index_and_would_without_the_guard(
+    corpus: Connection, retriever: Retriever, executed: list[tuple[RetrievalQuery, Any]]
+) -> None:
+    """The plan it runs, and the plan the same statement gets otherwise.
+
+    The second half is what keeps the first honest: on a table where the
+    planner preferred a scan anyway, the guard could be deleted unnoticed.
+    """
+    retriever.search_exact(Filters(max_price=150), QUERY_TEXT, limit=10)
+    ((query, plan),) = executed
+    assert _indexes(plan) == []
+    assert "Seq Scan" in {node["Node Type"] for node in plan_nodes(plan)}
+
+    unguarded = corpus.execute(EXPLAIN.format(query.statement), query.params).fetchone()
+    assert unguarded is not None
+    assert _indexes(unguarded[0][0]["Plan"]) != []
+
+
+def test_exact_search_uses_no_index_where_scans_were_switched_off(
+    settings: Settings, executed: list[tuple[RetrievalQuery, Any]]
+) -> None:
+    """A setting left over from debugging an index must not bring the index back."""
+    options = f"-c search_path={SCHEMA},public -c enable_seqscan=off"
+    with open_pool(make_conninfo(settings.database_url, options=options), max_size=1) as pool:
+        with pool.connection() as conn:
+            assert conn.execute("SHOW enable_seqscan").fetchone() == ("off",)
+        scans_off = Retriever.from_pool(pool, TextEncoder(), settings=settings)
+        scans_off.search_exact(Filters(max_price=150), QUERY_TEXT, limit=10)
+    ((_, plan),) = executed
+    assert _indexes(plan) == []
+
+
+def test_an_exact_search_that_fails_raises(
+    retriever: Retriever, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*args: object) -> list[DictRow]:
+        raise psycopg.OperationalError("server closed the connection")
+
+    monkeypatch.setattr(search_module, "_fetch_branch", refuse)
+    with pytest.raises(RetrievalError, match="server closed the connection"):
+        retriever.search_exact(Filters(), QUERY_TEXT, limit=5)
+
+
+def test_an_exact_search_refuses_nothing_to_rank_by_and_no_limit(retriever: Retriever) -> None:
+    with pytest.raises(ValueError, match="blank"):
+        retriever.search_exact(Filters(), "  ", limit=5)
+    with pytest.raises(ValueError, match="limit"):
+        retriever.search_exact(Filters(), QUERY_TEXT, limit=0)
+
+
+# ----------------------------------------------------------------- the commands --
+
+
+QUERIES: Final = """
+[[query]]
+slug = "harbour-boat"
+text = "A boat in Harbour"
+kinds = ["few_matches"]
+semantic_query = "boat in Harbour"
+filters = { neighbourhoods = ["Harbour"], property_types = ["Boat"] }
+
+[[query]]
+slug = "calm"
+text = "Somewhere calm"
+kinds = ["character"]
+semantic_query = "somewhere calm"
+
+[[query]]
+slug = "free-boat"
+text = "A boat in Harbour for £1 a night"
+kinds = ["contradiction"]
+semantic_query = "boat in Harbour"
+filters = { neighbourhoods = ["Harbour"], property_types = ["Boat"], max_price = 1 }
+"""
+
+
+@pytest.fixture
+def workspace(
+    tmp_path: Path, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Path]:
+    """A directory laid out as the repository is, with the commands aimed at the fixture."""
+    (tmp_path / "eval" / "queries").mkdir(parents=True)
+    (tmp_path / "eval" / "queries" / "queries.toml").write_text(QUERIES, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(eval_cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(eval_cli, "load_encoder", lambda model, batch_size: TextEncoder())
+    yield tmp_path
+
+
+def _run(*args: str, keys: str = "") -> Result:
+    return CliRunner().invoke(app, ["eval", *args], input=keys)
+
+
+def _edit(workspace: Path, old: str, new: str) -> None:
+    path = workspace / "eval" / "queries" / "queries.toml"
+    body = path.read_text(encoding="utf-8")
+    assert old in body
+    path.write_text(body.replace(old, new), encoding="utf-8")
+
+
+def _judgements(workspace: Path, slug: str) -> dict[int, bool]:
+    path = workspace / "eval" / "labels" / f"{slug}.json"
+    body = json.loads(path.read_text(encoding="utf-8"))
+    return {j["source_listing_id"]: j["relevant"] for j in body["judgements"]}
+
+
+def test_check_passes_a_set_the_database_can_score(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*args: object) -> None:
+        raise AssertionError("checking embeds nothing, so it must not load the model")
+
+    monkeypatch.setattr(eval_cli, "load_encoder", refuse)
+    result = _run("check")
+    assert result.exit_code == 0, result.output
+    counts = {
+        line.split()[0]: line.split()[1]
+        for line in result.stdout.splitlines()
+        if line.startswith(("harbour-boat", "calm", "free-boat"))
+    }
+    assert counts == {"harbour-boat": "3", "calm": f"{LISTINGS - 1:,}", "free-boat": "0"}
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "reason"),
+    [
+        ('["Boat"] }', '["Submarine"] }', "'Submarine'"),
+        ('kinds = ["character"]', 'kinds = ["few_matches"]', "calm is tagged few_matches"),
+        ('kinds = ["contradiction"]', 'kinds = ["few_matches"]', "0 listings match"),
+        ('slug = "calm"', 'slug = "free-boat"', "repeats a slug"),
+    ],
+)
+def test_check_fails_a_set_it_cannot(workspace: Path, old: str, new: str, reason: str) -> None:
+    _edit(workspace, old, new)
+    result = _run("check")
+    assert result.exit_code == 1
+    assert reason in result.stderr
+    assert "every query can be scored" not in result.stdout
+
+
+def test_a_session_judges_the_exact_nearest_and_resumes_where_it_stopped(
+    workspace: Path, retriever: Retriever
+) -> None:
+    nearest = retriever.search_exact(Filters(), "somewhere calm", limit=4)
+    expected = {candidate.source_listing_id for candidate in nearest}
+
+    stopped = _run("label", "--query", "calm", "--depth", "4", keys="ynq")
+    assert stopped.exit_code == 0, stopped.output
+    first = _judgements(workspace, "calm")
+    assert sorted(first.values()) == [False, True]
+    assert set(first) < expected
+
+    finished = _run("label", "--query", "calm", "--depth", "4", keys="nnx")
+    assert finished.exit_code == 0, finished.output
+    both = _judgements(workspace, "calm")
+    assert set(both) == expected
+    assert first.items() <= both.items()
+    assert "calm: 4 judged, 1 relevant" in finished.stdout
+
+    # Nothing left: it asks nothing, where a question would meet the end of input.
+    again = _run("label", "--query", "calm", "--depth", "4")
+    assert again.exit_code == 0, again.output
+
+    # What was written is what a metric will read.
+    query = next(q for q in load_eval_set(Path("eval/queries/queries.toml")) if q.slug == "calm")
+    labels = load_labels(Path("eval/labels"), query, SNAPSHOT)
+    assert labels.judged == expected
+    assert labels.relevant == {listing for listing, relevant in both.items() if relevant}
+
+
+def test_input_that_ends_partway_keeps_the_answers_given(workspace: Path) -> None:
+    result = _run("label", "--query", "calm", keys="y")
+    assert result.exit_code == 130
+    assert "every answer given is saved" in result.stderr
+    assert list(_judgements(workspace, "calm").values()) == [True]
+
+
+def test_a_key_that_means_nothing_is_ignored(workspace: Path) -> None:
+    result = _run("label", "--query", "calm", keys="z\rYq")
+    assert result.exit_code == 0, result.output
+    assert list(_judgements(workspace, "calm").values()) == [True]
+
+
+def test_a_query_nothing_matches_has_nothing_to_judge(workspace: Path) -> None:
+    result = _run("label", "--query", "free-boat")
+    assert result.exit_code == 0, result.output
+    assert "nothing to judge" in result.stdout
+    assert not (workspace / "eval" / "labels" / "free-boat.json").exists()
+
+
+def test_the_judge_sees_no_rank_no_identity_and_no_unscrubbed_text(
+    workspace: Path, retriever: Retriever
+) -> None:
+    result = _run("label", "--query", "harbour-boat", keys="yyyx")
+    assert result.exit_code == 0, result.output
+    shown = result.stdout
+    assert "[name] was a wonderful host. Quiet street." in shown
+    assert "Marisol" not in shown
+    assert DESCRIPTION not in shown
+    assert "51.23" not in shown
+    assert "0.123" not in shown
+    assert "distance" not in shown.casefold()
+    boats = retriever.search_exact(
+        Filters(property_type_ids=(2,)), "boat in Harbour", limit=LISTINGS
+    )
+    assert len(boats) == 3
+    for boat in boats:
+        assert boat.name in shown
+        assert str(boat.source_listing_id) not in shown
+        assert f"{boat.distance:.3f}" not in shown
+
+
+def test_labels_for_a_query_that_was_reworded_stop_the_session(workspace: Path) -> None:
+    assert _run("label", "--query", "calm", keys="yq").exit_code == 0
+    before = _judgements(workspace, "calm")
+    _edit(workspace, 'text = "Somewhere calm"', 'text = "Somewhere lively"')
+    for command in (("label", "--query", "calm"), ("check",)):
+        result = _run(*command, keys="n")
+        assert result.exit_code == 1
+        assert "Somewhere lively" in result.stderr
+    assert _judgements(workspace, "calm") == before
+
+
+def test_labels_whose_query_was_renamed_are_not_judged_again(workspace: Path) -> None:
+    assert _run("label", "--query", "calm", keys="yq").exit_code == 0
+    _edit(workspace, 'slug = "calm"', 'slug = "calm-place"')
+    for command in (("check",), ("label", "--query", "calm-place"), ("label",)):
+        result = _run(*command, keys="yq")
+        assert result.exit_code == 1
+        assert "calm.json belongs to no query" in result.stderr
+    assert not (workspace / "eval" / "labels" / "calm-place.json").exists()
+
+
+def test_check_still_counts_a_query_whose_labels_it_refuses(workspace: Path) -> None:
+    assert _run("label", "--query", "harbour-boat", keys="yq").exit_code == 0
+    _edit(workspace, 'text = "A boat in Harbour"', 'text = "Any boat in Harbour"')
+    _edit(
+        workspace,
+        '["Boat"] }\n\n[[query]]\nslug = "calm"',
+        '["Boat", "Entire rental unit"] }\n\n[[query]]\nslug = "calm"',
+    )
+    result = _run("check")
+    assert result.exit_code == 1
+    assert "harbour-boat is tagged few_matches" in result.stderr
+    assert "Any boat in Harbour" in result.stderr
+
+
+def test_a_missing_embedding_model_is_not_blamed_on_the_database(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def missing(*args: object) -> None:
+        raise EmbeddingError("install it with: uv sync --extra embed")
+
+    monkeypatch.setattr(eval_cli, "load_encoder", missing)
+    result = _run("label", "--query", "calm")
+    assert result.exit_code == 1
+    assert "the embedding model could not be used" in result.stderr
+    assert "uv sync --extra embed" in result.stderr
+
+
+def test_an_unknown_slug_is_a_usage_error(workspace: Path) -> None:
+    result = _run("label", "--query", "clam")
+    assert result.exit_code == 2
+    assert "no such query: clam" in result.stderr
+
+
+def test_a_database_that_is_down_is_not_an_unscorable_set(
+    workspace: Path, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    nothing_listens = make_conninfo(settings.database_url, port=1)
+    down = settings.model_copy(update={"database_url": nothing_listens})
+    monkeypatch.setattr(eval_cli, "get_settings", lambda: down)
+    result = _run("check")
+    assert result.exit_code == 1
+    assert "the database could not be used" in result.stderr

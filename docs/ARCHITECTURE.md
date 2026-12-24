@@ -397,6 +397,13 @@ fresh connection took 227, 249 and 284 ms in the database and its warm repeat
 replaces each connection after an hour, so a long evaluation run meets cold
 searches again; `cold` is what lets it report them apart.
 
+**Exact search is the reference, never a route to an answer.**
+`Retriever.search_exact` ranks the same listings by the same distance under the
+same conditions, with index scans switched off for its transaction, so every row
+is tested. `scout eval label` shows a person its results, and recall is to be
+measured against them. A test reads its plan with both vector indexes present, and
+checks that the same statement would use one without the switch.
+
 ## 5. Schema
 
 `listings` holds one row per searchable unit. Its filterable columns are typed for
