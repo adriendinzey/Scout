@@ -246,6 +246,26 @@ def test_the_area_is_not_given_up_while_anything_else_would_help() -> None:
     assert choose(options, matches=2) == options[0]
 
 
+#: The moves that change what was asked for. Written out here, not read from the
+#: rules, so that moving one in or out of the last resorts fails a test.
+CHANGES_THE_REQUEST = {
+    "neighbourhood_ids",
+    "room_type_ids",
+    "property_type_ids",
+    "max_minimum_nights",
+}
+
+
+@pytest.mark.parametrize("move", EVERY_MOVE, ids=lambda move: move.constraint)
+def test_a_big_count_wins_unless_the_move_changes_the_request(move: Relaxation) -> None:
+    price, rating = MoveBound(field="max_price"), MoveBound(field="min_rating")
+    modest = option(rating if move == price else price, 3)
+    big = option(move, 5_000)
+
+    expected = modest if move.constraint in CHANGES_THE_REQUEST else big
+    assert choose([modest, big], matches=2) == expected
+
+
 @pytest.mark.parametrize("matches", [0, 3])
 def test_the_area_is_given_up_when_nothing_else_adds_a_listing(matches: int) -> None:
     options = [

@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import pairwise
 from typing import Any
 
@@ -42,7 +42,7 @@ from scout.graph.trace import LookupNames, redact_for_posting, render_trace, run
 from scout.llm.fake_backend import FakeBackend
 from scout.llm.usage import UsageAccumulator
 from scout.retrieval.filters import Filters, NearFilter
-from scout.retrieval.search import Candidate, Lookups, RetrievalError, SearchResult
+from scout.retrieval.search import BranchRun, Candidate, Lookups, RetrievalError, SearchResult
 from scout.tools import base, counts
 from scout.tools.counts import CountResult
 from scout.tools.search import MAX_SEARCH_LIMIT
@@ -103,7 +103,15 @@ class Corpus:
         self.searched.append(filters)
         self.limits.append(limit)
         ranked = sorted(self.matching(filters), key=lambda c: c.distance)
-        return search_result(filters, ranked[:limit], limit=limit)
+        found = search_result(filters, ranked[:limit], limit=limit)
+        # One branch per neighbourhood asked for, as the real search fans out.
+        areas = filters.neighbourhood_ids
+        branches = tuple(
+            BranchRun(branch={"neighbourhood_ids": area}, rows=0, latency_ms=1.0) for area in areas
+        )
+        if len(areas) < 2:
+            return found
+        return replace(found, attempt=replace(found.attempt, branches=branches))
 
     @contextmanager
     def read_transaction(self) -> Iterator[Any]:
@@ -248,6 +256,22 @@ def test_the_filter_that_opens_up_the_most_is_the_one_loosened() -> None:
     assert step.reason == (
         "dropped amenities [Dedicated workspace] (matching listings: 2 before, 12 after)"
     )
+
+
+def test_each_relaxation_records_the_counts_either_side_of_it() -> None:
+    """Every round, not only the first: a later round starts from the last one's count."""
+    corpus = Corpus(listings_up_to([110.0, 130.0, 150.0, 170.0, 190.0]))
+
+    final = run(
+        Filters(max_price=100, min_rating=4.9, min_reviews=50),
+        corpus,
+        settings(max_relaxations=5, thin_result_threshold=10),
+    )
+
+    recorded = [(step.matches_before, step.matches_after) for step in final["relaxations"]]
+    assert recorded == [(0, 1), (1, 1), (1, 2), (2, 2), (2, 3)]
+    matching = [len(corpus.matching(filters)) for filters in corpus.searched]
+    assert recorded == list(pairwise(matching))
 
 
 def test_the_area_goes_if_the_price_was_moved_last_time() -> None:
@@ -456,6 +480,22 @@ def test_a_query_out_of_time_stops_counting_and_searches_no_more(
     assert final["explanation"].endswith("and the time allowed for a query ran out.")
 
 
+@pytest.mark.parametrize(
+    ("parse_ms", "counted"), [(59_000.0, 0), (57_000.0, 2)], ids=["none left", "two seconds left"]
+)
+def test_the_time_parse_took_is_on_the_same_clock(
+    parse_ms: float, counted: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The search takes the next second; the counts get what is left of sixty."""
+    monkeypatch.setattr(base, "elapsed_ms", lambda since: 1_000.0)
+    corpus = Corpus(nothing)
+
+    final = run(IMPOSSIBLE, corpus, settings(query_timeout_s=60.0), parse_ms=parse_ms)
+
+    assert len(corpus.counted) == counted
+    assert final["stop_reason"] == "timeout"
+
+
 def test_time_that_runs_out_on_the_last_count_does_not_buy_another_search(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -546,6 +586,17 @@ def test_the_queries_a_run_made_are_read_from_its_record() -> None:
 
     made = database_queries(final["attempts"], final["tool_calls"])
     assert made == len(corpus.searched) + len(corpus.counted)
+
+
+def test_a_search_of_several_areas_is_a_query_for_each() -> None:
+    corpus = Corpus(nothing)
+
+    final = run(Filters(neighbourhood_ids=(1, 2, 3), max_price=100), corpus)
+
+    # Two searches of three areas, then, once the area was given up, two of one.
+    assert [len(attempt.branches) for attempt in final["attempts"]] == [3, 3, 1, 1]
+    assert len(corpus.counted) == 5
+    assert database_queries(final["attempts"], final["tool_calls"]) == 8 + 5
 
 
 def test_the_trace_and_the_json_take_a_fixed_run_as_they_are() -> None:
