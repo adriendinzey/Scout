@@ -78,8 +78,8 @@ in semantic_query too, where they still help ranking.
 - An amenity that is not in the amenity vocabulary is an unsupported constraint, \
 and belongs in semantic_query as well.
 - A contradictory request is parsed as written. "A cheap luxury cottage under £40" \
-is max_price 40, and cheap and luxury stay in the semantic query. Do not resolve \
-the contradiction; the search reports what it finds.
+is max_price 40, and all of "cheap luxury cottage" stays in the semantic query. Do \
+not resolve the contradiction; the search reports what it finds.
 
 semantic_query
 - A short phrase describing the place wanted, in the user's terms, without any \

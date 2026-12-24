@@ -540,8 +540,8 @@ def unmet_asks(output: ParseOutput) -> tuple[UnsupportedConstraint, ...]:
     checks have to agree with it. The semantic query must say all of it, which
     keeps "cosy and free in June" in the report. And it must not look like a name,
     which keeps "near the Thames": a named place is in the semantic query as well,
-    so the first check cannot tell. A missing amenity labelled a quality is the
-    case neither catches.
+    so the first check cannot tell. Neither catches a missing amenity labelled a
+    quality, or a place whose name is one word or typed in lower case.
     """
     said = _content_words(output.semantic_query)
     unmet: list[UnsupportedConstraint] = []

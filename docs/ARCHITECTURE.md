@@ -58,9 +58,10 @@ Three readings of a request are fixed, so that every query is read the same way:
 - **A quality is ranked on, not reported as unsupported.** "Cosy" and "near the
   water" have no column, but the semantic query searches on them. The model labels
   each unsupported ask with its kind, and the code leaves out one labelled a
-  quality when the semantic query already says all of it and it holds no name. A
-  missing amenity mislabelled as a quality would still be left out: it is ranked on,
-  but the user is not told there is no filter for it.
+  quality when the semantic query already says all of it and it does not look like
+  a name. A wrong label can still hide a missing amenity, or a place typed in lower
+  case or named in one word: it is ranked on, but the user is not told that Scout
+  has no filter for it.
 - **A purpose is not a request for an amenity.** "With a newborn" does not require
   a crib. A pet is the exception, since a listing that refuses pets cannot be
   booked for one. The model lists what a purpose suggests in a field of its own,
