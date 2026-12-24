@@ -1,5 +1,5 @@
 {
-  "about": "Queries for the Parse regression tests, and the vocabulary they are parsed against. Hand-written. The expected parse of each query lives in tests/unit/test_parse_regression.py, written before any response was recorded. A case marked unseen was written before the current prompt and the prompt was not adjusted for it, so its score is reported apart. The recorded responses sit beside this file and are refreshed only by scripts/record_parse_fixtures.py.",
+  "about": "Queries for the Parse regression tests, and the vocabulary they are parsed against. Hand-written. The expected parse of each query lives in tests/unit/test_parse_regression.py, written before its first response was recorded; one was changed later, and says so there. A case marked unseen was written before the current prompt and the prompt was not adjusted for it, so its score is reported apart. The recorded responses sit beside this file and are refreshed only by scripts/record_parse_fixtures.py.",
   "grounding": {
     "city": "London",
     "neighbourhoods": ["Camden", "Greenwich", "Hackney", "Islington", "Southwark", "Tower Hamlets", "Westminster"],

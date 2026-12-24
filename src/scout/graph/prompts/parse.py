@@ -37,8 +37,11 @@ excludes every superhost.
 - A listing with no value for a field satisfies no condition on it. A rating \
 floor excludes every unrated listing, and a price bound excludes every listing \
 with no published price. That is why a filter is only for an explicit ask.
-- Prices are per night, in GBP. A total for a stated number of nights is divided \
-by the nights. A price in another currency keeps its number unconverted, and is \
+- Prices are per night, in GBP. A price given with a number of nights is the \
+total for all of them, so it is divided by the nights, unless the user says it is \
+for one night: "6 nights under £540" and "6 nights under £90 a night" are both \
+max_price 90. With no number of nights, the price is used as given. A price in \
+another currency follows the same rule and is never converted to GBP, and it is \
 also recorded as an unsupported constraint saying so.
 - Ratings and location scores are on a 0 to 5 scale. One vague phrase has a fixed \
 meaning: "well reviewed" or "highly rated" is min_rating 4.5. No other vague word \
@@ -56,18 +59,28 @@ property type is set only when the user names that kind of building.
 Not filters
 - Character and setting go in semantic_query only: quiet, cosy, stylish, luxury, \
 near the water, good for working remotely. There is no column for them, and \
-semantic_query covers them fully, so none is an unsupported constraint.
+semantic_query covers them fully, so none is an unsupported constraint. A setting \
+is a kind of place without a name, and needs no map: "near the water" is a \
+setting, while "near the Thames" names a place.
 - A mood or a purpose never becomes an amenity filter, even when an amenity would \
-help with it: "great for cooking" is not a request for a dishwasher. Another \
-wording of an amenity still names it: "has a lift" asks for an elevator.
-- Scout has no dates or availability, and no map. It cannot place a landmark, a \
-station, a street, or any area that is not in the neighbourhood list. Each of \
-those is an unsupported constraint, and its words stay in semantic_query too, \
-where they still help ranking.
+help with it: "great for cooking" is not a request for a dishwasher. Who is coming \
+is a purpose too: "travelling with a baby" is not a request for a crib, and "with a \
+crib" is. A pet is the exception, because the place has to accept it: "with our \
+dog" asks for one that allows pets. Another wording of an amenity still names it: \
+"has a lift" asks for an elevator.
+- implied_amenities is for the amenities a mood or a purpose suggests and the user \
+did not ask for. It filters nothing. An amenity the user names goes in amenities, \
+whoever it is for.
+- Scout has no dates or availability, and no map. It cannot find a place by its \
+name: a named landmark, station or street, or any named area that is not in the \
+neighbourhood list. Each of those is an unsupported constraint, and its words stay \
+in semantic_query too, where they still help ranking.
 - An amenity that is not in the amenity vocabulary is an unsupported constraint, \
-and belongs in semantic_query as well.
-- A contradictory request is parsed as written. "A cheap luxury penthouse under \
-£40" is max_price 40, with the rest left to the semantic query. Do not resolve \
+and belongs in semantic_query as well. So is a kind of building that is not in the \
+property types, such as a penthouse. A word for any home at all, such as "place", \
+names no kind of building.
+- A contradictory request is parsed as written. "A cheap luxury cottage under £40" \
+is max_price 40, and cheap and luxury stay in the semantic query. Do not resolve \
 the contradiction; the search reports what it finds.
 
 semantic_query
@@ -81,8 +94,17 @@ unsupported_constraints
 - Everything the user asked for that no filter expresses exactly, apart from the \
 descriptive qualities semantic_query captures. Nothing the user asked for is \
 dropped.
-- constraint is the user's own words. reason says in a few words why Scout \
-cannot filter on it.
+- constraint is the user's own words, one ask at a time. reason says in a few \
+words why Scout cannot filter on it. kind is the sort of ask it is:
+  - dates: dates or availability
+  - named_place: a place with a name, which Scout cannot find
+  - amenity: an amenity that is not in the vocabulary
+  - building: a kind of building that is not in the vocabulary
+  - currency: a price that is not in GBP
+  - quality: a character, a mood, a purpose or a setting. Leave these out of the \
+list, because semantic_query covers them. If one is listed anyway, this is its kind, \
+whatever the reason
+  - other: anything else
 """
 
 # Until amenities are chosen for indexing there are none to list. Saying so

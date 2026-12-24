@@ -1,7 +1,7 @@
 """The Parse node: one request in, a validated and grounded filter set out.
 
 Parse is deliberately not agentic. It makes one schema-constrained call, and
-nothing it returns goes anywhere until it has passed two checks:
+nothing it returns goes anywhere until it has passed three checks:
 
 1. **Validation.** The body is validated into :class:`ParseOutput` and then into
    :class:`~scout.retrieval.filters.Filters` itself, so a rating of 7 or a price
@@ -13,6 +13,12 @@ nothing it returns goes anywhere until it has passed two checks:
    the database actually holds. A neighbourhood or amenity that is not there is
    a hallucination: it is moved to ``unsupported_constraints``, recorded in
    ``ungrounded``, and never reaches SQL.
+3. **Sorting asks from suggestions.** The prompt says a quality ("cosy", "near
+   the water") is never an unmet ask, and that a purpose ("with a newborn")
+   never becomes an amenity filter. Told only in words, the model still did
+   both, so it also has to say which is which in the answer, and the code acts on
+   that: an ask it labels a quality is not reported as unmet when the semantic
+   query covers it, and an amenity it lists as implied filters nothing.
 
 The model works in names, never lookup ids. Ids are an artefact of load order;
 names are what "wifi" or "Hackney" can be mapped onto, and the schema enumerates
@@ -32,7 +38,7 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 import psycopg
 from psycopg.rows import TupleRow
@@ -84,15 +90,15 @@ PARSE_EFFORT: Final[Effort] = "low"
 #: The ceiling on one parse call's output, thinking included. The answer is one
 #: small JSON object with every filter written out, most of them null: a large
 #: realistic parse of a London request is about 1,700 characters, and one setting
-#: every filter and naming every neighbourhood, room type, property type and
-#: amenity is about 4,000. Even at a pessimistic two characters a token that is
-#: under half the budget, so more than 2,000 tokens are left for thinking at
-#: `low` effort, where the model often skips it. Measured on the thirteen recorded
-#: parses: 178 to 736 output tokens, thinking included, and two of the thirteen
-#: thought at all. A call that runs out stops with `max_tokens`, which raises, is
-#: priced, and is not retried, so too small a budget fails loudly rather than
-#: truncating.
-PARSE_MAX_TOKENS: Final = 4096
+#: every filter, naming every neighbourhood, room type, property type and amenity,
+#: and listing a dozen unsupported asks is about 4,500. Even at a pessimistic two
+#: characters a token that is under half the budget, so more than 2,000 tokens
+#: are left for thinking at `low` effort, where the model often skips it.
+#: Measured on the thirteen recorded parses: 178 to 736 output tokens, thinking
+#: included, and two of the thirteen thought at all. A call that runs out stops
+#: with `max_tokens`, which raises, is priced, and is not retried, so too small a
+#: budget fails loudly rather than truncating.
+PARSE_MAX_TOKENS: Final = 4608
 
 _CONNECT_TIMEOUT_S: Final = 5
 
@@ -269,11 +275,34 @@ def _schema_without_description(schema: JsonDict) -> None:
 class UnsupportedConstraint(BaseModel):
     """Something the user asked for that no filter can express."""
 
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    constraint: str
+    reason: str
+
+
+#: The sorts of ask the model can call unsupported, in the prompt's order. Only
+#: "quality" changes what Parse does. The rest are there so that a quality is
+#: picked over real alternatives rather than offered as the only label.
+UnsupportedKind = Literal[
+    "dates", "named_place", "amenity", "building", "currency", "quality", "other"
+]
+
+
+class ReportedConstraint(BaseModel):
+    """An unsupported ask as the model writes it, labelled with the sort it is.
+
+    ``kind`` comes before ``reason`` because the model writes the fields in this
+    order: the label is chosen from the user's words, not to suit a reason
+    already given. An answer without one is kept and reported, never dropped.
+    """
+
     model_config = ConfigDict(
         extra="forbid", frozen=True, json_schema_extra=_schema_without_description
     )
 
     constraint: str
+    kind: UnsupportedKind = "other"
     reason: str
 
 
@@ -297,7 +326,12 @@ class ParseOutput(NamedFilters):
     # omitted list of unsupported asks is indistinguishable from the model
     # having forgotten to say.
     semantic_query: str
-    unsupported_constraints: tuple[UnsupportedConstraint, ...]
+    unsupported_constraints: tuple[ReportedConstraint, ...]
+
+    #: Amenities the request suggests but does not ask for. Nothing reads them:
+    #: the field exists so the model has somewhere other than ``amenities`` to
+    #: put "a newborn, so a crib". A name in both was asked for, and filters.
+    implied_amenities: tuple[str, ...] = ()
 
     @field_validator("semantic_query")
     @classmethod
@@ -319,6 +353,10 @@ def response_schema(grounding: Grounding) -> dict[str, Any]:
     the response format invalidates the prompt cache just as editing the system
     prompt does. A vocabulary that is empty drops its field altogether, because
     an empty enum is a schema no value can satisfy.
+
+    The model writes the fields in the order they are listed here, so
+    ``implied_amenities`` is moved to just before ``amenities``: what a purpose
+    suggests is written down before the model says what was asked for.
     """
     schema = ParseOutput.model_json_schema()
     for definition in (schema, *schema.get("$defs", {}).values()):
@@ -332,14 +370,34 @@ def response_schema(grounding: Grounding) -> dict[str, Any]:
             field_schema.pop("title", None)
             field_schema.pop("default", None)
 
-    restrict_to_vocabulary(schema["properties"], grounding)
+    properties = schema["properties"]
+    restrict_to_vocabulary(properties, grounding)
+    implied = properties.pop("implied_amenities")
+    if "amenities" in properties:
+        names = properties["amenities"]["items"]
+        schema["properties"] = _with_field_before(
+            properties, "amenities", "implied_amenities", {**implied, "items": names}
+        )
     # Every field is required, and an unconstrained filter is written as null.
     # The API compiles the schema into a grammar whose size roughly doubles with
     # each field that may be left out, and it refused the sixteen filters as
     # optional ("Schema is too complex"). Required, it accepts them at once.
     # `ParseOutput` itself still reads a missing filter as unconstrained.
-    schema["required"] = list(schema["properties"])
+    for definition in (schema, *schema.get("$defs", {}).values()):
+        definition["required"] = list(definition["properties"])
     return schema
+
+
+def _with_field_before(
+    properties: Mapping[str, Any], before: str, name: str, field: Any
+) -> dict[str, Any]:
+    """``properties`` with one more field, placed just ahead of ``before``."""
+    ordered: dict[str, Any] = {}
+    for existing, existing_field in properties.items():
+        if existing == before:
+            ordered[name] = field
+        ordered[existing] = existing_field
+    return ordered
 
 
 def build_request(query: str, grounding: Grounding, *, model: str) -> LlmRequest:
@@ -417,7 +475,8 @@ class ParseResult:
 
     filters: Filters
     semantic_query: str
-    #: The model's own unsupported asks, then any name grounding rejected.
+    #: The model's own unsupported asks, without the qualities the semantic query
+    #: covers, then any name grounding rejected.
     unsupported_constraints: tuple[UnsupportedConstraint, ...]
     ungrounded: tuple[UngroundedValue, ...]
     #: Every call in order, the accepted one last, each with its raw output.
@@ -428,8 +487,9 @@ def ground(body: Mapping[str, Any], grounding: Grounding) -> ParseResult:
     """Validate a response body and convert it into ``Filters``.
 
     Names the vocabulary lacks are dropped from the filters and reported, never
-    passed on. Pure: no I/O, so every path is unit-testable. The result carries
-    no attempts; :func:`parse_query` adds them.
+    passed on. A quality the semantic query covers is not reported as unsupported
+    (see :func:`unmet_asks`). Pure: no I/O, so every path is unit-testable.
+    The result carries no attempts; :func:`parse_query` adds them.
 
     Raises:
         ValidationError: if the body does not match :class:`ParseOutput`, or
@@ -440,11 +500,14 @@ def ground(body: Mapping[str, Any], grounding: Grounding) -> ParseResult:
     # is one hallucination rather than two in the evaluation's count.
     resolved = resolve_names(output, grounding)
     ungrounded = tuple(UngroundedValue(item.field, item.value) for item in resolved.unknown)
+    # Before the rejected names are added, so that a name mentioned only in a
+    # quality that is no longer reported still gets reported itself.
+    reported = unmet_asks(output)
 
     moved = tuple(
         UnsupportedConstraint(constraint=item.value, reason=_UNGROUNDED_REASONS[item.field])
         for item in ungrounded
-        if not _already_reported(item.value, output.unsupported_constraints)
+        if not _already_reported(item.value, reported)
     )
     if ungrounded:
         logger.warning(
@@ -457,9 +520,40 @@ def ground(body: Mapping[str, Any], grounding: Grounding) -> ParseResult:
     return ParseResult(
         filters=resolved.filters,
         semantic_query=output.semantic_query,
-        unsupported_constraints=(*output.unsupported_constraints, *moved),
+        unsupported_constraints=(*reported, *moved),
         ungrounded=ungrounded,
     )
+
+
+#: Words that say nothing about the place, so their absence from the semantic
+#: query does not mean a quality is missing from it.
+_FILLER: Final = frozenset(
+    {"a", "an", "and", "at", "for", "in", "is", "of", "on", "or"}
+    | {"place", "somewhere", "that", "the", "to", "with"}
+)
+
+
+def unmet_asks(output: ParseOutput) -> tuple[UnsupportedConstraint, ...]:
+    """The model's unsupported asks, without the qualities Scout does search on.
+
+    A quality has no filter, but it is not unmet: the semantic query ranks by it,
+    and reporting it would tell the user that Scout ignored something it used.
+    The label alone is not enough to leave one out, because then a wrong label
+    would hide a real ask. The semantic query has to say it too, so "cosy and
+    free in June" stays in the report however it is labelled.
+    """
+    said = _content_words(output.semantic_query)
+    unmet: list[UnsupportedConstraint] = []
+    for item in output.unsupported_constraints:
+        if item.kind == "quality" and _content_words(item.constraint) <= said:
+            logger.info("parse reported a quality the search covers: %r", item.constraint)
+            continue
+        unmet.append(UnsupportedConstraint(constraint=item.constraint, reason=item.reason))
+    return tuple(unmet)
+
+
+def _content_words(text: str) -> set[str]:
+    return set(re.findall(r"\w+", text.casefold())) - _FILLER
 
 
 def _already_reported(name: str, reported: Iterable[UnsupportedConstraint]) -> bool:

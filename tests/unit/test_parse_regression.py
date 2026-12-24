@@ -1,8 +1,11 @@
 """Parse regression: real Claude answers, recorded once, checked on every push.
 
 Each query in ``tests/fixtures/parse/cases.json`` has an expected parse below,
-written by hand before any response was recorded. Recording first and asserting
-afterwards would only prove the model is consistent, not that it is right.
+written by hand before its first response was recorded. Recording first and
+asserting afterwards would only prove the model is consistent, not that it is
+right. One expectation was changed later, and not to match an answer:
+``dates_and_landmark`` now follows the owner's decision on what a price for a
+stay means.
 
 The first recording showed mistakes the checks let through, so they were made
 stricter before the second: a number a filter carries may not be said again in
@@ -582,6 +585,11 @@ def test_every_query_has_an_expectation_and_a_recording() -> None:
 
 def test_a_known_miss_names_a_real_query() -> None:
     assert set(KNOWN_MISSES) <= set(QUERIES)
+
+
+def test_enough_queries_are_unseen_to_score_the_prompt_on() -> None:
+    """Without them, a prompt fitted to the queries it was adjusted for looks perfect."""
+    assert len(UNSEEN) >= 6
 
 
 def test_every_expected_name_is_in_the_fixture_vocabulary() -> None:
