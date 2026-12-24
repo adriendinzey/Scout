@@ -76,8 +76,9 @@ _STOP_REASONS: frozenset[str] = frozenset(get_args(StopReason))
 # of the agent loop cannot interrupt a blocked socket, so the ceiling has to sit
 # on the client itself. It is for one try, and it is fixed: a longer
 # `query_timeout_s` does not raise it, so an answer that takes longer than this
-# is cut off however much time the query has. A caller that knows how long its
-# query has left sets `LlmRequest.timeout_s` as well, for the whole call.
+# is cut off even when the query has plenty of time left. (The one exception is
+# in `_try_timeout_s`.) A caller that knows how long its query has left sets
+# `LlmRequest.timeout_s` as well, for the whole call.
 DEFAULT_TIMEOUT_S = 30.0
 DEFAULT_MAX_RETRIES = 1
 
@@ -94,6 +95,12 @@ _FIRST_RETRY_WAIT_S = 0.5
 # left after the wait, a retry would only turn the API's own error into a
 # timeout, and spend the last of the query's time doing it.
 _WORTH_TRYING_S = 5.0
+
+# How far past its timeout a try is allowed for. The timeout is on the socket, so
+# connecting comes on top of it, and a try cut off at the ceiling ends a little
+# after it. Without this allowance that little could leave too short a time to
+# retry in, and a call that hung would fail with seconds of the query to spare.
+_OVERRUN_S = 1.0
 _MIN_TRY_S = 0.001
 
 
@@ -195,7 +202,7 @@ class AnthropicBackend:
         )
 
     def _try_timeout_s(self, left_s: float) -> float:
-        if left_s < self._timeout_s + _FIRST_RETRY_WAIT_S + _WORTH_TRYING_S:
+        if left_s < self._timeout_s + _OVERRUN_S + _FIRST_RETRY_WAIT_S + _WORTH_TRYING_S:
             # Never zero or less, which the client refuses rather than timing out.
             return max(_MIN_TRY_S, left_s)
         return self._timeout_s

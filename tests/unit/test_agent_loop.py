@@ -535,13 +535,14 @@ def test_the_model_call_and_the_database_are_given_only_the_time_that_is_left() 
     assert remaining_s() == 12.0
 
 
-def test_a_model_call_cut_off_by_the_query_s_clock_is_that_limit() -> None:
+@pytest.mark.parametrize("elapsed_s", [60.0, 58.6], ids=["on time", "a little early"])
+def test_a_model_call_cut_off_by_the_query_s_clock_is_that_limit(elapsed_s: float) -> None:
     clock = Clock()
 
     def hang(request: LlmRequest) -> FakeTurn:
         if len(backend.calls) == 1:
             return tool_use_turn("search_listings", search())
-        clock.at = 60.0
+        clock.at = elapsed_s
         return error_turn(LlmTimeoutError("the call timed out"))
 
     backend = FakeBackend(router=hang)

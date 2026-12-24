@@ -43,7 +43,7 @@ This is the state of `main` on 2026-12-24. Anything that is not ticked here is a
 | Ranking, review citations, and the Answer node | ⬜ M4 | Nothing yet |
 | The evaluation harness, and every number in the [Evaluation](#evaluation) section | ⬜ M5 | Nothing yet |
 
-1,873 tests pass in total, made up of 1,630 unit tests and 243 integration tests against the Compose database. One more unit test is an expected failure, kept visible on purpose: of 21 hand-written queries recorded against the real model, 20 met their expectation. The other gets every filter right but repeats "two bedrooms" in the words it ranks by. Eight of the 21 were new to the prompt, and 7 of those 8 met theirs ([details](docs/EVALUATION.md#prompt-regression-runs-in-ci)). Both `ruff` and `mypy --strict` are clean. The commands that are not implemented exit non-zero and name the milestone they land in, rather than printing nothing and returning 0.
+1,905 tests pass in total, made up of 1,662 unit tests and 243 integration tests against the Compose database. One more unit test is an expected failure, kept visible on purpose: of 21 hand-written queries recorded against the real model, 20 met their expectation. The other gets every filter right but repeats "two bedrooms" in the words it ranks by. Eight of the 21 were new to the prompt, and 7 of those 8 met theirs ([details](docs/EVALUATION.md#prompt-regression-runs-in-ci)). Both `ruff` and `mypy --strict` are clean. The commands that are not implemented exit non-zero and name the milestone they land in, rather than printing nothing and returning 0.
 
 ## Why this exists
 

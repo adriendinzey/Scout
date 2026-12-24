@@ -806,13 +806,18 @@ class TimedClient:
     """A client on a clock of its own: each try takes a while, then answers or fails.
 
     ``tries`` is each try's outcome and how long it would take. One that would
-    outlast the timeout it is given times out instead, as a real one does.
+    outlast the timeout it is given times out instead, as a real one does, and
+    ``overrun_s`` late: the timeout is on the socket, and connecting comes on top.
     """
 
     def __init__(
-        self, monkeypatch: pytest.MonkeyPatch, *tries: tuple[SdkMessage | Exception, float]
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        *tries: tuple[SdkMessage | Exception, float],
+        overrun_s: float = 0.0,
     ) -> None:
         self.now = 0.0
+        self.overrun_s = overrun_s
         self.tries = list(tries)
         self.timeouts: list[float] = []
         self.sdk_retries: list[int] = []
@@ -831,7 +836,7 @@ class TimedClient:
         self.timeouts.append(timeout)
         outcome, takes = self.tries.pop(0)
         if takes > timeout:
-            self.now += timeout
+            self.now += timeout + self.overrun_s
             raise anthropic.APITimeoutError(request=cast(Any, None))
         self.now += takes
         if isinstance(outcome, Exception):
@@ -912,7 +917,7 @@ def test_a_wait_that_leaves_no_time_for_an_answer_is_not_waited(
     assert client.now == 0.0
 
 
-@pytest.mark.parametrize("left_s", [30.3, 35.4])
+@pytest.mark.parametrize("left_s", [30.3, 35.4, 36.4])
 def test_a_try_gets_the_time_past_the_ceiling_that_is_too_short_for_another(
     monkeypatch: pytest.MonkeyPatch, left_s: float
 ) -> None:
@@ -931,8 +936,24 @@ def test_a_try_gets_the_time_past_the_ceiling_that_is_too_short_for_another(
 def test_with_time_for_another_try_the_ceiling_holds(monkeypatch: pytest.MonkeyPatch) -> None:
     client = TimedClient(monkeypatch, (sdk_message(), 1_000.0), (sdk_message(), 5.0))
 
-    assert client.complete(timeout_s=36.0).text == "hi"
-    assert client.timeouts == [30.0, 5.5]
+    assert client.complete(timeout_s=37.0).text == "hi"
+    assert client.timeouts == [30.0, 6.5]
+
+
+@pytest.mark.parametrize("left_s", [29.9, 30.3, 35.4, 35.5, 35.8, 36.4, 36.5, 36.8, 40.0, 58.0])
+@pytest.mark.parametrize("overrun_s", [0.0, 0.3, 0.9])
+def test_a_call_that_hangs_never_gives_up_with_time_to_spare(
+    monkeypatch: pytest.MonkeyPatch, left_s: float, overrun_s: float
+) -> None:
+    """Whatever is left when it starts. A caller reads a timeout with time to spare
+    as the API failing, and the run would lose every listing it had found."""
+    hung = (sdk_message(), 1_000.0)
+    client = TimedClient(monkeypatch, hung, hung, overrun_s=overrun_s)
+
+    with pytest.raises(LlmTimeoutError):
+        client.complete(timeout_s=left_s)
+
+    assert client.now >= left_s - 1e-9
 
 
 def test_the_log_of_a_retry_carries_only_the_kind_of_failure(
