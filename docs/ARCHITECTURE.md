@@ -232,7 +232,9 @@ trace and into the answer's transparency section.
 `thin_result_threshold` rows come back, loosen one filter by **rule** and search
 again, at most `max_relaxations` times. Its searches and counts go through the
 same tools as the agent's, with the same 20-row cap on a search, the same
-guest-count floor and the same record of each call. Only the *decision* differs.
+guest-count floor and the same record of each call. Besides who decides, one limit
+differs: the agent stops at 10 tool calls, and this path is exempt from that
+budget, though its counts alone have a median of 10 on a thin request.
 
 It is not dead code, and it is not a fallback. It is the comparison that makes the
 evaluation mean something: does letting the model choose tools actually beat a

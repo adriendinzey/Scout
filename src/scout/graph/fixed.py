@@ -10,14 +10,20 @@ No model decides anything here. If a search comes back thin, the rules in
 :func:`next_step` picks the edge. Everything a step needs is on the state, so
 the loop is the graph's edges and nothing hides inside a node.
 
-**The comparison is only worth making if one thing differs.** So every search
+**The comparison is only worth making if little else differs.** So every search
 and every count goes through `scout.tools.call_tool`, as the agent's do: the
 same cap on a search, the same refusal to fit fewer guests, the same record of
-each call. What differs is who decides, and what deciding costs. The agent
-spends tokens; this spends database time, on one count per filter it could
+each call. What is meant to differ is who decides, and what deciding costs. The
+agent spends tokens; this spends database time, on one count per filter it could
 loosen. :func:`database_queries` reads that cost off the record.
 
-It does have two limits the agent does not:
+The two are not otherwise equal. This path has one advantage:
+
+* **It has no tool-call budget.** The agent stops at 10 calls. This path stops
+  at `max_relaxations`, and may count as many moves as there are before each:
+  on thin requests over London its counts alone had a median of 10.
+
+And two handicaps:
 
 * **It loosens one filter at a time, by a fixed step, and never the same one
   twice running.** Being hardcoded means this. When two filters block together,

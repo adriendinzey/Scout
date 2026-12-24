@@ -43,7 +43,7 @@ This is the state of `main` on 2026-12-03. Anything that is not ticked here is a
 | Ranking, review citations, and the Answer node | ⬜ M4 | Nothing yet |
 | The evaluation harness, and every number in the [Evaluation](#evaluation) section | ⬜ M5 | Nothing yet |
 
-1,835 tests pass in total, made up of 1,599 unit tests and 236 integration tests against the Compose database. Three more unit tests are expected failures, kept visible on purpose: of 13 hand-written queries recorded against the real model, 10 met their expectation. One reads "for 2 nights in June, under £200" as a total, one reports "near the water" as something Scout cannot search for, and one turns "ideal for a first trip with a newborn" into a required crib and reports "calm, grown-up place" as unsupported. Both `ruff` and `mypy --strict` are clean. The commands that are not implemented exit non-zero and name the milestone they land in, rather than printing nothing and returning 0.
+1,855 tests pass in total, made up of 1,619 unit tests and 236 integration tests against the Compose database. Three more unit tests are expected failures, kept visible on purpose: of 13 hand-written queries recorded against the real model, 10 met their expectation. One reads "for 2 nights in June, under £200" as a total, one reports "near the water" as something Scout cannot search for, and one turns "ideal for a first trip with a newborn" into a required crib and reports "calm, grown-up place" as unsupported. Both `ruff` and `mypy --strict` are clean. The commands that are not implemented exit non-zero and name the milestone they land in, rather than printing nothing and returning 0.
 
 ## Why this exists
 
@@ -88,7 +88,7 @@ Each of these limits will be implemented as a pure function with a test that fai
 
 ### The baseline, `--mode fixed`
 
-`--mode fixed` is the hardcoded path. It searches, and if fewer than five results come back it loosens one filter by rule and searches again, at most three times. The rule is to loosen whichever filter opens up the most listings, but to give up the area, the kind of place or the length of stay only when no other permitted move would help. It exists so that the question of whether letting the model choose tools beats a hardcoded path can be answered with measurements instead of argument. Both modes share the retrieval code, the guardrails and the trace shape, so the only thing that differs between them is the decision. If `fixed` wins on quality and costs less, then this README will say so.
+`--mode fixed` is the hardcoded path. It searches, and if fewer than five results come back it loosens one filter by rule and searches again, at most three times. The rule is to loosen whichever filter opens up the most listings, but to give up the area, the kind of place or the length of stay only when no other permitted move would help. It exists so that the question of whether letting the model choose tools beats a hardcoded path can be answered with measurements instead of argument. Both modes share the retrieval code, the guardrails and the trace shape, so what differs between them is the decision, and one limit: the baseline is exempt from the 10-tool-call budget, and on a thin request its counts alone have a median of 10. If `fixed` wins on quality and costs less, then this README will say so.
 
 A sample trace, showing the agent calling `count_matches` and then searching again with different filters, goes here once M3 lands and there is a real one to paste.
 

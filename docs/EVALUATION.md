@@ -81,7 +81,10 @@ impressions of it:
   described or not worth its schema tokens.
 - **How runs end:** Claude finished · tool-call limit · search limit · cost
   ceiling · timeout · error. A healthy distribution is mostly "finished"; a large
-  limit share means the limits are doing the model's job for it.
+  limit share means the limits are doing the model's job for it. "Finished" does
+  not mean enough was found: the agent can decide to stop with too little, and
+  fixed mode finishes when its rules leave nothing to loosen. So runs that
+  finished with fewer than 5 results are reported separately, for both modes.
 - **Invalid tool arguments** — rate of calls rejected by the input model or by the
   guest-count rule, before and after the model's self-correction.
 - **Repeated identical calls** — rate of calls served from the repeat cache.
@@ -106,6 +109,15 @@ Fixed mode spends database time where the agent spends tokens: before each
 relaxation, one exact count per filter it could loosen. So queries per run are
 reported beside the table as well, read from each run's recorded attempts (one
 query per branch of a search) and tool calls (one per count).
+
+Two differences other than who decides bear on the result, one in each direction:
+
+- Fixed mode is exempt from the agent's 10-tool-call budget, and on a thin request
+  its counts alone have a median of 10.
+- Fixed mode gives up the area, the kind of place or the length of stay only as a
+  last resort, which lowers its "share ending with ≥ 5 results" and so favours the
+  agent on that column: in a check on 150 thin requests, 135 reached five matches
+  with the rule and 141 without it (`docs/ARCHITECTURE.md` § 2).
 
 ### Prompt regression (runs in CI)
 
