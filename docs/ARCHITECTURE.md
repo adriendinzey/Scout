@@ -950,6 +950,45 @@ disagree on any key.
 | `attempts[].null_excluding_columns` | Nullable columns a condition was applied to. Listings with no value were excluded |
 | `attempts[].cold` | This attempt's first scan decoded the index on its connection. Compare latencies only between attempts that agree |
 | `candidates[].distance` | Cosine distance to the semantic query, where smaller is closer. `null` in any other candidate field means the source did not publish the value |
-| `tool_calls`, `stop_reason` | `[]` and `null` until the agent loop lands. The element shape of `tool_calls` is defined then |
-| `redacted` | `false` here. With `--redact`, `true`, and the document is built from the allowlist `POSTABLE` in `src/scout/graph/trace.py`. Each candidate keeps only its rank (its position), distance and the fields a filter tests. Each tool call keeps its tool name and the arguments named in the filter vocabulary, with their values as the agent wrote them. Coordinates and every attempt's and tool call's search text are left out (Parse's is kept as `parse.semantic_query`), as is any key, at any depth, that the allowlist does not name. A list item it cannot keep stays as `null`, so positions hold. It keeps the same `schema_version` and is that shape *minus* what was left out, so a consumer checks `redacted` before relying on a field |
+| `tool_calls`, `stop_reason` | `[]` and `null` in every run today, because no mode makes tool calls yet. The element shape is below |
+| `redacted` | `false` here. With `--redact`, `true`, and the document is built from the allowlist `POSTABLE` in `src/scout/graph/trace.py`. Each candidate keeps only its rank (its position), distance and the fields a filter tests. Each tool call keeps its tool name, the arguments named in the filter vocabulary with their values as they ran, the numbers that came back, and the kind of any mistake. Coordinates and every attempt's and tool call's search text are left out (Parse's is kept as `parse.semantic_query`), as is any key, at any depth, that the allowlist does not name. A list item it cannot keep stays as `null`, so positions hold. It keeps the same `schema_version` and is that shape *minus* what was left out, so a consumer checks `redacted` before relying on a field |
 | `usage` | Every priced call, then the totals. All counts come from the API response, never from an estimate, and `output_tokens` includes any thinking. A call's `model` is the one the API says served it. For an alias such as `claude-haiku-4-5` that is the dated snapshot. `claude-haiku-5-5` has no dated snapshot. The figures in the example show the shape of a call that read Parse's prefix from the cache, priced at Haiku 5.5's rates. They are not a recorded run. Costs are printed as Python floats, so small ones appear in exponent form |
+
+##### One tool call
+
+Both modes record a tool call through one function, `ToolCall.from_outcome` in
+`src/scout/graph/state.py`, so the evaluation reads the same shape from either.
+Here is a count that ran, then a search that was refused:
+
+```json
+[
+  {
+    "name": "count_matches",
+    "arguments": {"max_price": 150.0, "min_accommodates": 2, "neighbourhoods": ["Hackney"]},
+    "result": {"count": 57},
+    "error": null,
+    "latency_ms": 41.7,
+    "repeated": false,
+    "turn": 1
+  },
+  {
+    "name": "search_listings",
+    "arguments": null,
+    "result": null,
+    "error": {"code": "unknown_name", "fields": ["neighbourhoods"]},
+    "latency_ms": 0.3,
+    "repeated": false,
+    "turn": 2
+  }
+]
+```
+
+| Key | Meaning |
+|---|---|
+| `name` | The tool, or `<unknown tool>` for one that is not offered |
+| `arguments` | The arguments as they ran: validated, every name checked against the vocabulary, in canonical form. `null` for a refused call, whose arguments may hold a value no record should keep |
+| `result` | Counts and measurements only, never a listing's name or id or a review's text. `search_listings` gives `returned` and `limit`, `count_matches` gives `count`, `field_stats` gives `matches`, `non_null`, `min`, `median` and `max`, `get_listing` gives `amenities` (how many it lists), and `get_reviews` gives `returned` and `stored`. `null` for a refused call. A search's full record is in `attempts` |
+| `error` | `null` for a call that ran. Otherwise the refusal's code and the arguments at fault (§ 2). The refusal's message is left out, because it can quote what the model sent |
+| `latency_ms` | `0` for a repeated call, which ran nothing |
+| `repeated` | `true` when an identical earlier call answered this one, so nothing ran |
+| `turn` | Which of the agent's model turns asked for the call, from 1. `null` for a call no model asked for |

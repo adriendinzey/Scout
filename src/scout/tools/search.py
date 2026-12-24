@@ -19,6 +19,7 @@ from scout.retrieval.filters import Filters
 from scout.retrieval.search import Candidate, SearchResult
 from scout.retrieval.vocabulary import NamedFilters
 from scout.tools.base import (
+    ResultSummary,
     Tool,
     ToolArguments,
     ToolContext,
@@ -217,6 +218,9 @@ class SearchListingsResult:
         if note is not None:
             body["note"] = note
         return body
+
+    def summary(self) -> ResultSummary:
+        return {"returned": self.search.attempt.rows, "limit": self.search.attempt.limit}
 
 
 # --- The tool --------------------------------------------------------------------
