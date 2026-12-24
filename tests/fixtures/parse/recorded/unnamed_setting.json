@@ -1,0 +1,30 @@
+{
+  "query": "A bright place by a canal with leafy streets around it, for 3 people",
+  "calls": [
+    {
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "A bright place by a canal with leafy streets around it, for 3 people"
+            }
+          ]
+        }
+      ],
+      "response": {
+        "model": "claude-haiku-5-5",
+        "stop_reason": "end_turn",
+        "text": "{\"neighbourhoods\":[],\"room_types\":[],\"property_types\":[],\"min_price\":null,\"max_price\":null,\"min_accommodates\":3,\"min_bedrooms\":null,\"min_beds\":null,\"min_bathrooms\":null,\"max_minimum_nights\":null,\"min_rating\":null,\"min_location_score\":null,\"min_reviews\":null,\"instant_bookable\":null,\"host_is_superhost\":null,\"implied_amenities\":[],\"amenities\":[],\"semantic_query\":\"a bright place by a canal with leafy streets around it\",\"unsupported_constraints\":[]}",
+        "usage": {
+          "input_tokens": 28,
+          "output_tokens": 195,
+          "cache_read_tokens": 3595,
+          "cache_write_tokens": 0
+        },
+        "thinking_blocks": 0
+      }
+    }
+  ]
+}
