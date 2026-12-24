@@ -19,7 +19,7 @@ writing to them, rather than by reshaping a state every consumer reads.
 from __future__ import annotations
 
 import operator
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, Required, Self, TypedDict
 
@@ -27,7 +27,7 @@ from scout.config import Settings
 from scout.graph.parse import Grounding, ParseResult
 from scout.llm.backend import LlmBackend
 from scout.llm.usage import UsageAccumulator
-from scout.retrieval.search import Attempt, Candidate
+from scout.retrieval.search import Attempt, Candidate, SearchResult
 from scout.tools import ListingSource, ResultSummary, ToolErrorCode, ToolOutcome
 
 #: Why a run's loop ended. Anything but ``finished`` is a limit or a failure,
@@ -96,6 +96,32 @@ class ToolCall:
         )
 
 
+def gather_candidates(searches: Sequence[SearchResult]) -> tuple[Candidate, ...]:
+    """Every distinct listing ``searches``, in the order they ran, returned. Nothing is cut.
+
+    A listing found more than once is kept as the later search returned it.
+
+    The order is deterministic and claims no more than it knows. A candidate's
+    distance is to the text of the search that found it, so distances compare
+    only when every search used the same text; then the closest come first, with
+    ties broken on listing id. Otherwise the latest search's listings come first,
+    in the order it ranked them, then those only an earlier search found, the
+    most recent first. Ranking what was gathered is a later step's.
+    """
+    gathered: dict[int, Candidate] = {}
+    for search in reversed(searches):
+        for candidate in search.candidates:
+            gathered.setdefault(candidate.id, candidate)
+    if searched_one_text(search.attempt for search in searches):
+        return tuple(sorted(gathered.values(), key=lambda found: (found.distance, found.id)))
+    return tuple(gathered.values())
+
+
+def searched_one_text(attempts: Iterable[Attempt]) -> bool:
+    """Whether every search ranked by the same text, so their distances compare."""
+    return len({attempt.semantic_query for attempt in attempts}) <= 1
+
+
 class ScoutState(TypedDict, total=False):
     """One run of the graph. Only ``query`` is supplied; the nodes write the rest.
 
@@ -109,7 +135,11 @@ class ScoutState(TypedDict, total=False):
     parsed: ParseResult
     #: Wall-clock time Parse took, retries included.
     parse_ms: float
-    #: The latest search's candidates, ranked. Empty is a result, not a failure.
+    #: Every distinct listing the run's searches returned, not only the latest
+    #: search's: a loosened search returns the closest few of a larger set, so a
+    #: listing that met the request as asked can drop out of it. See
+    #: :func:`gather_candidates` for the order. A listing the agent only opened
+    #: is not one. Empty is a result, not a failure.
     candidates: tuple[Candidate, ...]
     #: Every search, in order, with its real per-branch counts and latencies.
     attempts: Annotated[list[Attempt], operator.add]

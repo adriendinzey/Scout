@@ -390,6 +390,36 @@ def test_a_full_candidate_pool_is_not_presented_as_a_count_of_matches() -> None:
     assert "so more may match" in text
 
 
+def test_only_a_search_that_filled_its_limit_says_more_may_match() -> None:
+    """Candidates come from every search, so their number says nothing about one."""
+    gathered = tuple(candidate(i, 0.5 + i / 100) for i in range(1, 26))
+    short = render_trace(
+        run(
+            candidates=gathered,
+            attempts=(attempt(rows=20, limit=20), attempt(rows=12, limit=20)),
+        ),
+        NAMES,
+    )
+    full = render_trace(
+        run(
+            candidates=gathered,
+            attempts=(attempt(rows=12, limit=20), attempt(rows=20, limit=20)),
+        ),
+        NAMES,
+    )
+
+    assert "25 listings, closest first. Showing 10" in short
+    assert "25 listings, closest first. 20 is the most one search returns" in full
+
+
+def test_searches_for_different_things_are_not_called_closest_first() -> None:
+    text = render_trace(
+        run(attempts=(attempt(rows=3), attempt(rows=3, semantic_query="flat by a park"))), NAMES
+    )
+
+    assert line_starting(text, "Results:") == "Results:     3 listings, the latest search's first."
+
+
 def test_no_match_is_reported_as_a_result() -> None:
     text = render_trace(run(candidates=(), attempts=(attempt(rows=0),)), NAMES)
 

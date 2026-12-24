@@ -31,7 +31,7 @@ from typing import Any, Final, Literal
 
 from scout import __version__
 from scout.graph.parse import Grounding
-from scout.graph.state import RunResult, ToolCall
+from scout.graph.state import RunResult, ToolCall, searched_one_text
 from scout.retrieval.filters import Filters
 from scout.retrieval.search import Attempt, BranchRun, Candidate
 
@@ -250,8 +250,10 @@ def _render_results(
         # the traversal a few matches short, so zero rows is not proof of none.
         return _labelled("Results:", f"the search returned no listings{caveat}")
 
-    summary = f"{_plural(len(candidates), 'listing')}, closest first."
-    if last is not None and len(candidates) >= last.limit:
+    order = "closest first" if searched_one_text(attempts) else "the latest search's first"
+    summary = f"{_plural(len(candidates), 'listing')}, {order}."
+    # The search's own count: the candidates may come from several searches.
+    if last is not None and last.rows >= last.limit:
         # A full pool is the search's ceiling, not a count of what matches.
         summary += f" {last.limit} is the most one search returns, so more may match."
     if len(candidates) > SHOWN_CANDIDATES:
