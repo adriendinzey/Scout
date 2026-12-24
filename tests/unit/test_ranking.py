@@ -106,12 +106,12 @@ def test_a_rating_moves_from_the_average_towards_itself_as_reviews_accumulate() 
 def test_equal_ratings_fall_to_the_more_reviewed_then_the_closer_then_the_id() -> None:
     average = {"rating": PRIOR_RATING}  # weighs the same at any review count
     assert order(
-        listing(1, 0.300, **average, number_of_reviews=5),
+        listing(9, 0.300, **average, number_of_reviews=5),  # the closest, and the highest id
         listing(2, 0.310, **average, number_of_reviews=50),
         listing(3, 0.305, **average, number_of_reviews=5),
         listing(5, 0.305, **average, number_of_reviews=5),
         listing(4, 0.305, **average, number_of_reviews=5),
-    ) == [2, 1, 3, 4, 5]
+    ) == [2, 9, 3, 4, 5]
 
 
 # ------------------------------------------------------- what was asked for first --

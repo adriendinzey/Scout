@@ -345,7 +345,7 @@ def test_an_encoder_failure_while_measuring_raises_before_the_database() -> None
 
 
 def test_a_database_failure_while_measuring_raises_with_context() -> None:
-    with pytest.raises(RetrievalError, match="could not measure 2 listings against 'quiet'"):
+    with pytest.raises(RetrievalError, match=r"could not measure 2 listing\(s\) against 'quiet'"):
         retriever(pool=DeadPool()).measure([1, 2, 1], Filters(), "quiet")
 
 

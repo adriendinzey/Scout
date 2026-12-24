@@ -583,7 +583,7 @@ class Retriever:
                 rows = conn.execute(statement, params).fetchall()
         except psycopg.Error as exc:
             raise RetrievalError(
-                f"could not measure {len(wanted)} listings against {semantic_query!r}: {exc}"
+                f"could not measure {len(wanted)} listing(s) against {semantic_query!r}: {exc}"
             ) from exc
         measured = {
             int(listing_id): Measurement(distance=distance, meets_request=meets_request)

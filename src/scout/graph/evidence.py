@@ -5,8 +5,9 @@ Two steps between the last search and the prose, and no model in either.
 against the request rather than against whichever search found it.
 `fetch_evidence` reads the reviews of the few listings an answer will consider.
 
-What comes back is the whole of what an answer can draw on. A listing or a review
-that is not in it was never fetched, so citing one is a mistake code can catch.
+What comes back is the whole of what an answer may draw on, so a citation of
+anything else is a mistake code can catch. That includes things the run did see:
+a listing ranked too low to be passed on, or a review only the agent read.
 """
 
 from __future__ import annotations

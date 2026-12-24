@@ -316,10 +316,10 @@ Notable changes to Scout. Format loosely follows
   satisfies Parse's own filters. Listings that meet the request come first, then
   the closer ones. Listings within 0.02 of the closest of them count as equally
   close, and a rating weighed by its review count settles those, so one five-star
-  review does not beat 4.9 from two hundred. `fetch_evidence` adds up to three of each listing's newest
-  reviews, names removed. A failed read, or a listing gone since it was found,
-  raises rather than shortening the list. No model is involved, and nothing calls
-  either yet: the Answer node will.
+  review does not beat 4.9 from two hundred. `fetch_evidence` adds up to three of
+  each listing's newest reviews, through the scrubber `get_reviews` uses. A failed
+  read, or a listing gone since it was found, raises rather than shortening the
+  list. No model is involved, and nothing calls either yet: the Answer node will.
 
 ### Changed
 

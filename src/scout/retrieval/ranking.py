@@ -38,9 +38,11 @@ TIE_DISTANCE: Final = 0.02
 #: this rating.
 #:
 #: Three in four London listings with a single review are rated 5.0, so on the
-#: raw rating one kind guest outranks 4.9 from two hundred. Fitting how ratings
-#: spread at each review count put a listing's own rating level with the
-#: corpus's at 28 to 42 reviews, around a mean of 4.74. Belongs to the snapshot.
+#: raw rating one kind guest outranks 4.9 from two hundred. How ratings spread at
+#: each review count says how many reviews a listing's own rating is worth: 28 to
+#: 42 when the fit is weighted by review count, 36 to 154 when it is not and
+#: single-review ratings dominate it. 30 is a judgement near the low end, around
+#: a fitted mean of 4.74. Belongs to the snapshot.
 PRIOR_REVIEWS: Final = 30
 PRIOR_RATING: Final = 4.74
 

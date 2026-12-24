@@ -432,8 +432,9 @@ The order, in `scout.retrieval.ranking`:
 3. **Within a tie, the better rating, weighed by its reviews.** Three in four
    listings with a single review are rated 5.0, so the raw rating would favour the
    least evidence. A rating is averaged with 30 reviews at 4.74 before it is
-   compared, a weight and a mean fitted to the snapshot. An unrated listing counts
-   as average: unknown is not zero. What is left falls to the review count, the
+   compared. The mean is fitted to the snapshot. The weight is a judgement: a fit
+   weighted by review count gave 28 to 42 reviews, and an unweighted one 36 to 154.
+   An unrated listing counts as average: unknown is not zero. What is left falls to the review count, the
    distance, then the id.
 
 Both constants belong to this embedding model and this snapshot. They come from

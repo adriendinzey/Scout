@@ -46,7 +46,7 @@ from scout.data.migrate import apply_migrations
 from scout.graph.evidence import fetch_evidence, rank_candidates
 from scout.graph.parse import Grounding, ParseResult, load_grounding
 from scout.retrieval import search as search_module
-from scout.retrieval.filters import Filters
+from scout.retrieval.filters import Filters, NearFilter
 from scout.retrieval.pool import Pool, open_pool
 from scout.retrieval.query import RetrievalQuery, filters_to_sql
 from scout.retrieval.search import Lookups, RetrievalError, Retriever, float4_value
@@ -67,6 +67,9 @@ NEIGHBOURHOODS = ("Northside", "Harbour", "Old Town", "Riverside")
 ROOM_TYPES = ("Entire home/apt", "Private room")
 PROPERTY_TYPES = ("Entire rental unit", "Loft")
 PETS = "Pets allowed"
+#: Another spelling of the same amenity: the column is set and the array does not
+#: hold the canonical name, as on many real listings.
+OTHER_PETS = "Dogs and cats welcome"
 UNINDEXED = "Wifi"
 
 SETTINGS = Settings(  # type: ignore[call-arg]
@@ -194,7 +197,8 @@ def _insert_listings(conn: Connection) -> None:
                (g * 7) %% 60,
                NULL,
                g %% 3 = 1,
-               CASE WHEN g %% 5 = 0 THEN ARRAY[%(unindexed)s, %(pets)s, 'Bathtub']
+               CASE WHEN g %% 10 = 0 THEN ARRAY[%(unindexed)s, %(pets)s, 'Bathtub']
+                    WHEN g %% 10 = 5 THEN ARRAY[%(unindexed)s, %(other_pets)s]
                     ELSE ARRAY[%(unindexed)s] END,
                g %% 5 = 0,
                (SELECT array_agg(
@@ -210,6 +214,7 @@ def _insert_listings(conn: Connection) -> None:
             "properties": list(PROPERTY_TYPES),
             "unindexed": UNINDEXED,
             "pets": PETS,
+            "other_pets": OTHER_PETS,
             "dims": DIMS,
             "listings": LISTINGS,
         },
@@ -307,7 +312,14 @@ def _unlimited_search_ids(
     branch, with the limit lifted past the table and index scans forbidden so
     each is an exact scan: nothing is lost to `ef_search` or to the graph.
     """
-    filters = resolve_names(NamedFilters.model_validate(arguments), vocabulary).filters
+    return _ids_matching(
+        conn,
+        retriever,
+        resolve_names(NamedFilters.model_validate(arguments), vocabulary).filters,
+    )
+
+
+def _ids_matching(conn: Connection, retriever: Retriever, filters: Filters) -> set[int]:
     plan = filters_to_sql(
         filters,
         indexed_amenities=retriever.lookups.indexed_amenities,
@@ -649,6 +661,17 @@ def test_get_reviews_refuses_an_id_that_does_not_exist(tools: ToolContext) -> No
 # ------------------------------------------- ranking, and what may be cited --
 
 
+class _OneConnectionPool:
+    """A pool that hands out the one connection the test controls."""
+
+    def __init__(self, conn: Connection) -> None:
+        self._conn = conn
+
+    @contextmanager
+    def connection(self) -> Iterator[Connection]:
+        yield self._conn
+
+
 @pytest.mark.parametrize("arguments", list(COUNTED.values()), ids=list(COUNTED))
 def test_a_listing_meets_the_request_exactly_when_an_unlimited_search_would_match_it(
     corpus: Connection, retriever: Retriever, vocabulary: Grounding, arguments: dict[str, Any]
@@ -659,6 +682,47 @@ def test_a_listing_meets_the_request_exactly_when_an_unlimited_search_would_matc
     assert len(measured) == LISTINGS
     meets = {listing_id for listing_id, found in measured.items() if found.meets_request}
     assert meets == _unlimited_search_ids(corpus, retriever, vocabulary, arguments)
+
+
+@pytest.mark.parametrize(
+    "filters",
+    [
+        Filters(amenities=(OTHER_PETS,)),
+        Filters(near=NearFilter(latitude=51.5, longitude=-0.3, radius_km=8)),
+        Filters(amenities=(OTHER_PETS,), max_price=200, min_rating=4.2),
+    ],
+    ids=["an amenity with no column", "a radius", "an amenity with no column, and bounds"],
+)
+def test_filters_no_tool_argument_expresses_agree_with_a_search_too(
+    corpus: Connection, retriever: Retriever, filters: Filters
+) -> None:
+    measured = retriever.measure(range(1, LISTINGS + 1), filters, "flat")
+    meets = {listing_id for listing_id, found in measured.items() if found.meets_request}
+    assert meets == _ids_matching(corpus, retriever, filters)
+    assert 0 < len(meets) < LISTINGS
+
+
+def test_measuring_that_outlasts_the_query_budget_raises(
+    corpus: Connection, retriever: Retriever
+) -> None:
+    """Held up by a lock, as a reload would hold it. `lock_timeout` only keeps a
+    measurement with no time limit of its own from hanging the suite."""
+    with (
+        psycopg.connect(_conninfo(), connect_timeout=5) as reload,
+        psycopg.connect(_conninfo(), connect_timeout=5, autocommit=True) as conn,
+    ):
+        conn.execute("SET lock_timeout = '5s'")
+        reload.execute("LOCK TABLE listings IN ACCESS EXCLUSIVE MODE")
+        impatient = Retriever(
+            _OneConnectionPool(conn),  # type: ignore[arg-type]
+            UnitEncoder(),
+            settings=SETTINGS.model_copy(update={"query_timeout_s": 0.2}),
+            lookups=retriever.lookups,
+        )
+        with pytest.raises(RetrievalError, match="could not measure 1 listing") as info:
+            impatient.measure([1], Filters(), "flat")
+        reload.rollback()
+    assert isinstance(info.value.__cause__, psycopg.errors.QueryCanceled)
 
 
 def test_a_measured_distance_is_the_one_a_search_reports_for_the_same_text(
@@ -680,17 +744,6 @@ def test_more_listings_than_ef_search_can_be_measured(retriever: Retriever) -> N
 def test_a_listing_that_is_gone_raises_rather_than_going_unmeasured(retriever: Retriever) -> None:
     with pytest.raises(RetrievalError, match=rf"1 of the listings .*first: {LISTINGS + 1}"):
         retriever.measure([1, LISTINGS + 1], Filters(), "flat")
-
-
-class _OneConnectionPool:
-    """A pool that hands out the one connection the test controls."""
-
-    def __init__(self, conn: Connection) -> None:
-        self._conn = conn
-
-    @contextmanager
-    def connection(self) -> Iterator[Connection]:
-        yield self._conn
 
 
 def test_a_listing_with_no_embedding_raises_rather_than_going_unmeasured(
