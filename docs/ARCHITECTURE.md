@@ -243,10 +243,10 @@ a single search, for the "does the loop help at all" control.
 The path is built (`src/scout/graph/fixed.py`, with its rules in
 `relaxation.py`), but `scout ask` does not run it yet.
 
-**What it may loosen.** Every filter but two, so that it has no fewer moves than
-the agent. `min_accommodates` is never loosened: no rule can name it, and the
-tools would refuse it. `near` is left out because no tool takes one and Parse
-never sets one, so there is no radius to widen.
+**What it may loosen.** Every filter but two, so that no filter the agent can
+loosen is out of its reach. `min_accommodates` is never loosened: no rule can name
+it, and the tools would refuse it. `near` is left out because no tool takes one
+and Parse never sets one, so there is no radius to widen.
 
 | Move | Filters | Step |
 |---|---|---|
@@ -290,19 +290,22 @@ Allowing repeats changed the result little: 134 of the 150 reached five.
 when the rules leave nothing to loosen, and `search_budget` when there was
 something to loosen but `max_relaxations` did not allow it. It records `timeout`
 when Parse and its tool calls have used up the query's wall clock, which it checks
-before every count and before searching again. It writes down what it changed and why it stopped. A database failure
-ends the run and is never read as a thin result.
+before every count and before searching again. It writes down what it changed and
+why it stopped. A database failure ends the run and is never read as a thin
+result.
 
 **What it costs.** No tokens after Parse, but before each relaxation a count for
 every move it could make, and one more for the request as asked before the first.
-In the same check a request needed a median of 10 counts
-and at most 25, at about 45 ms each. The evaluation has to report that next to
-the agent's tokens.
+In the same check a request needed a median of 10 counts and at most 25, at about
+45 ms each. The evaluation has to report that next to the agent's tokens.
 
-**What it cannot do.** It loosens one filter at a time, and it reacts to how few
-rows came back rather than why. When a search is thin because conditions were
-checked after the scan, the agent is told so and can search differently. This
-path loosens a filter either way.
+**What it cannot do.** The agent can move a bound by any amount, remove it, or
+change several filters at once. This path moves one filter one step. It is not
+offered "remove the price ceiling", because removing a bound always matches at
+least as many listings as moving it, so a rule that takes the biggest count would
+never do anything else. It also reacts to how few rows came back rather than why.
+When a search is thin because conditions were checked after the scan, the agent is
+told so and can search differently. This path loosens a filter either way.
 
 ## 3. The LLM boundary
 

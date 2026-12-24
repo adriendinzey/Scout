@@ -3,8 +3,8 @@
 Pure. A filter set and a history go in; what may be loosened, what loosening it
 produces, and which move to take come out. Counting is the caller's job.
 
-**The vocabulary covers every filter the agent could loosen.** A baseline with
-fewer moves than the agent would lose for a reason that has nothing to do with
+**The vocabulary covers every filter the agent could loosen.** A baseline that
+could not touch one of them would lose for a reason that has nothing to do with
 who decides. Two filters are left out:
 
 * ``min_accommodates``. A place that cannot fit the group is no answer. No move
@@ -14,7 +14,10 @@ who decides. Two filters are left out:
   because Scout has no gazetteer, and no tool takes it.
 
 **A move says what to loosen, never by how much.** The amount is a constant
-here, so a move cannot carry a surprising one. A floor stepped down to zero is
+here, so a move cannot carry a surprising one. Nor is there a move that removes a
+price or a rating outright: it would match at least as many listings as moving
+it, so a rule that takes the biggest count would always remove it, and the
+request's budget would never survive one thin search. A floor stepped to zero is
 cleared instead: ``min_bedrooms=0`` still excludes every listing that does not
 publish a bedroom count, and clearing it excludes none.
 """
