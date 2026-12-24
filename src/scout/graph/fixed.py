@@ -19,9 +19,11 @@ loosen. :func:`database_queries` reads that cost off the record.
 
 It does have two limits the agent does not:
 
-* **It loosens one filter at a time, by a fixed step.** Being hardcoded means
-  this. When two filters block together, each single count says "no gain", and
-  the path loosens them in a fixed order and hopes.
+* **It loosens one filter at a time, by a fixed step, and never the same one
+  twice running.** Being hardcoded means this. When two filters block together,
+  each single count says "no gain", and the path loosens them in a fixed order
+  and hopes. A request with one filter to loosen gets one step, and then ends
+  with relaxations unused.
 * **It reacts to how few listings came back, not to why.** A search can also be
   thin because conditions were checked after the ranked scan. The agent is told
   so and can search again differently. This path loosens a filter either way.
@@ -113,6 +115,12 @@ def is_thin(attempt: Attempt, threshold: int) -> bool:
     return attempt.rows < min(threshold, attempt.limit)
 
 
+def out_of_time(spent_ms: float, timeout_s: float) -> bool:
+    """Whether the query's wall clock is used up. Checked between calls: a call
+    already running is not interrupted, and has a statement timeout of its own."""
+    return spent_ms >= timeout_s * 1000
+
+
 # --- The nodes -------------------------------------------------------------------
 
 
@@ -146,10 +154,11 @@ def search_node(state: FixedState, runtime: Runtime[RunContext]) -> _SearchUpdat
 def check_node(state: FixedState, runtime: Runtime[RunContext]) -> _CheckUpdate:
     """Stop, or loosen the filter that opens up the most listings.
 
-    Stops with ``finished`` when the latest search returned enough, or when no
-    filter is left that the rules may loosen; ``search_budget`` when it is still
-    thin and `max_relaxations` allows no further search; ``timeout`` when the
-    query's time is spent. Each leaves an ``explanation`` of what was not satisfied.
+    Stops with ``finished`` when the latest search returned enough, or when the
+    rules leave nothing to loosen, budget or no budget; ``search_budget`` when
+    there was something to loosen and `max_relaxations` did not allow it;
+    ``timeout`` when the query's time is spent, part-way through counting
+    included. Each leaves an ``explanation`` of what was not satisfied.
 
     Raises:
         RetrievalError: if a count could not run. Never a count of 0, which
@@ -163,31 +172,24 @@ def check_node(state: FixedState, runtime: Runtime[RunContext]) -> _CheckUpdate:
 
     if not is_thin(state["attempts"][-1], settings.thin_result_threshold):
         return _stop("finished", None, state, grounding)
+    permitted = moves(filters, history)
+    if not permitted:
+        return _stop("finished", "there is nothing else it may loosen", state, grounding)
     if not may_relax(history, settings.max_relaxations):
         used = len(history)
         why = f"it had used every relaxation allowed ({used})" if used else "relaxing is turned off"
         return _stop("search_budget", why, state, grounding)
-    if _time_spent_ms(state) >= settings.query_timeout_s * 1000:
-        return _stop("timeout", "the time allowed for a query ran out", state, grounding)
-    permitted = moves(filters, history)
-    if not permitted:
-        return _stop("finished", "no filter is left that may be loosened", state, grounding)
 
-    context = _tool_context(state, runtime)
-    calls: list[ToolCall] = []
-
-    def count(candidate: Filters) -> int:
-        arguments = tool_arguments(candidate, grounding)
-        result, call = _call("count_matches", arguments, context, CountResult)
-        calls.append(call)
-        return result.count
-
-    # After the first relaxation this is the count that chose it.
-    matches = applied[-1].matches_after if applied else count(filters)
+    looser = [apply(move, filters) for move in permitted]
+    counts, calls = _count_each(looser if applied else [filters, *looser], state, runtime)
+    if counts is None:
+        stopped = _stop("timeout", "the time allowed for a query ran out", state, grounding)
+        return {**stopped, "tool_calls": calls}
+    # After the first relaxation, the count that chose it is what matches now.
+    matches = applied[-1].matches_after if applied else counts.pop(0)
     options = [
-        Option(relaxation=move, filters=looser, matches=count(looser))
-        for move in permitted
-        for looser in (apply(move, filters),)
+        Option(relaxation=move, filters=after, matches=count)
+        for move, after, count in zip(permitted, looser, counts, strict=True)
     ]
     chosen = choose(options, matches)
     change = describe_change(
@@ -261,6 +263,32 @@ def _call[ResultT](
     if not isinstance(outcome.result, expected):  # pragma: no cover - the registry's contract
         raise TypeError(f"{tool} returned {type(outcome.result).__name__}")
     return outcome.result, ToolCall.from_outcome(outcome)
+
+
+def _count_each(
+    filter_sets: Sequence[Filters], state: FixedState, runtime: Runtime[RunContext]
+) -> tuple[list[int] | None, list[ToolCall]]:
+    """How many listings match each filter set, and the record of every count made.
+
+    ``None`` for the counts if the query's time ran out before there was time
+    left to act on them.
+    """
+    services = runtime.context.services
+    context = _tool_context(state, runtime)
+    counts: list[int] = []
+    calls: list[ToolCall] = []
+    spent_ms = _time_spent_ms(state)
+    for filters in filter_sets:
+        if out_of_time(spent_ms, services.settings.query_timeout_s):
+            return None, calls
+        arguments = tool_arguments(filters, services.grounding)
+        result, call = _call("count_matches", arguments, context, CountResult)
+        counts.append(result.count)
+        calls.append(call)
+        spent_ms += call.latency_ms
+    if out_of_time(spent_ms, services.settings.query_timeout_s):
+        return None, calls
+    return counts, calls
 
 
 def _tool_context(state: FixedState, runtime: Runtime[RunContext]) -> ToolContext:

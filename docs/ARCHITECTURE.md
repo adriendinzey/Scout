@@ -268,9 +268,9 @@ every listing that does not publish the value.
 constraint loosened last time is never loosened again straight away, and each
 amenity is a constraint of its own. Four moves are last resorts: giving up the
 area, the room type or the property type, and lengthening the stay. They change
-what was asked for rather than how strictly, and are taken only when nothing else
-would add a listing. If no move adds one, two filters may be blocking together,
-so it loosens the first in a fixed order and tries again.
+what was asked for rather than how strictly, and are taken only when no other
+permitted move would add a listing. If no move adds one, two filters may be
+blocking together, so it loosens the first in a fixed order and tries again.
 
 That exception is a trade, not a free improvement. On 150 made-up requests that
 matched fewer than five London listings each, taking the biggest count every time
@@ -281,15 +281,21 @@ rating steps of 0.1 to 0.3 gave between 132 and 137. One 15% price step typicall
 matches 1.27 times as many listings, and one 0.2 rating step 1.23 times. These
 are read-only counts from one check on 2026-12-24, not the evaluation.
 
+Not loosening a constraint twice running has a cost too. A request with one filter
+to loosen gets one step and then ends, relaxations unused. And the area can go
+while a second price step would still have helped, which happened to 3 of the 150.
+Allowing repeats changed the result little: 134 of the 150 reached five.
+
 **How it ends.** It records `finished` when the latest search returned enough, or
-when no filter is left that it may loosen, and `search_budget` when results are
-still thin after `max_relaxations`. It records `timeout` when Parse and its tool
-calls have used up the query's wall clock, which it checks before each
-relaxation. It writes down what it changed and why it stopped. A database failure
+when the rules leave nothing to loosen, and `search_budget` when there was
+something to loosen but `max_relaxations` did not allow it. It records `timeout`
+when Parse and its tool calls have used up the query's wall clock, which it checks
+before every count and before searching again. It writes down what it changed and why it stopped. A database failure
 ends the run and is never read as a thin result.
 
-**What it costs.** No tokens after Parse, but a count for every filter it could
-loosen, in every round. In the same check a request needed a median of 10 counts
+**What it costs.** No tokens after Parse, but before each relaxation a count for
+every move it could make, and one more for the request as asked before the first.
+In the same check a request needed a median of 10 counts
 and at most 25, at about 45 ms each. The evaluation has to report that next to
 the agent's tokens.
 

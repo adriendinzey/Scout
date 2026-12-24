@@ -30,6 +30,7 @@ from scout.graph.fixed import (
     database_queries,
     is_thin,
     next_step,
+    out_of_time,
     search_node,
     tool_arguments,
     without_relaxing,
@@ -42,7 +43,7 @@ from scout.llm.fake_backend import FakeBackend
 from scout.llm.usage import UsageAccumulator
 from scout.retrieval.filters import Filters, NearFilter
 from scout.retrieval.search import Candidate, Lookups, RetrievalError, SearchResult
-from scout.tools import counts
+from scout.tools import base, counts
 from scout.tools.counts import CountResult
 from scout.tools.search import MAX_SEARCH_LIMIT
 from tests.unit.tool_fakes import LOOKUPS, VOCABULARY, FakeListings, candidate, search_result
@@ -249,6 +250,24 @@ def test_the_filter_that_opens_up_the_most_is_the_one_loosened() -> None:
     )
 
 
+def test_the_area_goes_if_the_price_was_moved_last_time() -> None:
+    """The cost of never loosening one constraint twice running, pinned so the
+    documentation of it stays true: a second price step would have been enough."""
+    hackney = [candidate(i, price_gbp=p) for i, p in enumerate((95, 110, 128, 129, 130), start=1)]
+    elsewhere = [candidate(i, price_gbp=90) for i in range(50, 90)]
+
+    def matching(filters: Filters) -> list[Candidate]:
+        stock = hackney if filters.neighbourhood_ids else [*hackney, *elsewhere]
+        return [c for c in stock if (c.price_gbp or 0) <= (filters.max_price or 0)]
+
+    final = run(Filters(max_price=100, neighbourhood_ids=(HACKNEY,)), Corpus(matching))
+
+    assert [step.relaxation.constraint for step in final["relaxations"]] == [
+        "max_price",
+        "neighbourhood_ids",
+    ]
+
+
 def test_every_reason_names_exactly_what_changed_between_two_searches() -> None:
     """The reason is read back against what was searched, field by field."""
     corpus = Corpus(nothing)
@@ -277,7 +296,7 @@ def test_the_latest_search_decides_whether_to_go_on_not_everything_gathered() ->
     assert len(final["candidates"]) == 6
     assert final["explanation"] == (
         "Found 6 listings in 2 searches. To find more, it raised max_price from £100 to £115. "
-        "The last search returned only 4, and no filter is left that may be loosened."
+        "The last search returned only 4, and there is nothing else it may loosen."
     )
 
 
@@ -370,14 +389,15 @@ def test_running_out_of_filters_to_loosen_still_ends_with_an_answer() -> None:
     assert final["candidates"] == ()
     assert final["explanation"] == (
         "Found 0 listings in 2 searches. To find more, it raised max_price from £100 to £115. "
-        "The last search returned only 0, and no filter is left that may be loosened."
+        "The last search returned only 0, and there is nothing else it may loosen."
     )
 
 
-def test_a_request_with_nothing_to_loosen_ends_after_one_search() -> None:
+@pytest.mark.parametrize("allowed", [0, 3])
+def test_a_request_with_nothing_to_loosen_was_not_stopped_by_the_budget(allowed: int) -> None:
     corpus = Corpus(nothing)
 
-    final = run(Filters(min_accommodates=2), corpus)
+    final = run(Filters(min_accommodates=2), corpus, settings(max_relaxations=allowed))
 
     assert len(corpus.searched) == 1
     assert corpus.counted == []
@@ -403,19 +423,50 @@ def test_filters_that_run_out_before_the_budget_end_the_run_too() -> None:
 
     assert len(final["relaxations"]) < 200
     assert final["stop_reason"] == "finished"
-    assert "no filter is left" in final["explanation"]
+    assert "nothing else it may loosen" in final["explanation"]
     assert final["relaxations"][-1].filters.min_accommodates == 4
 
 
-def test_a_query_out_of_time_loosens_nothing_more() -> None:
+@pytest.mark.parametrize(
+    ("spent_ms", "over"), [(0.0, False), (59_999.0, False), (60_000.0, True), (90_000.0, True)]
+)
+def test_the_clock_is_up_once_the_timeout_is_reached(spent_ms: float, over: bool) -> None:
+    assert out_of_time(spent_ms, timeout_s=60.0) is over
+
+
+@pytest.mark.parametrize(
+    ("timeout_s", "counted"),
+    [(1.5, 1), (5.0, 4), (1.0, 0)],
+    ids=["after one count", "part-way through", "before any"],
+)
+def test_a_query_out_of_time_stops_counting_and_searches_no_more(
+    timeout_s: float, counted: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every call takes a second here. Counts made before the clock ran out are recorded."""
+    monkeypatch.setattr(base, "elapsed_ms", lambda since: 1_000.0)
     corpus = Corpus(nothing)
 
-    final = run(IMPOSSIBLE, corpus, settings(query_timeout_s=5.0), parse_ms=5_000.0)
+    final = run(IMPOSSIBLE, corpus, settings(query_timeout_s=timeout_s))
 
     assert len(corpus.searched) == 1
-    assert corpus.counted == []
+    assert len(corpus.counted) == counted
+    assert len(final["tool_calls"]) == 1 + counted
+    assert final["relaxations"] == []
     assert final["stop_reason"] == "timeout"
     assert final["explanation"].endswith("and the time allowed for a query ran out.")
+
+
+def test_time_that_runs_out_on_the_last_count_does_not_buy_another_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(base, "elapsed_ms", lambda since: 1_000.0)
+    corpus = Corpus(nothing)
+
+    final = run(Filters(max_price=100), corpus, settings(query_timeout_s=3.0))
+
+    assert len(corpus.counted) == 2, "both the counts there were to make"
+    assert len(corpus.searched) == 1
+    assert final["stop_reason"] == "timeout"
 
 
 def test_no_relax_searches_exactly_once() -> None:

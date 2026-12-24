@@ -109,7 +109,7 @@ BATHROOM_STEP: Final = 0.5
 
 #: Moves that change *what* was asked for rather than how strictly: another
 #: area, another kind of place, a longer stay. Always counted, but taken only
-#: when nothing else would add a listing -- see :func:`choose`.
+#: when no other permitted move would add a listing -- see :func:`choose`.
 LAST_RESORT: Final[frozenset[str]] = frozenset(
     {"max_minimum_nights", "property_type_ids", "room_type_ids", "neighbourhood_ids"}
 )
@@ -168,7 +168,9 @@ def is_allowed(relaxation: Relaxation, history: Sequence[Relaxation], filters: F
 
     Not when the constraint is not set, not when the step would change nothing
     (15% more than £0 is £0), and never the constraint loosened last time: one
-    ceiling pushed up three times running is a different request.
+    ceiling pushed up three times running is a different request. That has a
+    price. The area can be given up while a second step on the price would
+    still have added a listing, because that step is not an option.
     """
     if history and history[-1].constraint == relaxation.constraint:
         return False
@@ -221,7 +223,7 @@ def choose(options: Sequence[Option], matches: int) -> Option:
     """The move that opens up the most listings.
 
     ``matches`` is how many the filters match as they stand. The last resorts
-    are considered only when no other move adds a listing. Compared on count
+    are considered only when no other option adds a listing. Compared on count
     alone they would always win -- all of London holds more than any one
     borough of it -- and every thin search in Hackney would stop being about
     Hackney before the price had moved at all.
