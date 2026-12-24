@@ -32,9 +32,10 @@ that already succeeded rather than returning them as if they were the answer.
 
 from __future__ import annotations
 
+import math
 import time
-from collections.abc import Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Final
@@ -61,6 +62,16 @@ from scout.retrieval.query import (
 
 class RetrievalError(RuntimeError):
     """A search could not be run. Never "no results": those are an empty tuple."""
+
+    @property
+    def timed_out(self) -> bool:
+        """Whether the database cancelled a statement, as it does at its time limit.
+
+        An operator can cancel one too, and the server reports both the same way.
+        True only when the cancellation is this error's direct cause, which is
+        how every read here and in the tools raises it.
+        """
+        return isinstance(self.__cause__, psycopg.errors.QueryCanceled)
 
 
 # --- What a search returns ---------------------------------------------------
@@ -337,11 +348,12 @@ def _candidate(row: Mapping[str, Any], lookups: Lookups) -> Candidate:
 # draws it next, and a session-level value someone else left behind -- an
 # EXPLAIN at a lower ef_search, say -- is overridden here rather than inherited.
 #
-# `statement_timeout` is a backstop, not the query's clock: no one statement may
-# run longer than the query's whole wall-clock budget, so a hung branch ends as
-# an error instead of blocking for ever. A search of several branches can still
-# outlast whatever is *left* of the budget; the loop that owns the clock has to
-# allow for that.
+# `statement_timeout` is a backstop: no one statement may run longer than the
+# query's whole wall-clock budget, so a hung branch ends as an error instead of
+# blocking for ever. On its own it is not the query's clock, because a search of
+# several branches can outlast whatever is *left* of the budget. A retriever
+# given a deadline (`Retriever.with_deadline`) sets it to the time left, again
+# before each branch.
 #
 # Custom plans, always. psycopg prepares a statement on the server after it has
 # run five times, and Postgres may then switch to a generic plan, planned
@@ -363,6 +375,9 @@ _SET_READ_LIMITS: Final = (
     "set_config('transaction_read_only', 'on', true)"
 )
 
+# A deadline moves while an attempt runs, so each branch sets the limit afresh.
+_SET_STATEMENT_TIMEOUT: Final = "SELECT set_config('statement_timeout', %s, true)"
+
 # Taken before the index is checked, and held until the attempt commits. A
 # reload's DROP INDEX needs an exclusive lock on the table, so from here on it
 # waits for this attempt instead of landing between the check and the first
@@ -378,6 +393,12 @@ _LOCK_LISTINGS: Final = sql.SQL("LOCK TABLE {} IN ACCESS SHARE MODE").format(
 # a new index in -- pays the decode on its next search. Weak, so a connection
 # the pool closes drops out.
 _DECODED_INDEX: WeakKeyDictionary[Connection, int] = WeakKeyDictionary()
+
+# The least time a checkout is given, however little the query has left. An idle
+# pool hands a connection over in about a millisecond, so this delays nothing;
+# without it a query on its last few milliseconds would fail as though the
+# database had gone, when its next statement would be cancelled as out of time.
+_MIN_CHECKOUT_S: Final = 1.0
 
 # Postgres refuses a statement_timeout above INT_MAX milliseconds, about 24.8
 # days; a longer budget is the same thing as that one.
@@ -409,12 +430,19 @@ class Retriever:
     """
 
     def __init__(
-        self, pool: Pool, encoder: Encoder, *, settings: Settings, lookups: Lookups
+        self,
+        pool: Pool,
+        encoder: Encoder,
+        *,
+        settings: Settings,
+        lookups: Lookups,
+        remaining_s: Callable[[], float] | None = None,
     ) -> None:
         self._pool = pool
         self._encoder = encoder
         self._settings = settings
         self._lookups = lookups
+        self._remaining_s = remaining_s
 
     @classmethod
     def from_pool(cls, pool: Pool, encoder: Encoder, *, settings: Settings) -> Retriever:
@@ -436,6 +464,40 @@ class Retriever:
             ) from exc
         return cls(pool, encoder, settings=settings, lookups=lookups)
 
+    def with_deadline(self, remaining_s: Callable[[], float]) -> Retriever:
+        """This retriever for one query, held to the time that query has left.
+
+        ``remaining_s`` is asked before waiting for a connection, as each
+        transaction starts, and again before each branch of a search. A
+        statement that outlasts the answer is cancelled by the database and
+        raises a `RetrievalError` whose ``timed_out`` is true. (Two statements
+        run in one `read_transaction` share the limit it started with, so the
+        second can end that much late.) A search that found no connection in
+        time raises too, with ``timed_out`` false: from here a pool that is
+        merely busy looks the same as a database that has gone away, and that
+        must not pass for a slow query.
+
+        The server enforces the limit, so a connection that goes silent is not
+        bounded by it. And ``timed_out`` says that a statement was cancelled,
+        not by whom, so a caller asks its own clock as well before calling that
+        the query's time running out.
+
+        For the search only. Work done once a run has ended, such as ranking or
+        fetching the reviews an answer cites, must use the original retriever:
+        after a timeout this one gives every statement a millisecond.
+
+        Embedding the query text is not interrupted. It takes milliseconds, and
+        the statements after it get what is left. Shares the pool, the encoder
+        and the lookups, so it costs nothing to make one per query.
+        """
+        return Retriever(
+            self._pool,
+            self._encoder,
+            settings=self._settings,
+            lookups=self._lookups,
+            remaining_s=remaining_s,
+        )
+
     @property
     def lookups(self) -> Lookups:
         """The lookup-table facts this retriever searches with, read at startup.
@@ -456,7 +518,7 @@ class Retriever:
         error raised inside propagates as `psycopg.Error`; the caller knows
         what it was reading, so the caller adds that context.
         """
-        with self._pool.connection() as conn, conn.transaction():
+        with self._connection() as conn, conn.transaction():
             conn.execute(_SET_READ_LIMITS, (self._statement_timeout_ms,))
             yield conn
 
@@ -481,8 +543,8 @@ class Retriever:
                 under-return an agent misreads as an over-constrained search.
             RetrievalError: if the query cannot be embedded, the Brindle index
                 is no longer on the table, one statement runs longer than the
-                query's whole wall-clock budget, or the database fails or
-                refuses any branch.
+                query's whole wall-clock budget (or, with a deadline, than what
+                is left of it), or the database fails or refuses any branch.
                 Nothing is returned in that case, including the rows of branches
                 that had already succeeded.
         """
@@ -551,11 +613,27 @@ class Retriever:
         return vector
 
     @property
+    def _budget_s(self) -> float:
+        """The longest anything may still take: what is left of the query, or all of it."""
+        whole = self._settings.query_timeout_s
+        return whole if self._remaining_s is None else min(whole, self._remaining_s())
+
+    @property
     def _statement_timeout_ms(self) -> str:
         # Clamped as a float, before rounding: an infinite budget is a valid
-        # setting, and `round(inf)` raises.
-        budget_ms = min(float(_MAX_STATEMENT_TIMEOUT_MS), self._settings.query_timeout_s * 1000)
-        return str(max(1, round(budget_ms)))
+        # setting, and `ceil(inf)` raises. Rounded up, so that rounding never
+        # takes time away; the server times the statement on its own clock, and
+        # can still cancel it a little early. Never 0, which Postgres reads as
+        # no limit at all.
+        budget_ms = min(float(_MAX_STATEMENT_TIMEOUT_MS), self._budget_s * 1000)
+        return str(max(1, math.ceil(budget_ms)))
+
+    def _connection(self) -> AbstractContextManager[Connection]:
+        """A pooled connection, waited for no longer than the query has left."""
+        if self._remaining_s is None:
+            return self._pool.connection()
+        wait_s = max(_MIN_CHECKOUT_S, min(self._pool.timeout, self._budget_s))
+        return self._pool.connection(timeout=wait_s)
 
     def _run(
         self, plan: QueryPlan, *, ef_search: int, semantic_query: str
@@ -567,7 +645,7 @@ class Retriever:
         results: list[_BranchRows] = []
         ready = False
         try:
-            with self._pool.connection() as conn, conn.transaction():
+            with self._connection() as conn, conn.transaction():
                 conn.execute(_SET_ATTEMPT_LIMITS, (str(ef_search), self._statement_timeout_ms))
                 conn.execute(_LOCK_LISTINGS)
                 index_oid = _require_brindle_index(
@@ -577,6 +655,8 @@ class Retriever:
                 cold = _DECODED_INDEX.get(conn) != index_oid
                 with conn.cursor(row_factory=dict_row) as cursor:
                     for query in plan.queries:
+                        if self._remaining_s is not None:
+                            cursor.execute(_SET_STATEMENT_TIMEOUT, (self._statement_timeout_ms,))
                         started = time.perf_counter()
                         rows = _fetch_branch(cursor, query)
                         # The first ranked scan paid the decode, whatever a

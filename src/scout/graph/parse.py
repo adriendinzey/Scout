@@ -35,7 +35,7 @@ from __future__ import annotations
 import functools
 import logging
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, Final, Literal
@@ -588,20 +588,23 @@ def parse_query(
     grounding: Grounding,
     settings: Settings,
     usage: UsageAccumulator,
+    remaining_s: Callable[[], float] | None = None,
 ) -> ParseResult:
     """Parse one natural-language request into grounded, validated filters.
 
     Makes at most :data:`MAX_ATTEMPTS` calls, each priced into ``usage`` --
     including the rejected ones, which are billed like any other. The model
-    comes from ``settings.model_parse``.
+    comes from ``settings.model_parse``. With ``remaining_s``, each call is held
+    to the time the query has left when it is made.
 
     Raises:
         ValueError: if ``query`` is blank. There is nothing to parse, and
             sending it would pay for a guess.
         ParseError: if both attempts produced a response that failed
             validation.
-        LlmApiError: if the call itself failed. The client has already applied
-            its own retry policy, so this one is not retried again here.
+        LlmApiError: if the call itself failed, or ran out of time. The client
+            has already applied its own retry policy, so this one is not retried
+            again here.
         LlmResponseError: if the model refused, or stopped before finishing
             -- out of tokens mid-answer or mid-thought, say. Each would recur
             on an identical retry, so neither is retried. A finished turn with
@@ -625,8 +628,9 @@ def parse_query(
                 problem,
             )
             request = with_feedback(first_request, raw_output=rejected.raw_output, problem=problem)
+        timeout_s = None if remaining_s is None else remaining_s()
         try:
-            response = backend.complete(request)
+            response = backend.complete(replace(request, timeout_s=timeout_s))
         except LlmSchemaError as exc:
             usage.record_failure(USAGE_LABEL, exc)
             attempts.append(ParseAttempt(raw_output=exc.raw_output, error=str(exc)))

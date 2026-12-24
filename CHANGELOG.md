@@ -311,6 +311,22 @@ Notable changes to Scout. Format loosely follows
   failure. Answers took 188 to 583 output tokens, thinking included, against the
   4,608 allowed.
 
+- **The agent loop, and the limits it runs inside.** A tool-use conversation in
+  which the model picks the next tool and pure functions decide what it may do:
+  10 tool calls, counted one by one however many a turn asks for; 4 searches; a
+  cost ceiling and a 60-second clock that both include Parse; and no identical
+  call run twice, in whatever order its arguments were written. The time that is
+  left is also set as the limit on each model call and each database statement,
+  since a check between steps cannot interrupt one. That is not a hard stop:
+  `docs/ARCHITECTURE.md` § 2 lists what can outlast it. However a run ends it hands on every
+  listing its searches found, the reason it stopped, the agent's closing words
+  if it gave any, and which of the request's filters those listings may not
+  meet. A failing API or database raises instead, unless it timed out with the
+  query's time about used up. Tool calls are recorded in one
+  shape for both search modes: validated arguments, results as numbers, and the
+  kind of any mistake, never its text. It is tested with a scripted model.
+  `scout ask` does not run it yet, and it has never called the real one.
+
 ### Changed
 
 - **A price given with a length of stay is read as the total for the stay**, and

@@ -70,6 +70,7 @@ def parse_node(state: ScoutState, runtime: Runtime[RunContext]) -> _ParseUpdate:
         grounding=services.grounding,
         settings=services.settings,
         usage=runtime.context.usage,
+        remaining_s=runtime.context.remaining_s,
     )
     return {"parsed": parsed, "parse_ms": _elapsed_ms(started)}
 
@@ -119,7 +120,8 @@ def run_query(
     elif usage.call_count:
         raise ValueError("a run needs a fresh usage accumulator; this one has calls recorded")
     started = time.perf_counter()
-    final = graph.invoke({"query": query}, context=RunContext(services=services, usage=usage))
+    context = RunContext(services=services, usage=usage, started=started)
+    final = graph.invoke({"query": query}, context=context)
     return RunResult(
         query=query,
         parsed=final["parsed"],

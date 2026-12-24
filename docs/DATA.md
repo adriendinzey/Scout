@@ -206,14 +206,16 @@ value of a shape the allowlist does not expect. Search text in an attempt or a
 tool call is left out too, because in the agent loop the agent writes it after
 reading titles (Parse's, which never sees a listing, is kept), and so is every
 coordinate: a `near` filter keeps only its radius. Values under a kept key are
-kept as written. A tool call's filter arguments are the agent's own, recorded
-before the tool grounds them against the vocabulary, so an agent that wrote a
-listing's name into a neighbourhood list would get it through. The agent loop,
-which does not exist yet, is therefore required to record each call's arguments
+kept as written. A tool call's filter arguments are the agent's own, so an agent
+that wrote a listing's name into a neighbourhood list would get it through if
+they were recorded as sent. They are not. Each call's arguments are recorded
 after the tool has validated and grounded them, and for a call the tool
-rejected, only which fields were invalid -- never the rejected values, nor the
-error's text, which can quote them. That closes the last path, and the loop must
-carry a test for it when it lands. The plain trace cannot fail closed the same
+refused, only the kind of mistake and which fields were at fault -- never the
+rejected values, nor the error's text, which can quote them. Of what a tool
+returned, the record keeps counts and measurements only. A test in
+`tests/unit/test_privacy_audit.py` runs an agent that reads a title and then
+tries to pass it on. The agent's closing explanation is its own words too, and
+is not in the JSON or the trace today. The plain trace cannot fail closed the same
 way, because it is drawn by code rather than built from the allowlist. With
 `--redact` it leaves out listing names and a `near` filter's point, and it
 prints no ids either way. A test renders it for a run carrying a title with a
