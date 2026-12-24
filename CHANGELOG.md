@@ -295,8 +295,8 @@ Notable changes to Scout. Format loosely follows
   and `get_listing` shows no description. Every read a tool makes beside a
   search is read-only and bounded by the query's statement timeout.
 
-- **Parse regression tests on recorded answers.** Thirteen queries, each with an
-  expectation written before any answer existed, replayed through the real Parse
+- **Parse regression tests on recorded answers.** Twenty-one queries, each with an
+  expectation written before it was first answered, replayed through the real Parse
   node on every push with no key, network or cost. A recording keeps the request
   it answered, taken from the one function that assembles the call, and the
   replay refuses any other, so an edit to the prompt, schema, effort, budget or
@@ -304,14 +304,20 @@ Notable changes to Scout. Format loosely follows
   `scripts/record_parse_fixtures.py` records them: an operator action that calls
   the paid API, starts with a canary and a cache check, refuses any backend or
   model but the real default, keeps what it paid for when it stops early, and
-  replaces the recordings as one directory. Two runs have been made, for
-  $0.0023 and $0.0027. Ten of thirteen answers met their expectation. The other
-  three are listed as known misses, with exactly what is wrong, and run as strict
-  expected failures. Answers took 178 to 736 output tokens, thinking included,
-  against the 4,096 allowed.
+  replaces the recordings as one directory. Three runs have been made, for
+  $0.0023, $0.0027 and $0.0045. Twenty of the 21 answers met their expectation,
+  counting 7 of the 8 queries the prompt was not adjusted for. The other is listed
+  as a known miss, with exactly what is wrong, and runs as a strict expected
+  failure. Answers took 188 to 583 output tokens, thinking included, against the
+  4,608 allowed.
 
 ### Changed
 
+- **A price given with a length of stay is read as the total for the stay**, and
+  divided by its nights, unless the request says it is nightly. "2 nights under
+  £200" searches up to £100 a night. The prompt had covered only a stated total.
+- Parse's output budget is 4,608 tokens instead of 4,096, because the answer has two
+  new fields and the largest one would have left less than 2,000 tokens to think in.
 - Eight runtime dependencies updated, `anthropic` to 2.14 among them, which sends
   Parse's name lists in a slightly shorter form.
 - `model_answer` defaults to Claude Haiku 5.5 instead of Claude Sonnet 5, so every
@@ -365,6 +371,12 @@ Notable changes to Scout. Format loosely follows
 
 ### Fixed
 
+- Parse turned a purpose into a required amenity ("a first trip with a newborn" into
+  a crib) and reported a quality as something Scout cannot search for ("near the
+  water"). The answer now has a field for amenities a request only suggests, which
+  never become filters, and a label on each unsupported ask, so that code can leave
+  out a quality the search does cover. A pet still asks for a place that allows
+  pets. On the same checks the thirteen older queries went from 11 met to 13.
 - Parse repeated in its semantic query numbers its filters already carried, turned
   some qualities into amenity filters, and reported others as unsupported. The
   prompt is clearer about all three, and a check now catches repeated numbers. On

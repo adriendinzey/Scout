@@ -312,13 +312,8 @@ EXPECTED: Final[dict[str, Expected]] = {
 #: fails outright on a stale or missing recording. Filled only from a real
 #: recording, never to make a run pass.
 KNOWN_MISSES: Final[dict[str, list[str]]] = {
-    # The prompt names it as a quality for semantic_query only.
-    "character_only": ["unexpected unsupported constraint 'near the water'"],
-    # A purpose became an amenity filter, and a mood was reported as unsupported.
-    "newborn_trip": [
-        "filters.amenities: expected (), got ('Crib',)",
-        "unexpected unsupported constraint 'Calm, grown-up place'",
-    ],
+    # The filters are right. The number of bedrooms is said again for ranking.
+    "named_station": ["semantic_query repeats 'two', which a filter carries"],
 }
 
 

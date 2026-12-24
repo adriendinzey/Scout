@@ -94,9 +94,9 @@ PARSE_EFFORT: Final[Effort] = "low"
 #: and listing a dozen unsupported asks is about 4,500. Even at a pessimistic two
 #: characters a token that is under half the budget, so more than 2,000 tokens
 #: are left for thinking at `low` effort, where the model often skips it.
-#: Measured on the thirteen recorded parses: 178 to 736 output tokens, thinking
-#: included, and two of the thirteen thought at all. A call that runs out stops
-#: with `max_tokens`, which raises, is priced, and is not retried, so too small a
+#: Measured on the 21 recorded parses: 188 to 583 output tokens, thinking
+#: included, and seven of the 21 thought at all. A call that runs out stops with
+#: `max_tokens`, which raises, is priced, and is not retried, so too small a
 #: budget fails loudly rather than truncating.
 PARSE_MAX_TOKENS: Final = 4608
 
