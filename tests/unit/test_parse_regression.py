@@ -7,8 +7,14 @@ afterwards would only prove the model is consistent, not that it is right.
 The first recording showed mistakes the checks let through, so they were made
 stricter before the second: a number a filter carries may not be said again in
 the semantic query, and more of the qualities asked for must be in it. The prompt
-was adjusted for those same mistakes. ``unseen_character`` and ``unseen_numbers``
-were added then, as queries it was not adjusted for.
+was adjusted for those same mistakes. ``newborn_trip`` and ``group_of_ten`` were
+added then, as queries it was not adjusted for.
+
+The second recording's three misses were then worked on in turn, ``newborn_trip``
+among them, so neither query counts as unseen any longer. Eight new ones do. They
+are marked ``unseen`` in ``cases.json``, were written with their expectations
+before that work began, and are scored apart: a prompt that only fixes the
+answers it was adjusted for has learned those answers and nothing else.
 
 The recorded answers are replayed through the real Parse node with the backend
 faked, so this runs in the unit suite with no key, no network and no cost.
@@ -100,6 +106,11 @@ def grounding_from(names: dict[str, Any]) -> Grounding:
 CASES: Final = load_cases()
 GROUNDING: Final = grounding_from(CASES["grounding"])
 QUERIES: Final[dict[str, str]] = {case["slug"]: case["query"] for case in CASES["cases"]}
+#: Queries the current prompt was not adjusted for. Once a miss among them has
+#: been worked on, a query is no longer unseen and its mark has to go.
+UNSEEN: Final[frozenset[str]] = frozenset(
+    case["slug"] for case in CASES["cases"] if case.get("unseen", False)
+)
 
 
 def ids(field_name: str, *names: str) -> tuple[int, ...]:
@@ -150,8 +161,11 @@ EXPECTED: Final[dict[str, Expected]] = {
     ),
     # A landmark and a date range: no filter for either. The length of the stay
     # is a filter, because a listing that insists on more nights cannot take it.
+    # £200 is for the two nights together: a price beside a length of stay is a
+    # total unless the user says it is nightly. That was decided by the project's
+    # owner after two recordings; until then this expected £200 a night.
     "dates_and_landmark": Expected(
-        Filters(max_price=200, max_minimum_nights=2),
+        Filters(max_price=100, max_minimum_nights=2),
         semantic_mentions=("quiet", "British Museum"),
         unsupported_mentions=("British Museum", "June"),
     ),
@@ -213,14 +227,12 @@ EXPECTED: Final[dict[str, Expected]] = {
         Filters(),
         semantic_mentions=("quiet", "cosy", "water", "remote"),
     ),
-    # Two queries the prompt was not adjusted for, added with the adjustment to
-    # show whether it reaches past the answers that prompted it. A newborn is a
-    # purpose, and does not ask for the Crib amenity.
-    "unseen_character": Expected(
+    # A newborn is a purpose, and does not ask for the Crib amenity.
+    "newborn_trip": Expected(
         Filters(neighbourhood_ids=ids("neighbourhoods", "Hackney")),
         semantic_mentions=("calm", "newborn"),
     ),
-    "unseen_numbers": Expected(
+    "group_of_ten": Expected(
         Filters(
             neighbourhood_ids=ids("neighbourhoods", "Greenwich"),
             min_accommodates=10,
@@ -228,6 +240,62 @@ EXPECTED: Final[dict[str, Expected]] = {
             max_price=400,
         ),
         semantic_mentions=("rustic",),
+    ),
+    # --- The unseen queries. Each kind of mistake is asked about both ways: a
+    # --- query that must not make it, and one where the opposite would be wrong.
+    #
+    # A canal and leafy streets with no name are a setting, not a place to find.
+    "unnamed_setting": Expected(
+        Filters(min_accommodates=3),
+        semantic_mentions=("bright", "canal", "leafy"),
+    ),
+    # A station with a name is a place Scout cannot find, and has to be reported.
+    "named_station": Expected(
+        Filters(min_bedrooms=2),
+        semantic_mentions=("lively", "King's Cross"),
+        unsupported_mentions=("King's Cross",),
+    ),
+    # Writing is a purpose, and does not ask for the Dedicated workspace amenity.
+    "writing_a_novel": Expected(
+        Filters(neighbourhood_ids=ids("neighbourhoods", "Islington")),
+        semantic_mentions=("novel", "peace"),
+    ),
+    # Nor does a toddler ask for a Crib.
+    "toddler_at_home": Expected(
+        Filters(neighbourhood_ids=ids("neighbourhoods", "Greenwich")),
+        semantic_mentions=("homely", "toddler"),
+    ),
+    # Both are asked for, in words that are not the vocabulary's.
+    "amenities_in_other_words": Expected(
+        Filters(
+            neighbourhood_ids=ids("neighbourhoods", "Westminster"),
+            min_accommodates=4,
+            amenities=("Crib", "Bathtub"),
+        ),
+    ),
+    # A price beside a number of nights is for all of them...
+    "price_with_nights": Expected(
+        Filters(
+            neighbourhood_ids=ids("neighbourhoods", "Camden"),
+            max_price=150,
+            max_minimum_nights=3,
+        ),
+        semantic_mentions=("stylish",),
+    ),
+    # ...unless the user says it is for one.
+    "nightly_price_with_nights": Expected(
+        Filters(
+            neighbourhood_ids=ids("neighbourhoods", "Greenwich"),
+            max_price=130,
+            min_accommodates=2,
+            max_minimum_nights=5,
+        ),
+    ),
+    # A week is seven nights, a couple is two people, and a park without a name
+    # is a setting.
+    "budget_for_a_week": Expected(
+        Filters(max_price=140, min_accommodates=2, max_minimum_nights=7),
+        semantic_mentions=("peaceful", "park"),
     ),
 }
 
@@ -238,13 +306,10 @@ EXPECTED: Final[dict[str, Expected]] = {
 #: fails outright on a stale or missing recording. Filled only from a real
 #: recording, never to make a run pass.
 KNOWN_MISSES: Final[dict[str, list[str]]] = {
-    # Read "for 2 nights in June, under £200" as £200 for the stay. The query can
-    # be read that way; the expectation, written first, reads it as per night.
-    "dates_and_landmark": ["filters.max_price: expected 200.0, got 100.0"],
     # The prompt names it as a quality for semantic_query only.
     "character_only": ["unexpected unsupported constraint 'near the water'"],
     # A purpose became an amenity filter, and a mood was reported as unsupported.
-    "unseen_character": [
+    "newborn_trip": [
         "filters.amenities: expected (), got ('Crib',)",
         "unexpected unsupported constraint 'Calm, grown-up place'",
     ],
