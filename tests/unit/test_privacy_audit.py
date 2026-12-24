@@ -48,8 +48,9 @@ from scout.data.document import NAME_PLACEHOLDER, ListingText, ReviewText, build
 # failure -- quieter than a scan that silently stops matching anything.
 from scout.data.load import _LISTING_COLUMNS, _REVIEW_COLUMNS
 from scout.data.parsers import DROPPED_PERSONAL_COLUMNS
+from scout.graph.agent import run_agent
 from scout.graph.parse import ParseAttempt, ParseResult, UngroundedValue, UnsupportedConstraint
-from scout.graph.state import RunResult, ToolCall, ToolRefusal
+from scout.graph.state import RunResult, Services, ToolCall, ToolRefusal
 from scout.graph.trace import (
     POSTABLE,
     REDACTED_NAME,
@@ -60,12 +61,21 @@ from scout.graph.trace import (
     render_trace,
     run_to_json,
 )
+from scout.llm.backend import ToolResultBlock
+from scout.llm.fake_backend import FakeBackend, text_turn, tool_use_turn
 from scout.llm.pricing import Usage
 from scout.llm.usage import UsageAccumulator
 from scout.retrieval.filters import Filters, NearFilter
 from scout.retrieval.search import Attempt, BranchRun, Candidate
 from scout.tools import TOOLS, call_tool
-from tests.unit.tool_fakes import FakeListings, context, every_tool_answered
+from tests.unit.tool_fakes import (
+    SETTINGS,
+    VOCABULARY,
+    FakeListings,
+    candidate,
+    context,
+    every_tool_answered,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC = REPO_ROOT / "src" / "scout"
@@ -738,6 +748,86 @@ class TestRedactionForPostingFailsClosed:
         assert "Quiet street." in shown
         assert HOST_NAME not in recorded
         assert "Quiet street." not in recorded
+
+    def test_what_an_agent_writes_after_reading_a_title_is_not_recorded(self) -> None:
+        """The redaction keeps argument values as written, so this is what makes that safe.
+
+        A scripted agent reads a search result, then puts that listing's title in
+        a filter and its id under a key no tool has. The call is refused, and
+        neither reaches the record of it, redacted or not.
+        """
+        title = f"{HOST_NAME}'s cosy flat"
+        backend = FakeBackend(
+            [
+                tool_use_turn("search_listings", {"semantic_query": "cosy flat"}),
+                tool_use_turn(
+                    "search_listings",
+                    {
+                        "semantic_query": "cosy flat",
+                        "neighbourhoods": [title],
+                        "near_listing": AIRBNB_ID,
+                    },
+                ),
+                tool_use_turn(
+                    "search_listings", {"semantic_query": "cosy flat", "neighbourhoods": [title]}
+                ),
+                text_turn("I searched for a cosy flat and changed nothing."),
+            ]
+        )
+        parsed = ParseResult(
+            filters=Filters(), semantic_query="cosy flat", unsupported_constraints=(), ungrounded=()
+        )
+        usage = UsageAccumulator()
+        update = run_agent(
+            "cosy flat",
+            parsed,
+            services=Services(
+                settings=SETTINGS,
+                backend=backend,
+                grounding=VOCABULARY,
+                retriever=FakeListings(search_candidates=[candidate(SCOUT_ID, name=title)]),
+            ),
+            usage=usage,
+            elapsed_s=lambda: 0.0,
+        )
+        # The agent did read the title, and was told what was wrong with using it.
+        read = [
+            block.content
+            for block in backend.calls[-1].messages[-1].content
+            + backend.calls[1].messages[-1].content
+            if isinstance(block, ToolResultBlock)
+        ]
+        assert len(read) == 2
+        assert all(title in content for content in read)
+
+        _, by_unknown_key, by_title = update["tool_calls"]
+        for call in (by_unknown_key, by_title):
+            assert call.arguments is None
+            assert HOST_NAME not in repr(call)
+            assert str(AIRBNB_ID) not in repr(call)
+        assert by_unknown_key.error == ToolRefusal("invalid_argument", ("<unexpected argument>",))
+        assert by_title.error == ToolRefusal("unknown_name", ("neighbourhoods",))
+
+        document = run_to_json(
+            RunResult(
+                query="cosy flat",
+                parsed=parsed,
+                candidates=update["candidates"],
+                attempts=tuple(update["attempts"]),
+                tool_calls=tuple(update["tool_calls"]),
+                stop_reason=update["stop_reason"],
+                usage=usage,
+                parse_ms=0.0,
+                elapsed_ms=0.0,
+            ),
+            NO_NAMES,
+        )
+        assert HOST_NAME not in json.dumps(document["tool_calls"])
+        assert str(AIRBNB_ID) not in json.dumps(document["tool_calls"])
+        posted = json.dumps(redact_for_posting(document))
+        assert HOST_NAME not in posted
+        assert str(AIRBNB_ID) not in posted
+        assert str(SCOUT_ID) not in posted
 
     def test_tool_arguments_cover_the_filter_vocabulary(self) -> None:
         # A filter the agent changed is the most useful thing in a bug report,

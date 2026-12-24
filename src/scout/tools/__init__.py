@@ -85,6 +85,20 @@ def call_tool(name: str, arguments: Mapping[str, Any], context: ToolContext) -> 
     return tool.call(arguments, context)
 
 
+def canonical_call(
+    name: str, arguments: Mapping[str, Any], context: ToolContext
+) -> dict[str, Any] | None:
+    """The arguments a call would be recorded with, without running it.
+
+    Two calls that mean the same thing have the same canonical arguments,
+    whatever order they were written in. ``None`` for a call that will be
+    refused before it reaches the database: a tool that is not offered, or
+    arguments it does not accept.
+    """
+    tool = REGISTRY.get(name)
+    return None if tool is None else tool.canonical(arguments, context)
+
+
 __all__ = [
     "REGISTRY",
     "TOOLS",
@@ -106,6 +120,7 @@ __all__ = [
     "ToolServices",
     "ToolSpec",
     "call_tool",
+    "canonical_call",
     "check_guest_floor",
     "tool_specs",
 ]

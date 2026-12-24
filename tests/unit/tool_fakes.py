@@ -7,7 +7,7 @@ asked and answers from canned rows -- or fails, which is the case that matters.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import date
 from typing import Any
@@ -74,6 +74,7 @@ def search_result(
     filters: Filters,
     candidates: Sequence[Candidate] = (),
     *,
+    semantic_query: str = "anything",
     limit: int = 10,
     ef_search: int = 100,
     post_filter_columns: tuple[str, ...] = (),
@@ -81,7 +82,7 @@ def search_result(
 ) -> SearchResult:
     attempt = Attempt(
         filters=filters,
-        semantic_query="anything",
+        semantic_query=semantic_query,
         limit=limit,
         ef_search=ef_search,
         branches=(BranchRun(branch={}, rows=len(candidates), latency_ms=1.0),),
@@ -144,6 +145,7 @@ class FakeListings:
         self.reads = reads if reads is not None else []
         self.searches: list[tuple[Filters, str, int | None]] = []
         self.transactions: list[FakeConnection] = []
+        self.deadlines: list[Callable[[], float]] = []
 
     @property
     def lookups(self) -> Lookups:
@@ -155,13 +157,20 @@ class FakeListings:
         self.searches.append((filters, semantic_query, limit))
         if self.search_error is not None:
             raise self.search_error
-        return search_result(filters, self.search_candidates, limit=limit or 100)
+        return search_result(
+            filters, self.search_candidates, semantic_query=semantic_query, limit=limit or 100
+        )
 
     @contextmanager
     def read_transaction(self) -> Iterator[FakeConnection]:
         connection = FakeConnection(self.reads)
         self.transactions.append(connection)
         yield connection
+
+    def with_deadline(self, remaining_s: Callable[[], float]) -> FakeListings:
+        """Itself, so a test sees everything one run asked for in one place."""
+        self.deadlines.append(remaining_s)
+        return self
 
     @property
     def touched(self) -> bool:

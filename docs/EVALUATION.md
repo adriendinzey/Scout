@@ -127,34 +127,57 @@ cost. A change to the Parse prompt, the grounding block, or the filter schema th
 breaks the mapping fails the build rather than being discovered in an eval run
 weeks later.
 
-Thirteen queries are recorded, each with an expectation written before it was
+Twenty-one queries are recorded, each with an expectation written before it was
 first answered. A recording keeps the request it answered and is replayed against
 no other, so a change to the request fails until the answers are recorded again,
 which is an operator action (`docs/DEVELOPMENT.md` § 7). A recorded answer that
 misses its expectation is listed in the test as a known miss and runs as a strict
 expected failure.
 
-Two recordings have been made on Claude Haiku 5.5, on 2026-12-03. After the first,
-the checks were made stricter and the prompt was adjusted for the mistakes it
-showed, so the two are compared on today's checks:
+Three recordings have been made on Claude Haiku 5.5. The first two, on 2026-12-03,
+each led to changes to the prompt, and the third, on 2026-12-24, follows the second
+of those. Queries the prompt had not been adjusted for are scored apart, because a
+prompt can be fitted to the queries it was corrected on:
 
-| | First prompt | Adjusted prompt |
+| | Second recording | Third recording |
 |---|---|---|
-| The eleven original queries | 5 met | 9 met |
-| Two queries the prompt was not adjusted for | not asked | 1 met |
+| The thirteen queries recorded before | 11 met | 13 met |
+| Eight unseen queries | not asked | 7 met |
 
-Each side is a single run, and a dependency update shortened the request's name
-lists in between, so the prompt may not deserve all the credit. On the second run
-no answer repeats a number. A quality still becomes a filter or is reported as
-unsupported on one new query, and "near the water" is still reported on an original
-one. One answer got worse: "for 2 nights in June, under £200" is now read as a
-total, which the query allows and the expectation does not. Two search phrases also
-lost words other than numbers, such as "in Camden". The filters still carry those,
-so no result breaks one, but ranking has less to work with.
+Both columns use today's checks. When the second recording was made it scored 10 of
+13. The eleventh is "for 2 nights in June, under £200", which was answered as £100 a
+night both times. The expectation had said £200 a night until the project's owner
+decided that a price given with a length of stay is a total. That query was settled
+by a decision, not improved by the prompt. The prompt now states the rule, and all
+three unseen queries about prices met it.
+
+"Unseen" has one qualification. Before any of the eight was answered, a review
+reworded one of them, let two expectations accept a second word, and had the price
+rule say "length of stay" instead of "number of nights", citing the query about a
+week. The new words are the ones the decision was made in, but that query was in
+view when they were chosen. Without it, 6 of 7 met.
+
+What changed the other two answers:
+
+- **A purpose no longer becomes a filter.** The answer has a separate field for
+  amenities a request only suggests. On four queries, two of them unseen, the model
+  put Crib or Dedicated workspace there, and none became a filter.
+- **A quality is no longer reported as unsupported.** Each unsupported ask now
+  carries a label, and code leaves out one labelled a quality that the semantic
+  query covers. No recorded answer used that label, because the model stopped
+  listing qualities at all. That code is therefore tested on scripted answers only.
+
+The miss is "somewhere lively near King's Cross station with two bedrooms". Its
+filters are right, but the semantic query says "two bedrooms" again. One answer also
+got worse without missing its expectation, which allows either reading: "penthouse"
+is no longer reported as something Scout has no filter for, though it is still
+ranked on.
+
+Each column is a single run, so a difference of one or two answers may be chance.
 
 The same recorded-response approach covers the agent loop's shape: a scripted
 sequence of tool-use turns asserts that the loop executes them, enforces its
-limits, and still reaches an answer.
+limits, and still ends normally.
 
 ## 4. Keeping it cheap
 

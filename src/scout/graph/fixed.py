@@ -89,8 +89,6 @@ class FixedState(ScoutState, total=False):
     """The run's state, plus what only this path writes."""
 
     relaxations: Annotated[list[AppliedRelaxation], operator.add]
-    #: What the path did and what it could not satisfy, once it has stopped.
-    explanation: str
 
 
 class _SearchUpdate(TypedDict):

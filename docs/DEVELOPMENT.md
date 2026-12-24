@@ -143,9 +143,9 @@ Switch to `anthropic` deliberately, for runs whose output you intend to publish.
 
 `tests/unit/test_parse_regression.py` replays real Claude answers to the queries
 in `tests/fixtures/parse/cases.json` through the Parse node, with the backend
-faked, and checks each against an expectation written by hand before anything
-was recorded. Each recording keeps the request it answered, exactly as it went
-out, and the test refuses to replay it against any other. So when you change
+faked, and checks each against an expectation written by hand before its first
+answer was recorded. Each recording keeps the request it answered, exactly as it
+went out, and the test refuses to replay it against any other. So when you change
 the Parse prompt, the grounding block, the response schema, the effort level,
 the output budget or the default parse model, that test fails with a diff of
 what changed, and the answers have to be recorded again:
@@ -156,7 +156,7 @@ SCOUT_LLM_BACKEND=anthropic uv run python scripts/record_parse_fixtures.py
 
 It needs `ANTHROPIC_API_KEY` (environment or `.env`), and refuses to run on the
 fake backend or on any parse model but the default, whose answers are the only
-ones the test accepts. A run is about fifteen calls: it refuses to start if the
+ones the test accepts. A run is about two dozen calls: it refuses to start if the
 worst case would pass `SCOUT_MAX_RUN_COST_USD`, and prints what it actually
 spent. It sends one query as a canary and stops there if the API refuses it,
 sends the same request again and prints both calls' cache writes and reads,
