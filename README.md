@@ -106,7 +106,7 @@ Four measures keep that cost down, and two of them are already implemented:
 
 Parse, the agent and the answer (the last two are not built yet) default to Claude Haiku 5.5, at $0.10 per million input tokens and $0.50 per million output tokens (prices checked 2026-12-01). A call whose prompt is over 100,000 tokens is billed at five times those rates, and Scout prices it that way, though Parse's prompt is about 5% of that length. Haiku 5.5 thinks before it answers unless it is told not to, and its thinking is billed as output, so Parse asks it for `low` effort.
 
-Parse's five real searches cost $0.0011 in total. The prompt and the answer have grown since, and that separate call, which read nothing from the cache, cost $0.0009. What a whole query costs, agent loop and answer included, is budgeted but not yet measured. The real figure for each mode comes from the evaluation run.
+Parse's five real searches cost $0.0011 in total. The prompt and the answer have grown since, and one parse on 2026-12-24 that read nothing from the cache cost $0.0009. What a whole query costs, agent loop and answer included, is budgeted but not yet measured. The real figure for each mode comes from the evaluation run.
 
 A Claude Pro or Max subscription does not grant API access, because that is a separate product. Scout needs API credits.
 
