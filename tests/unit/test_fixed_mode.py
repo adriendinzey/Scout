@@ -681,6 +681,13 @@ def test_every_search_asks_for_the_most_the_search_tool_returns() -> None:
     assert [call.arguments and call.arguments["limit"] for call in searches] == corpus.limits
 
 
+def test_by_default_both_modes_may_search_the_same_number_of_times() -> None:
+    """The agent's search budget does not bind this path, so only the defaults make it so."""
+    default = {name: field.default for name, field in Settings.model_fields.items()}
+
+    assert default["max_searches"] == 1 + default["max_relaxations"]
+
+
 def test_a_full_search_is_not_thin_however_small_the_pool() -> None:
     """Three rows asked for and three returned: loosening could not return more."""
     corpus = Corpus(listings_up_to([50.0] * 9))

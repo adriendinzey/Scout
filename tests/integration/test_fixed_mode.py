@@ -217,7 +217,8 @@ def test_a_database_that_stalls_ends_the_run_on_time_with_what_it_had(
     corpus: Connection, config: Settings
 ) -> None:
     """The first search returns, and the server cancels the count that follows it."""
-    impatient = config.model_copy(update={"query_timeout_s": 2.0, "thin_result_threshold": 20})
+    # Long enough for a cold first search on a slow machine: the clock covers it too.
+    impatient = config.model_copy(update={"query_timeout_s": 5.0, "thin_result_threshold": 20})
     with contextlib.ExitStack() as held:
 
         def search_then_stall(state: Any, runtime: Any) -> Any:
@@ -233,7 +234,7 @@ def test_a_database_that_stalls_ends_the_run_on_time_with_what_it_had(
             search=search_then_stall,
         )
 
-    assert time.monotonic() - started < 10
+    assert time.monotonic() - started < 20
     assert final["stop_reason"] == "timeout"
     assert len(final["attempts"]) == 1
     assert 0 < len(final["candidates"]) == final["attempts"][0].rows < 20

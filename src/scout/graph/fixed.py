@@ -20,9 +20,11 @@ this spends database time, on one count per filter it could loosen.
 
 The two are not otherwise equal. This path has one advantage:
 
-* **It has no tool-call budget.** The agent stops at 10 calls. This path stops
-  at `max_relaxations`, and may count as many moves as there are before each:
-  on thin requests over London its counts alone had a median of 10.
+* **The agent's budgets do not bind it.** The agent stops at 10 tool calls, at 4
+  searches, and at the cost ceiling. This path stops at `max_relaxations`, and may
+  count as many moves as there are before each: on thin requests over London its
+  counts alone had a median of 10. It gets as many searches as the agent only
+  while `max_searches` is one more than `max_relaxations`, as the defaults are.
 
 And two handicaps:
 

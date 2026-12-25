@@ -13,8 +13,8 @@ Two things are kept apart on purpose:
 
 The state carries what a search loop records -- ``tool_calls``, ``stop_reason``,
 ``explanation``, ``unmet_filters`` -- although the two-node graph never sets
-them. The agent loop and the fixed path both write them, so whatever reads a run
-reads either.
+them. The agent loop and the fixed path both write all four. :class:`RunResult`
+carries only the first two so far.
 """
 
 from __future__ import annotations
