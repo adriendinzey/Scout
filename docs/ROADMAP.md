@@ -13,16 +13,17 @@ extensions load in one database, and the pushdown contract tests assert that
 `EXPLAIN` shows `Index Cond` rather than a post-scan `Filter` for every supported
 predicate shape.
 
-## M1: Data loaded and indexed 🚧
+## M1: Data loaded and indexed ✅
 Load, embed, and index the London Inside Airbnb snapshot, with the privacy rules
 enforced and tested. **In:** the schema, the migration runner (`scout data
 migrate`), `scout data load`, which drops host and reviewer identity while
 parsing instead of nulling it afterwards, the amenity columns, the document
-template, `scout data embed`, and `scout data index`, which builds the Brindle
-index and the pgvector baseline and checks `Index Cond` on the real table.
-**Not in:** the cold and warm latency and backend memory measurements.
+template, `scout data embed`, `scout data index`, which builds the Brindle
+index and the pgvector baseline and checks `Index Cond` on the real table, and
+`scripts/measure_index.py`, which measures what that index costs to search.
 *Exit: every listing is embedded, the Brindle index builds, `EXPLAIN` shows
-`Index Cond`, and cold and warm latency and backend memory are measured.*
+`Index Cond`, and cold and warm latency and backend memory are measured.* **Met.**
+The measurements are in `docs/DEVELOPMENT.md` § 5.
 
 ## M2: Parse and Retrieve 🚧 *(priority)*
 Natural language becomes validated filters, and those filters become a filtered

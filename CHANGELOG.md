@@ -341,6 +341,16 @@ Notable changes to Scout. Format loosely follows
   every listing found, why it stopped, and which of the request's filters those
   listings may not meet.
 
+- `scripts/measure_index.py`, which measures what the Brindle index costs to search
+  on the real data: cold and warm latency reported apart, the private memory each
+  connection holds, and whether the decoded index fits `brindle.cache_max_mb`. Every
+  sample records the index pages it read, so a search that decoded the index cannot
+  be reported as warm, nor one that did not as cold. It only reads, refuses to record
+  timings while other work uses more than half a core, and writes the run with its
+  manifest to `eval/runs/`. On London, a first search takes 156 ms and later ones 4.3 ms
+  (medians), and each connection holds 198 MiB. The index counts as 204 MiB of
+  the 256 MiB cap, so it fits until about 116,000 listings.
+
 ### Changed
 
 - **A price given with a length of stay is read as the total for the stay**, and
@@ -398,6 +408,12 @@ Notable changes to Scout. Format loosely follows
     second rate card, so a long call is never priced at the short rate the cost
     ceiling reads. All rates were checked against the published prices on
     2026-12-01.
+
+- The documented memory per connection was too low: 1.9 KB per listing and 172 MB
+  for London, against 2,201 bytes and 198 MiB measured. The estimate left out the
+  filter columns, which Brindle decodes with every listing at 16 bytes each.
+  `SCOUT_DB_POOL_SIZE` stays at 4, now with the arithmetic for a 4 GB database
+  container behind it (`docs/DEVELOPMENT.md` § 5).
 
 ### Fixed
 
