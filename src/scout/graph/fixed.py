@@ -13,9 +13,10 @@ the loop is the graph's edges and nothing hides inside a node.
 **The comparison is only worth making if little else differs.** So every search
 and every count goes through `scout.tools.call_tool`, as the agent's do: the
 same cap on a search, the same refusal to fit fewer guests, the same record of
-each call. What is meant to differ is who decides, and what deciding costs. The
-agent spends tokens; this spends database time, on one count per filter it could
-loosen. :func:`database_queries` reads that cost off the record.
+each call, the same clock and the same rule for when it has run out. What is
+meant to differ is who decides, and what deciding costs. The agent spends tokens;
+this spends database time, on one count per filter it could loosen.
+:func:`database_queries` reads that cost off the record.
 
 The two are not otherwise equal. This path has one advantage:
 
@@ -34,21 +35,27 @@ And two handicaps:
   thin because conditions were checked after the ranked scan. The agent is told
   so and can search again differently. This path loosens a filter either way.
 
+**However it ends, it ends normally**, with every listing found, why it stopped,
+and which of the request's filters those listings may not meet. A failure of the
+database raises. The exception is a statement cancelled with the query's time
+about used up, which ends the run as ``timeout``.
+
 ``--no-relax``, the "does a loop help at all" control, is a run on
 :func:`without_relaxing` settings: exactly one search, and no counts.
 """
 
 from __future__ import annotations
 
+import logging
 import operator
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Annotated, Any, Literal, TypedDict
+from typing import Annotated, Any, Final, Literal, TypedDict
 
 from langgraph.runtime import Runtime
 
 from scout.config import Settings
-from scout.graph.parse import Grounding
+from scout.graph.limits import out_of_time, ran_out_the_clock
 from scout.graph.relaxation import (
     Option,
     Relaxation,
@@ -58,10 +65,17 @@ from scout.graph.relaxation import (
     may_relax,
     moves,
 )
-from scout.graph.state import RunContext, RunStopReason, ScoutState, ToolCall
-from scout.graph.trace import LookupNames, filters_to_json
+from scout.graph.state import (
+    RunContext,
+    RunStopReason,
+    ScoutState,
+    ToolCall,
+    gather_candidates,
+    unmet_filters,
+)
+from scout.graph.trace import LookupNames, tool_arguments
 from scout.retrieval.filters import Filters
-from scout.retrieval.search import Attempt, Candidate, RetrievalError, merge_candidates
+from scout.retrieval.search import Attempt, Candidate, RetrievalError, SearchResult
 from scout.tools import (
     CountResult,
     SearchListingsResult,
@@ -70,6 +84,8 @@ from scout.tools import (
     call_tool,
 )
 from scout.tools.search import MAX_SEARCH_LIMIT
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,20 +104,25 @@ class AppliedRelaxation:
 class FixedState(ScoutState, total=False):
     """The run's state, plus what only this path writes."""
 
+    #: Every search with what it returned. ``candidates`` and ``unmet_filters``
+    #: are worked out from them all, by the functions the agent uses.
+    searches: Annotated[list[SearchResult], operator.add]
+    #: In order. If time ran out before the next search, the last one was chosen
+    #: and never searched with, so ``attempts`` is what says what was.
     relaxations: Annotated[list[AppliedRelaxation], operator.add]
 
 
-class _SearchUpdate(TypedDict):
+class _Update(TypedDict, total=False):
+    """What a node adds to the state. Only the keys it has something for."""
+
+    searches: list[SearchResult]
     candidates: tuple[Candidate, ...]
     attempts: list[Attempt]
     tool_calls: list[ToolCall]
-
-
-class _CheckUpdate(TypedDict, total=False):
     relaxations: list[AppliedRelaxation]
-    tool_calls: list[ToolCall]
     stop_reason: RunStopReason
     explanation: str
+    unmet_filters: tuple[str, ...]
 
 
 def without_relaxing(settings: Settings) -> Settings:
@@ -119,76 +140,74 @@ def is_thin(attempt: Attempt, threshold: int) -> bool:
     return attempt.rows < min(threshold, attempt.limit)
 
 
-def out_of_time(spent_ms: float, timeout_s: float) -> bool:
-    """Whether the query's wall clock is used up. Checked between calls: a call
-    already running is not interrupted, and has a statement timeout of its own."""
-    return spent_ms >= timeout_s * 1000
-
-
 # --- The nodes -------------------------------------------------------------------
 
+_TIME_RAN_OUT: Final = "the time allowed for a query ran out"
 
-def search_node(state: FixedState, runtime: Runtime[RunContext]) -> _SearchUpdate:
+
+def search_node(state: FixedState, runtime: Runtime[RunContext]) -> _Update:
     """Search on the filters as they now stand: Parse's, or the last relaxation's.
 
-    ``candidates`` keeps what earlier searches found. A looser search returns
-    the closest few of a larger set, so the listings that met the request as
-    asked can drop out of it. The distances compare, because every search here
-    ranks by the same semantic query.
+    ``candidates`` keeps what earlier searches found. If the query's time runs
+    out, the run ends here with those.
 
     Raises:
         RetrievalError: if the search could not run. Never no candidates.
     """
     arguments = {
-        **tool_arguments(_current_filters(state), runtime.context.services.grounding),
+        **tool_arguments(_current_filters(state), _names(runtime)),
         "semantic_query": state["parsed"].semantic_query,
         "limit": MAX_SEARCH_LIMIT,
     }
-    result, call = _call(
-        "search_listings", arguments, _tool_context(state, runtime), SearchListingsResult
-    )
-    found = (state.get("candidates", ()), result.search.candidates)
+    answer = _call("search_listings", arguments, SearchListingsResult, state, runtime)
+    earlier = state.get("searches", [])
+    if answer is None:
+        ended = _ended("timeout", state, runtime, why=_TIME_RAN_OUT)
+        return {"candidates": gather_candidates(earlier), **ended}
+    result, call = answer
     return {
-        "candidates": merge_candidates(found, limit=sum(map(len, found))),
+        "searches": [result.search],
+        "candidates": gather_candidates([*earlier, result.search]),
         "attempts": [result.search.attempt],
         "tool_calls": [call],
     }
 
 
-def check_node(state: FixedState, runtime: Runtime[RunContext]) -> _CheckUpdate:
+def check_node(state: FixedState, runtime: Runtime[RunContext]) -> _Update:
     """Stop, or loosen the filter that opens up the most listings.
 
     Stops with ``finished`` when the latest search returned enough, or when the
     rules leave nothing to loosen, budget or no budget; ``search_budget`` when
     there was something to loosen and `max_relaxations` did not allow it;
-    ``timeout`` when the query's time is spent, part-way through counting
-    included. Each leaves an ``explanation`` of what was not satisfied.
+    ``timeout`` when the query's time ran out, part-way through counting
+    included.
 
     Raises:
         RetrievalError: if a count could not run. Never a count of 0, which
             would send the path loosening filters to fix a broken database.
     """
+    if state.get("stop_reason") is not None:
+        return {}  # The search before this ran out of time, and ended the run.
+
     settings = runtime.context.services.settings
-    grounding = runtime.context.services.grounding
     filters = _current_filters(state)
     applied = state.get("relaxations", [])
     history = [step.relaxation for step in applied]
 
     if not is_thin(state["attempts"][-1], settings.thin_result_threshold):
-        return _stop("finished", None, state, grounding)
+        return _ended("finished", state, runtime)
     permitted = moves(filters, history)
     if not permitted:
-        return _stop("finished", "there is nothing else it may loosen", state, grounding)
+        return _ended("finished", state, runtime, why="there is nothing else it may loosen")
     if not may_relax(history, settings.max_relaxations):
         used = len(history)
         why = f"it had used every relaxation allowed ({used})" if used else "relaxing is turned off"
-        return _stop("search_budget", why, state, grounding)
+        return _ended("search_budget", state, runtime, why=why)
 
     looser = [apply(move, filters) for move in permitted]
     counts, calls = _count_each(looser if applied else [filters, *looser], state, runtime)
     if counts is None:
-        stopped = _stop("timeout", "the time allowed for a query ran out", state, grounding)
-        return {**stopped, "tool_calls": calls}
+        return {"tool_calls": calls, **_ended("timeout", state, runtime, why=_TIME_RAN_OUT)}
     # After the first relaxation, the count that chose it is what matches now.
     matches = applied[-1].matches_after if applied else counts.pop(0)
     options = [
@@ -196,9 +215,8 @@ def check_node(state: FixedState, runtime: Runtime[RunContext]) -> _CheckUpdate:
         for move, after, count in zip(permitted, looser, counts, strict=True)
     ]
     chosen = choose(options, matches)
-    change = describe_change(
-        tool_arguments(filters, grounding), tool_arguments(chosen.filters, grounding)
-    )
+    names = _names(runtime)
+    change = describe_change(tool_arguments(filters, names), tool_arguments(chosen.filters, names))
     return {
         "relaxations": [
             AppliedRelaxation(
@@ -227,8 +245,9 @@ def database_queries(attempts: Sequence[Attempt], tool_calls: Sequence[ToolCall]
     """How many queries this path ran: one per ranked scan, one per count.
 
     A search that fans out over a disjunction is one scan per branch. The
-    session settings and the index check around each are not counted. Read from
-    the run's own records, so it can be worked out for a stored run too.
+    session settings and the index check around each are not counted, nor is a
+    call the clock cut off, which leaves no record. Read from the run's own
+    records, so it can be worked out for a stored run too.
     """
     scans = sum(len(attempt.branches) for attempt in attempts)
     return scans + sum(call.name == "count_matches" for call in tool_calls)
@@ -237,28 +256,64 @@ def database_queries(attempts: Sequence[Attempt], tool_calls: Sequence[ToolCall]
 # --- Helpers ----------------------------------------------------------------------------
 
 
-def tool_arguments(filters: Filters, grounding: Grounding) -> dict[str, Any]:
-    """``filters`` as a tool takes them: flat, by name, unconstrained ones left out.
+def _count_each(
+    filter_sets: Sequence[Filters], state: FixedState, runtime: Runtime[RunContext]
+) -> tuple[list[int] | None, list[ToolCall]]:
+    """How many listings match each filter set, and the record of every count made.
 
-    Raises:
-        ValueError: if ``near`` is set. No tool takes one, and leaving it out
-            would search a wider area than the request without saying so.
+    ``None`` for the counts if the query's time ran out before the last of them.
     """
-    if filters.near is not None:
-        raise ValueError("no tool takes a `near` filter, so this request cannot be searched")
-    named = filters_to_json(filters, LookupNames.from_grounding(grounding))
-    return {field: value for field, value in named.items() if value is not None and value != []}
+    names = _names(runtime)
+    counts: list[int] = []
+    calls: list[ToolCall] = []
+    for filters in filter_sets:
+        arguments = tool_arguments(filters, names)
+        answer = _call("count_matches", arguments, CountResult, state, runtime)
+        if answer is None:
+            return None, calls
+        result, call = answer
+        counts.append(result.count)
+        calls.append(call)
+    return counts, calls
 
 
 def _call[ResultT](
-    tool: str, arguments: Mapping[str, Any], context: ToolContext, expected: type[ResultT]
-) -> tuple[ResultT, ToolCall]:
+    tool: str,
+    arguments: Mapping[str, Any],
+    expected: type[ResultT],
+    state: FixedState,
+    runtime: Runtime[RunContext],
+) -> tuple[ResultT, ToolCall] | None:
     """Run one tool, returning its result and the record of the call.
 
-    A refusal is raised. It goes back to the agent, which can correct itself;
-    here nothing would, and carrying on would search for something else.
+    ``None`` if the query's time was up before it could start, or ran out while
+    it ran. Every call this path makes comes through here, so none can be made
+    without asking the clock.
+
+    Raises:
+        RetrievalError: if the database could not answer, or if the tool refused
+            the call. A refusal goes back to the agent, which can correct itself.
+            Here nothing would, and carrying on would search for something else.
     """
-    outcome = call_tool(tool, arguments, context)
+    context = runtime.context
+    if out_of_time(context.remaining_s()):
+        return None
+    tools = ToolContext(
+        services=ToolServices(
+            listings=context.services.retriever.with_deadline(context.remaining_s),
+            vocabulary=context.services.grounding,
+            settings=context.services.settings,
+        ),
+        guest_floor=state["parsed"].filters.min_accommodates,
+    )
+    try:
+        outcome = call_tool(tool, arguments, tools)
+    except RetrievalError as exc:
+        if not ran_out_the_clock(exc, context.remaining_s()):
+            raise
+        # Never the error's text: it quotes the search or the filters.
+        logger.warning("the query ran out of time during %s (%s)", tool, type(exc).__name__)
+        return None
     if outcome.error is not None:
         at_fault = ", ".join(outcome.error.fields) or "the call"
         raise RetrievalError(
@@ -269,42 +324,8 @@ def _call[ResultT](
     return outcome.result, ToolCall.from_outcome(outcome)
 
 
-def _count_each(
-    filter_sets: Sequence[Filters], state: FixedState, runtime: Runtime[RunContext]
-) -> tuple[list[int] | None, list[ToolCall]]:
-    """How many listings match each filter set, and the record of every count made.
-
-    ``None`` for the counts if the query's time ran out before there was time
-    left to act on them.
-    """
-    services = runtime.context.services
-    context = _tool_context(state, runtime)
-    counts: list[int] = []
-    calls: list[ToolCall] = []
-    spent_ms = _time_spent_ms(state)
-    for filters in filter_sets:
-        if out_of_time(spent_ms, services.settings.query_timeout_s):
-            return None, calls
-        arguments = tool_arguments(filters, services.grounding)
-        result, call = _call("count_matches", arguments, context, CountResult)
-        counts.append(result.count)
-        calls.append(call)
-        spent_ms += call.latency_ms
-    if out_of_time(spent_ms, services.settings.query_timeout_s):
-        return None, calls
-    return counts, calls
-
-
-def _tool_context(state: FixedState, runtime: Runtime[RunContext]) -> ToolContext:
-    services = runtime.context.services
-    return ToolContext(
-        services=ToolServices(
-            listings=services.retriever,
-            vocabulary=services.grounding,
-            settings=services.settings,
-        ),
-        guest_floor=state["parsed"].filters.min_accommodates,
-    )
+def _names(runtime: Runtime[RunContext]) -> LookupNames:
+    return LookupNames.from_grounding(runtime.context.services.grounding)
 
 
 def _current_filters(state: FixedState) -> Filters:
@@ -312,29 +333,46 @@ def _current_filters(state: FixedState) -> Filters:
     return applied[-1].filters if applied else state["parsed"].filters
 
 
-def _time_spent_ms(state: FixedState) -> float:
-    """Parse and every tool call: all of a run but the moments between them."""
-    return state["parse_ms"] + sum(call.latency_ms for call in state["tool_calls"])
+def _ended(
+    reason: RunStopReason,
+    state: FixedState,
+    runtime: Runtime[RunContext],
+    *,
+    why: str | None = None,
+) -> _Update:
+    """The run's end: why, what it did, and what its listings may not meet.
+
+    ``why`` is why the run stopped with a thin search, or with none.
+    """
+    searches = state.get("searches", [])
+    asked = state["parsed"].filters
+    return {
+        "stop_reason": reason,
+        "explanation": _explanation(asked, searches, _names(runtime), why),
+        "unmet_filters": unmet_filters(asked, searches),
+    }
 
 
-def _stop(
-    reason: RunStopReason, unmet: str | None, state: FixedState, grounding: Grounding
-) -> _CheckUpdate:
-    """The run's end, explained. ``unmet`` is why a thin search had to do."""
-    asked, searched = (
-        tool_arguments(filters, grounding)
-        for filters in (state["parsed"].filters, _current_filters(state))
-    )
-    searches, found = len(state["attempts"]), len(state["candidates"])
+def _explanation(
+    asked: Filters, searches: Sequence[SearchResult], names: LookupNames, why: str | None
+) -> str:
+    """What was searched, what was changed, and why a thin search had to do.
+
+    Written from the searches that ran, so a relaxation there was no time to
+    search with is not claimed.
+    """
+    if not searches:
+        return f"Nothing was searched: {why}."
+    found, last = len(gather_candidates(searches)), searches[-1].attempt
     sentences = [
         f"Found {found} {'listing' if found == 1 else 'listings'} in "
-        f"{searches} {'search' if searches == 1 else 'searches'}."
+        f"{len(searches)} {'search' if len(searches) == 1 else 'searches'}."
     ]
-    if asked != searched:
-        sentences.append(f"To find more, it {describe_change(asked, searched)}.")
+    before, after = (tool_arguments(filters, names) for filters in (asked, last.filters))
+    if before != after:
+        sentences.append(f"To find more, it {describe_change(before, after)}.")
     else:
         sentences.append("Every filter was held as asked.")
-    if unmet is not None:
-        rows = state["attempts"][-1].rows
-        sentences.append(f"The last search returned only {rows}, and {unmet}.")
-    return {"stop_reason": reason, "explanation": " ".join(sentences)}
+    if why is not None:
+        sentences.append(f"The last search returned only {last.rows}, and {why}.")
+    return " ".join(sentences)

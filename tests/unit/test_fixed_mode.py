@@ -30,24 +30,29 @@ from scout.graph.fixed import (
     database_queries,
     is_thin,
     next_step,
-    out_of_time,
     search_node,
-    tool_arguments,
     without_relaxing,
 )
 from scout.graph.parse import ParseResult
 from scout.graph.relaxation import moves
 from scout.graph.state import RunContext, RunResult, Services, ToolCall
-from scout.graph.trace import LookupNames, redact_for_posting, render_trace, run_to_json
+from scout.graph.trace import (
+    LookupNames,
+    redact_for_posting,
+    render_trace,
+    run_to_json,
+    tool_arguments,
+)
 from scout.llm.fake_backend import FakeBackend
 from scout.llm.usage import UsageAccumulator
 from scout.retrieval.filters import Filters, NearFilter
 from scout.retrieval.search import BranchRun, Candidate, Lookups, RetrievalError, SearchResult
-from scout.tools import base, counts
+from scout.tools import counts
 from scout.tools.counts import CountResult
 from scout.tools.search import MAX_SEARCH_LIMIT
 from tests.unit.tool_fakes import LOOKUPS, VOCABULARY, FakeListings, candidate, search_result
 
+NAMES = LookupNames.from_grounding(VOCABULARY)
 SEMANTIC_QUERY = "a quiet place to work"
 WORKSPACE = "Dedicated workspace"
 HACKNEY, CAMDEN = 1, 3
@@ -75,11 +80,39 @@ IMPOSSIBLE = Filters(
 
 def settings(**overrides: Any) -> Settings:
     """The shipped defaults, whatever the shell exports."""
-    defaults = {
-        name: Settings.model_fields[name].default
-        for name in ("ef_search", "candidate_pool", "thin_result_threshold", "max_relaxations")
-    }
+    pinned = (
+        "ef_search",
+        "candidate_pool",
+        "query_timeout_s",
+        "thin_result_threshold",
+        "max_relaxations",
+    )
+    defaults = {name: Settings.model_fields[name].default for name in pinned}
     return Settings(_env_file=None, **{**defaults, **overrides})  # type: ignore[call-arg]
+
+
+@dataclass
+class Clock:
+    """How long the query has been running. It moves only when something takes time."""
+
+    at: float = 0.0
+
+
+@dataclass(frozen=True)
+class ClockedContext(RunContext):
+    """The run's context, on the test's clock instead of the machine's."""
+
+    clock: Clock = field(default_factory=Clock)
+
+    def elapsed_s(self) -> float:
+        return self.clock.at
+
+
+def cancelled() -> RetrievalError:
+    """What a tool raises when the server cancels its statement."""
+    error = RetrievalError(f"the search for {SEMANTIC_QUERY!r} failed at branch 1 of 1")
+    error.__cause__ = psycopg.errors.QueryCanceled("canceling statement due to statement timeout")
+    return error
 
 
 @dataclass
@@ -87,6 +120,13 @@ class Corpus:
     """A `ListingSource` over a function from filters to the listings that match."""
 
     matching: Callable[[Filters], Sequence[Candidate]]
+    #: How long each search and each count takes.
+    call_s: float = 0.0
+    #: Which call the server cancels, from 1, and the time on the clock when it does.
+    cancels: tuple[int, float] | None = None
+    clock: Clock = field(default_factory=Clock)
+    deadlines: list[Callable[[], float]] = field(default_factory=list)
+    calls: int = 0
     searched: list[Filters] = field(default_factory=list)
     counted: list[Filters] = field(default_factory=list)
     limits: list[int | None] = field(default_factory=list)
@@ -100,10 +140,11 @@ class Corpus:
     ) -> SearchResult:
         assert semantic_query == SEMANTIC_QUERY
         assert limit is not None
+        self._take_time()
         self.searched.append(filters)
         self.limits.append(limit)
         ranked = sorted(self.matching(filters), key=lambda c: c.distance)
-        found = search_result(filters, ranked[:limit], limit=limit)
+        found = search_result(filters, ranked[:limit], semantic_query=semantic_query, limit=limit)
         # One branch per neighbourhood asked for, as the real search fans out.
         areas = filters.neighbourhood_ids
         branches = tuple(
@@ -118,7 +159,19 @@ class Corpus:
         raise AssertionError("a count is answered from the corpus, not from SQL")
         yield
 
+    def with_deadline(self, remaining_s: Callable[[], float]) -> Corpus:
+        self.deadlines.append(remaining_s)
+        return self
+
+    def _take_time(self) -> None:
+        self.calls += 1
+        if self.cancels is not None and self.calls == self.cancels[0]:
+            self.clock.at = self.cancels[1]
+            raise cancelled()
+        self.clock.at += self.call_s
+
     def count(self, filters: Filters) -> CountResult:
+        self._take_time()
         self.counted.append(filters)
         return CountResult(
             filters=filters, count=len(self.matching(filters)), null_excluding_columns=()
@@ -142,9 +195,9 @@ def run(
     config: Settings | None = None,
     *,
     semantic_query: str = SEMANTIC_QUERY,
-    parse_ms: float = 1.0,
+    parse_s: float = 0.0,
 ) -> FixedState:
-    """The path as the graph wires it, from a parse that has already happened.
+    """The path as the graph wires it, after a parse that took ``parse_s`` seconds.
 
     The recursion limit is exactly what `max_relaxations` permits: a step for
     the parse, a search and a check for each search allowed, and the one more
@@ -157,8 +210,14 @@ def run(
         unsupported_constraints=(),
         ungrounded=(),
     )
-    graph = StateGraph(FixedState, context_schema=RunContext)
-    graph.add_node("parse", lambda state: {"parsed": parsed, "parse_ms": parse_ms})
+    clock = listings.clock if isinstance(listings, Corpus) else Clock()
+
+    def parse(state: FixedState) -> dict[str, Any]:
+        clock.at += parse_s
+        return {"parsed": parsed, "parse_ms": parse_s * 1000}
+
+    graph = StateGraph(FixedState, context_schema=ClockedContext)
+    graph.add_node("parse", parse)
     graph.add_node("retrieve", search_node)
     graph.add_node("check", check_node)
     graph.add_edge(START, "parse")
@@ -171,7 +230,7 @@ def run(
     )
     final = graph.compile().invoke(
         {"query": "anything"},
-        context=RunContext(services=services, usage=usage),
+        context=ClockedContext(services=services, usage=usage, clock=clock),
         config={"recursion_limit": 2 + 2 * (config.max_relaxations + 1)},
     )
     assert usage.call_count == 0
@@ -207,6 +266,7 @@ def test_a_search_that_finds_enough_ends_the_run() -> None:
     assert [c.id for c in final["candidates"]] == [1, 2, 3, 4, 5]
     assert final["relaxations"] == []
     assert final["explanation"] == "Found 5 listings in 1 search. Every filter was held as asked."
+    assert final["unmet_filters"] == ()
 
 
 @pytest.mark.parametrize(
@@ -243,6 +303,7 @@ def test_a_thin_search_loosens_a_filter_and_says_what_changed() -> None:
     assert final["explanation"] == (
         "Found 5 listings in 2 searches. To find more, it raised max_price from £100 to £115."
     )
+    assert final["unmet_filters"] == ("max_price",)
 
 
 def test_the_filter_that_opens_up_the_most_is_the_one_loosened() -> None:
@@ -301,10 +362,10 @@ def test_every_reason_names_exactly_what_changed_between_two_searches() -> None:
     assert len(final["relaxations"]) == 8
     for step, (before, after) in zip(final["relaxations"], pairwise(corpus.searched), strict=True):
         assert step.filters == after
-        old, new = (tool_arguments(filters, VOCABULARY) for filters in (before, after))
+        old, new = (tool_arguments(filters, NAMES) for filters in (before, after))
         changed = [name for name in old if old[name] != new.get(name)]
         assert len(changed) == 1
-        named = [name for name in tool_arguments(IMPOSSIBLE, VOCABULARY) if name in step.reason]
+        named = [name for name in tool_arguments(IMPOSSIBLE, NAMES) if name in step.reason]
         assert named == changed
 
 
@@ -451,24 +512,34 @@ def test_filters_that_run_out_before_the_budget_end_the_run_too() -> None:
     assert final["relaxations"][-1].filters.min_accommodates == 4
 
 
-@pytest.mark.parametrize(
-    ("spent_ms", "over"), [(0.0, False), (59_999.0, False), (60_000.0, True), (90_000.0, True)]
-)
-def test_the_clock_is_up_once_the_timeout_is_reached(spent_ms: float, over: bool) -> None:
-    assert out_of_time(spent_ms, timeout_s=60.0) is over
+@pytest.mark.parametrize("found", [0, 2])
+def test_a_run_that_finishes_thin_still_says_what_was_not_met(found: int) -> None:
+    """`finished` is not "enough": the rules ran out, and the listings are not all as asked."""
+
+    def matching(filters: Filters) -> list[Candidate]:
+        return [candidate(i) for i in range(found)] if (filters.max_price or 0) > 100 else []
+
+    final = run(Filters(max_price=100, min_accommodates=2), Corpus(matching))
+
+    assert final["stop_reason"] == "finished"
+    assert len(final["candidates"]) == found
+    # With nothing found nothing was met. With two, only the price was moved.
+    assert final["unmet_filters"] == (
+        ("max_price",) if found else ("max_price", "min_accommodates")
+    )
+
+
+# --- The clock -------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
-    ("timeout_s", "counted"),
-    [(1.5, 1), (5.0, 4), (1.0, 0)],
-    ids=["after one count", "part-way through", "before any"],
+    ("timeout_s", "counted"), [(1.0, 0), (1.5, 1), (5.0, 4)], ids=["none", "one", "part-way"]
 )
 def test_a_query_out_of_time_stops_counting_and_searches_no_more(
-    timeout_s: float, counted: int, monkeypatch: pytest.MonkeyPatch
+    timeout_s: float, counted: int
 ) -> None:
-    """Every call takes a second here. Counts made before the clock ran out are recorded."""
-    monkeypatch.setattr(base, "elapsed_ms", lambda since: 1_000.0)
-    corpus = Corpus(nothing)
+    """Every call takes a second. Counts made before the clock ran out are recorded."""
+    corpus = Corpus(nothing, call_s=1.0)
 
     final = run(IMPOSSIBLE, corpus, settings(query_timeout_s=timeout_s))
 
@@ -477,36 +548,108 @@ def test_a_query_out_of_time_stops_counting_and_searches_no_more(
     assert len(final["tool_calls"]) == 1 + counted
     assert final["relaxations"] == []
     assert final["stop_reason"] == "timeout"
-    assert final["explanation"].endswith("and the time allowed for a query ran out.")
+    assert final["explanation"] == (
+        "Found 0 listings in 1 search. Every filter was held as asked. "
+        "The last search returned only 0, and the time allowed for a query ran out."
+    )
 
 
-@pytest.mark.parametrize(
-    ("parse_ms", "counted"), [(59_000.0, 0), (57_000.0, 2)], ids=["none left", "two seconds left"]
-)
-def test_the_time_parse_took_is_on_the_same_clock(
-    parse_ms: float, counted: int, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The search takes the next second; the counts get what is left of sixty."""
-    monkeypatch.setattr(base, "elapsed_ms", lambda since: 1_000.0)
-    corpus = Corpus(nothing)
-
-    final = run(IMPOSSIBLE, corpus, settings(query_timeout_s=60.0), parse_ms=parse_ms)
-
-    assert len(corpus.counted) == counted
-    assert final["stop_reason"] == "timeout"
-
-
-def test_time_that_runs_out_on_the_last_count_does_not_buy_another_search(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(base, "elapsed_ms", lambda since: 1_000.0)
-    corpus = Corpus(nothing)
+def test_a_relaxation_there_was_no_time_to_search_with_is_not_claimed() -> None:
+    """The last count uses up the clock: the move is recorded, the search never runs."""
+    corpus = Corpus(listings_up_to([95.0]), call_s=1.0)
 
     final = run(Filters(max_price=100), corpus, settings(query_timeout_s=3.0))
 
     assert len(corpus.counted) == 2, "both the counts there were to make"
     assert len(corpus.searched) == 1
+    assert len(final["relaxations"]) == 1
     assert final["stop_reason"] == "timeout"
+    assert [c.id for c in final["candidates"]] == [1]
+    assert final["explanation"] == (
+        "Found 1 listing in 1 search. Every filter was held as asked. "
+        "The last search returned only 1, and the time allowed for a query ran out."
+    )
+    assert final["unmet_filters"] == ()
+
+
+@pytest.mark.parametrize(
+    ("parse_s", "searched", "counted"),
+    [(60.0, 0, 0), (59.0, 1, 0), (57.0, 1, 2)],
+    ids=["none left", "one second left", "three seconds left"],
+)
+def test_the_time_parse_took_is_on_the_same_clock(
+    parse_s: float, searched: int, counted: int
+) -> None:
+    corpus = Corpus(nothing, call_s=1.0)
+
+    final = run(IMPOSSIBLE, corpus, settings(query_timeout_s=60.0), parse_s=parse_s)
+
+    assert len(corpus.searched) == searched
+    assert len(corpus.counted) == counted
+    assert final["stop_reason"] == "timeout"
+
+
+def test_a_run_with_no_time_to_search_ends_with_nothing_met() -> None:
+    final = run(Filters(max_price=100), Corpus(nothing), parse_s=60.0)
+
+    assert final["candidates"] == ()
+    assert final["attempts"] == []
+    assert final["stop_reason"] == "timeout"
+    assert final["unmet_filters"] == ("max_price",)
+    assert final["explanation"] == ("Nothing was searched: the time allowed for a query ran out.")
+
+
+def test_every_call_is_held_to_the_time_the_query_has_left() -> None:
+    corpus = Corpus(nothing, call_s=1.0)
+
+    run(IMPOSSIBLE, corpus, settings(query_timeout_s=60.0, max_relaxations=1), parse_s=5.0)
+
+    assert len(corpus.deadlines) == corpus.calls == len(corpus.searched) + len(corpus.counted)
+    assert {deadline() for deadline in corpus.deadlines} == {60.0 - 5.0 - corpus.calls}
+
+
+#: The first search, a count part-way through a round, and the search after it.
+FIRST_SEARCH, A_COUNT, SECOND_SEARCH = 1, 3, 4
+
+
+@pytest.mark.parametrize("at", [60.2, 58.1], ids=["on time", "early, by a clock jump"])
+@pytest.mark.parametrize(
+    ("call", "found", "recorded"), [(FIRST_SEARCH, 0, 0), (A_COUNT, 1, 2), (SECOND_SEARCH, 1, 3)]
+)
+def test_a_call_the_clock_cut_off_ends_the_run_with_what_came_before(
+    call: int, found: int, recorded: int, at: float, caplog: pytest.LogCaptureFixture
+) -> None:
+    corpus = Corpus(listings_up_to([95.0]), cancels=(call, at))
+
+    final = run(Filters(max_price=100), corpus)
+
+    assert final["stop_reason"] == "timeout"
+    assert len(final["candidates"]) == len(final["attempts"]) == found
+    assert len(final["tool_calls"]) == recorded
+    assert corpus.calls == call, "nothing is tried after it"
+    assert final["unmet_filters"] == (() if found else ("max_price",))
+    tool = "count_matches" if call == A_COUNT else "search_listings"
+    assert f"ran out of time during {tool} (RetrievalError)" in caplog.text
+    assert SEMANTIC_QUERY not in caplog.text
+
+
+@pytest.mark.parametrize("at", [0.5, 57.9])
+@pytest.mark.parametrize("call", [FIRST_SEARCH, A_COUNT, SECOND_SEARCH])
+def test_a_statement_cancelled_with_time_to_spare_is_a_failure(call: int, at: float) -> None:
+    """An operator cancelled it. Called a timeout, that would hide it."""
+    corpus = Corpus(listings_up_to([95.0]), cancels=(call, at))
+
+    with pytest.raises(RetrievalError):
+        run(Filters(max_price=100), corpus)
+    assert corpus.calls == call
+
+
+def test_a_database_that_fails_as_time_runs_out_is_still_a_failure() -> None:
+    """Only a cancelled statement can be the clock. This one never answered."""
+    listings = FakeListings(search_error=RetrievalError("the database is down"))
+
+    with pytest.raises(RetrievalError, match="the database is down"):
+        run(Filters(max_price=100), listings, parse_s=59.9)
 
 
 def test_no_relax_searches_exactly_once() -> None:
@@ -615,9 +758,8 @@ def test_the_trace_and_the_json_take_a_fixed_run_as_they_are() -> None:
         parse_ms=final["parse_ms"],
         elapsed_ms=2.0,
     )
-    names = LookupNames.from_grounding(VOCABULARY)
 
-    document = json.loads(json.dumps(run_to_json(result, names)))
+    document = json.loads(json.dumps(run_to_json(result, NAMES)))
     assert document["stop_reason"] == "finished"
     assert {call["name"] for call in document["tool_calls"]} == {
         "search_listings",
@@ -629,7 +771,7 @@ def test_the_trace_and_the_json_take_a_fixed_run_as_they_are() -> None:
     ):
         call["arguments"].pop("semantic_query", None)
         assert kept == call
-    assert "searched max_price=£115" in render_trace(result, names)
+    assert "searched max_price=£115" in render_trace(result, NAMES)
 
 
 # --- A failure is never a thin result ----------------------------------------------------------
@@ -672,7 +814,7 @@ def test_a_radius_is_refused_rather_than_dropped() -> None:
 def test_arguments_are_named_and_leave_out_only_what_is_unconstrained() -> None:
     filters = Filters(neighbourhood_ids=(CAMDEN, HACKNEY), min_bedrooms=0, host_is_superhost=False)
 
-    assert tool_arguments(filters, VOCABULARY) == {
+    assert tool_arguments(filters, NAMES) == {
         "neighbourhoods": ["Hackney", "Camden"],
         "min_bedrooms": 0,
         "host_is_superhost": False,

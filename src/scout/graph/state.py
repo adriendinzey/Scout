@@ -13,8 +13,8 @@ Two things are kept apart on purpose:
 
 The state carries what a search loop records -- ``tool_calls``, ``stop_reason``,
 ``explanation``, ``unmet_filters`` -- although the two-node graph never sets
-them. The agent loop and the fixed path slot in by writing to them, rather than
-by reshaping a state every consumer reads.
+them. The agent loop and the fixed path both write them, so whatever reads a run
+reads either.
 """
 
 from __future__ import annotations
@@ -196,7 +196,8 @@ class ScoutState(TypedDict, total=False):
     #: The agent's own closing words: what it searched, what it changed and why,
     #: what it could not satisfy. ``None`` when a limit or an error ended the run
     #: before it gave any. Written after reading listing titles, so it is not
-    #: safe to post (`docs/DATA.md` § 4).
+    #: safe to post (`docs/DATA.md` § 4). The fixed path's is written by code, and
+    #: is there however the run ended.
     explanation: str | None
     #: The request's filters that some candidate may not meet: see
     #: :func:`unmet_filters`. Worked out by code, so it is there however the run

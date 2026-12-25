@@ -8,9 +8,12 @@ runs as it does there, on a scripted answer. The wiring after it differs.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import contextlib
+import time
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
+import psycopg
 import pytest
 from langgraph.graph import END, START, StateGraph
 from psycopg import sql
@@ -29,6 +32,10 @@ from scout.graph.fixed import (
 from scout.graph.state import RunContext
 from scout.llm.fake_backend import FakeBackend, json_turn
 from scout.llm.usage import UsageAccumulator
+from scout.retrieval.filters import Filters
+from scout.retrieval.vocabulary import LOOKUP_FIELDS
+from scout.retrieval.filters import Filters
+from scout.retrieval.vocabulary import LOOKUP_FIELDS
 from scout.tools.search import MAX_SEARCH_LIMIT
 from tests.integration.test_graph_end_to_end import (
     CANDIDATE_POOL,
@@ -82,11 +89,17 @@ def config(corpus: Connection) -> Settings:
     )
 
 
-def run(config: Settings, query: str, body: Mapping[str, Any]) -> tuple[FixedState, int]:
+def run(
+    config: Settings,
+    query: str,
+    body: Mapping[str, Any],
+    *,
+    search: Callable[..., Any] = search_node,
+) -> tuple[FixedState, int]:
     """One query down the fixed path, and how many model calls it made."""
     graph = StateGraph(FixedState, context_schema=RunContext)
     graph.add_node("parse", parse_node)
-    graph.add_node("retrieve", search_node)
+    graph.add_node("retrieve", search)
     graph.add_node("check", check_node)
     graph.add_edge(START, "parse")
     graph.add_edge("parse", "retrieve")
@@ -149,6 +162,15 @@ def test_a_strict_request_is_loosened_on_real_counts(corpus: Connection, config:
     assert _not_matching(corpus, found, condition, params) == []
     assert len(set(found)) == len(found)
 
+    # Whatever is not reported as unmet really is met by every listing found.
+    unmet = final["unmet_filters"]
+    assert unmet
+    assert "min_accommodates" not in unmet
+    loosened = [LOOKUP_FIELDS.get(name, name) for name in unmet]
+    held = parsed.model_copy(update={f: Filters.model_fields[f].default for f in loosened})
+    condition, params = _strict_condition(held)
+    assert _not_matching(corpus, found, condition, params) == []
+
 
 def test_two_filters_that_exclude_each_other_are_untangled(
     corpus: Connection, config: Settings
@@ -180,4 +202,42 @@ def test_without_relaxing_the_same_request_is_searched_once(
     assert len(final["attempts"]) == 1
     assert final["candidates"] == ()
     assert final["stop_reason"] == "search_budget"
+    assert final["unmet_filters"] == ("neighbourhoods", "room_types")
     assert database_queries(final["attempts"], final["tool_calls"]) == 1
+
+
+@contextlib.contextmanager
+def _everyone_waits(config: Settings) -> Iterator[None]:
+    """Hold a lock no read of `listings` can get past, as a stuck migration would."""
+    with psycopg.connect(config.database_url) as blocker:
+        blocker.execute("LOCK TABLE listings IN ACCESS EXCLUSIVE MODE")
+        yield
+        blocker.rollback()
+
+
+def test_a_database_that_stalls_ends_the_run_on_time_with_what_it_had(
+    corpus: Connection, config: Settings
+) -> None:
+    """The first search returns, and the server cancels the count that follows it."""
+    impatient = config.model_copy(update={"query_timeout_s": 2.0, "thin_result_threshold": 20})
+    with contextlib.ExitStack() as held:
+
+        def search_then_stall(state: Any, runtime: Any) -> Any:
+            update = search_node(state, runtime)
+            held.enter_context(_everyone_waits(config))
+            return update
+
+        started = time.monotonic()
+        final, _ = run(
+            impatient,
+            "a 5-star place in Northside for four",
+            {**STRICT_BODY, "min_rating": 5, "max_price": None, "amenities": []},
+            search=search_then_stall,
+        )
+
+    assert time.monotonic() - started < 10
+    assert final["stop_reason"] == "timeout"
+    assert len(final["attempts"]) == 1
+    assert 0 < len(final["candidates"]) == final["attempts"][0].rows < 20
+    assert [call.name for call in final["tool_calls"]] == ["search_listings"]
+    assert final["unmet_filters"] == ()
