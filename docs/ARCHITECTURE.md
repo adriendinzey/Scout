@@ -306,23 +306,103 @@ found.
 
 When it finishes, the model states in a sentence or two what it searched, what
 it changed and why, and what it could not satisfy. That text goes on the state
-as `explanation`, for the trace and for the answer's transparency section. A run
-that a limit ended has none.
+as `explanation`, for the trace and for the answer's transparency section. An
+agent run that a limit ended has none.
 
 ### Why `--mode fixed` exists
 
-`--mode fixed` is the original hardcoded path: search, and if fewer than
-`thin_result_threshold` rows come back, loosen one filter by **rule** — the most
-restrictive constraint, measured by how many rows it excludes — and search again,
-at most `max_relaxations` times. It shares the retrieval code, the relaxation
-vocabulary, the guest-count rule, and the trace shape with agent mode; only the
-*decision* differs.
+`--mode fixed` is the hardcoded path: search, and if fewer than
+`thin_result_threshold` rows come back, loosen one filter by **rule** and search
+again, at most `max_relaxations` times. Its searches and counts go through the
+same tools as the agent's, with the same 20-row cap on a search, the same
+guest-count floor, the same clock and the same record of each call. Besides who
+decides, the budgets differ: the agent stops at 10 tool calls, at 4 searches and
+at the cost ceiling, and this path is exempt from all three. Its counts alone have
+a median of 10 on a thin request. `max_relaxations` is what bounds it, and the
+default of 3 allows the same 4 searches.
 
 It is not dead code, and it is not a fallback. It is the comparison that makes the
 evaluation mean something: does letting the model choose tools actually beat a
 hardcoded path, on result rate, precision, latency, and dollars? If it does not,
 that is a real finding and the README says so. `--no-relax` narrows it further to
 a single search, for the "does the loop help at all" control.
+
+The path is built (`src/scout/graph/fixed.py`, with its rules in
+`relaxation.py`), but `scout ask` does not run it yet.
+
+**What it may loosen.** Every filter but two, so that no filter the agent can
+loosen is out of its reach. `min_accommodates` is never loosened: no rule can name
+it, and the tools would refuse it. `near` is left out because no tool takes one
+and Parse never sets one, so there is no radius to widen.
+
+| Move | Filters | Step |
+|---|---|---|
+| Raise a ceiling | `max_price` | +15% |
+| | `max_minimum_nights` | +1 night |
+| Lower a floor | `min_price` | −15% |
+| | `min_rating`, `min_location_score` | −0.2 |
+| | `min_bedrooms`, `min_beds` | −1 |
+| | `min_bathrooms` | −0.5 |
+| | `min_reviews` | halved |
+| Drop one of several | `amenities` | one amenity |
+| Give up a filter | `neighbourhoods`, `room_types`, `property_types`, `instant_bookable`, `host_is_superhost` | all of it |
+
+A floor that reaches zero is cleared, because a floor of zero still excludes
+every listing that does not publish the value.
+
+**How it chooses.** It counts what each permitted move would match, with one
+`count_matches` per move, and takes the one that opens up the most listings. The
+constraint loosened last time is never loosened again straight away, and each
+amenity is a constraint of its own. Four moves are last resorts: giving up the
+area, the room type or the property type, and lengthening the stay. They change
+what was asked for rather than how strictly, and are taken only when no other
+permitted move would add a listing. If no move adds one, two filters may be
+blocking together, so it loosens the first in a fixed order and tries again.
+
+That exception is a trade, not a free improvement. On 150 made-up requests that
+matched fewer than five London listings each, taking the biggest count every time
+gave up the neighbourhood first for 90 of them. With the exception that fell to
+36. Judged by counts alone, 135 of the 150 then reached five matches, against
+141 without it. The step sizes matter much less: price steps of 10% to 30% and
+rating steps of 0.1 to 0.3 gave between 132 and 137. One 15% price step typically
+matches 1.27 times as many listings, and one 0.2 rating step 1.23 times. These
+are read-only counts from one check on 2026-12-24, not the evaluation.
+
+Not loosening a constraint twice running has a cost too. A request with one filter
+to loosen gets one step and then ends, relaxations unused. And the area can go
+while a second price step would still have helped, which happened to 3 of the 150.
+Allowing repeats changed the result little: 134 of the 150 reached five.
+
+**How it ends.** It records `finished` when the latest search returned enough, or
+when the rules leave nothing to loosen, and `search_budget` when there was
+something to loosen but `max_relaxations` did not allow it. So `finished` does not
+mean enough was found.
+
+It runs on the agent's clock, by the same functions in `limits.py`. That clock
+starts before Parse, is asked before every search and every count, and is set as
+the limit on each database statement. A run records `timeout` when it needs another
+search or count and no time is left, or when a statement is cancelled with two
+seconds or less to go. A last search that ends late but returned enough is still
+`finished`. Any other database failure raises, and is never read as a thin result. A
+relaxation chosen just before time ran out is recorded, but no search used it, so
+`attempts` is the authority on what was searched.
+
+However it ends, it leaves what an agent run leaves: every listing found,
+`unmet_filters`, and an `explanation`, which here is written by code from the
+searches that ran, and is there whichever way the run stopped.
+
+**What it costs.** No tokens after Parse, but before each relaxation a count for
+every move it could make, and one more for the request as asked before the first.
+In the same check a request needed a median of 10 counts and at most 25, at about
+45 ms each. The evaluation has to report that next to the agent's tokens.
+
+**What it cannot do.** The agent can move a bound by any amount, remove it, or
+change several filters at once. This path moves one filter one step. It is not
+offered "remove the price ceiling", because removing a bound always matches at
+least as many listings as moving it, so a rule that takes the biggest count would
+never do anything else. It also reacts to how few rows came back rather than why.
+When a search is thin because conditions were checked after the scan, the agent is
+told so and can search differently. This path loosens a filter either way.
 
 ## 3. The LLM boundary
 
@@ -832,7 +912,7 @@ unless the key is present deliberately.
 ### What `scout ask` prints
 
 `scout ask "<query>"` runs `parse → retrieve` (the agent loop and the fixed path
-replace the `retrieve → END` edge in M3) and prints the trace, then the
+are built, and will replace the `retrieve → END` edge) and prints the trace, then the
 candidates, closest first. The trace answers what Parse understood, what it could
 not express, what each search did, and how long it all took. It also flags
 anything that makes a result weaker than it looks: a condition checked after the
@@ -1046,7 +1126,7 @@ disagree on any key.
 | `attempts[].cold` | This attempt's first scan decoded the index on its connection. Compare latencies only between attempts that agree |
 | `candidates` | Every distinct listing the run's searches returned, each once, with nothing cut. A listing found twice is kept as the later search returned it. When every search used the same text they are closest first. Otherwise the latest search's come first, in its order, then those only an earlier search found, most recent first |
 | `candidates[].distance` | Cosine distance to the text of the search that found the listing, where smaller is closer. Compare two only when their searches used the same `semantic_query`. `null` in any other candidate field means the source did not publish the value |
-| `tool_calls`, `stop_reason` | `[]` and `null` in every run today, because `scout ask` does not run the agent loop yet. The element shape is below |
+| `tool_calls`, `stop_reason` | `[]` and `null` in every run today, because `scout ask` runs neither search mode yet. The element shape is below |
 | `redacted` | `false` here. With `--redact`, `true`, and the document is built from the allowlist `POSTABLE` in `src/scout/graph/trace.py`. Each candidate keeps only its rank (its position), distance and the fields a filter tests. Each tool call keeps its tool name, the arguments named in the filter vocabulary with their values as they ran, the numbers that came back, and the kind of any mistake. Coordinates and every attempt's and tool call's search text are left out (Parse's is kept as `parse.semantic_query`), as is any key, at any depth, that the allowlist does not name. A list item it cannot keep stays as `null`, so positions hold. It keeps the same `schema_version` and is that shape *minus* what was left out, so a consumer checks `redacted` before relying on a field |
 | `usage` | Every priced call, then the totals. All counts come from the API response, never from an estimate, and `output_tokens` includes any thinking. A call's `model` is the one the API says served it. For an alias such as `claude-haiku-4-5` that is the dated snapshot. `claude-haiku-5-5` has no dated snapshot. The figures in the example show the shape of a call that read Parse's prefix from the cache, priced at Haiku 5.5's rates. They are not a recorded run. Costs are printed as Python floats, so small ones appear in exponent form |
 

@@ -26,6 +26,10 @@ What is counted:
   call and to the database. Neither is a hard stop: one try of a model call has a
   ceiling of its own, and a database connection that goes silent has none.
 
+The fixed baseline has no call budget and no model to pay for, but it runs on
+the same clock. So what counts as out of time is decided here for both modes, by
+:func:`out_of_time` and :func:`ran_out_the_clock`.
+
 No I/O here, and no clock: the caller measures, these decide.
 """
 
@@ -34,13 +38,20 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 from scout.config import Settings
+from scout.retrieval.search import RetrievalError
 
 #: A limit that ended a run, as the run records it. The other ways a run ends,
 #: finishing and failing, are not limits.
 LimitReached = Literal["tool_budget", "search_budget", "cost_ceiling", "timeout"]
+
+#: How near its time limit a query has to be for something that ran out of time
+#: to be the query's own clock. Not zero, because the clocks differ: Postgres
+#: times a statement on the wall clock, which can jump, and a jump cancels the
+#: statement early. Jumps of about 1.4 seconds were seen under WSL.
+CLOCK_SLACK_S: Final = 2.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +83,26 @@ class Spent:
     elapsed_s: float
 
 
+def out_of_time(remaining_s: float) -> bool:
+    """Whether the query may not start anything more."""
+    return remaining_s <= 0
+
+
+def time_is_about_up(remaining_s: float) -> bool:
+    """Whether something that ran out of time did so because the query had."""
+    return remaining_s <= CLOCK_SLACK_S
+
+
+def ran_out_the_clock(failure: RetrievalError, remaining_s: float) -> bool:
+    """Whether a tool failed because the query ran out of time, not the database.
+
+    Only a cancelled statement can be that, and only with the query's time about
+    used up. A statement can be cancelled for other reasons, by an operator for
+    one, and with time to spare that is the database failing.
+    """
+    return failure.timed_out and time_is_about_up(remaining_s)
+
+
 def stop_before_turn(spent: Spent, limits: Limits) -> LimitReached | None:
     """Why the model may not be called again, or ``None`` if it may.
 
@@ -80,7 +111,7 @@ def stop_before_turn(spent: Spent, limits: Limits) -> LimitReached | None:
     """
     if spent.cost_usd >= limits.cost_usd:
         return "cost_ceiling"
-    if spent.elapsed_s >= limits.elapsed_s:
+    if out_of_time(limits.elapsed_s - spent.elapsed_s):
         return "timeout"
     return None
 

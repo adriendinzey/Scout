@@ -2,8 +2,9 @@
 
 The agent offers :func:`tool_specs` to the model and runs whatever it asks for
 through :func:`call_tool`; the fixed baseline calls the same tools through the
-same function. One implementation, one result shape, one set of refusals, so the
-comparison between the two modes measures the decision and nothing else.
+same function. One implementation, one result shape and one set of refusals, so
+none of those can explain a difference between the two modes. Who decides is not
+all that differs, though: `docs/ARCHITECTURE.md` § 2 lists the rest.
 
 There is no ``relax`` tool. Loosening a filter is calling ``count_matches`` or
 ``search_listings`` with a different filter set, which is what makes it a

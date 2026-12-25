@@ -428,6 +428,22 @@ def filters_to_json(filters: Filters, names: LookupNames) -> dict[str, Any]:
     return out
 
 
+def tool_arguments(filters: Filters, names: LookupNames) -> dict[str, Any]:
+    """``filters`` as a tool takes them: by name, flat, and only what is set.
+
+    A bound of zero is set: it still leaves out every listing with no value.
+
+    Raises:
+        ValueError: if ``near`` is set. Parse never sets one and no tool takes
+            one, and leaving it out would search a wider area than was asked
+            for without saying so.
+    """
+    if filters.near is not None:
+        raise ValueError("no tool takes a `near` filter, so these filters cannot be searched")
+    named = filters_to_json(filters, names)
+    return {name: value for name, value in named.items() if value is not None and value != []}
+
+
 def _attempt_to_json(attempt: Attempt, names: LookupNames) -> dict[str, Any]:
     return {
         "filters": filters_to_json(attempt.filters, names),

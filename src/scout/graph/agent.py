@@ -40,7 +40,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Iterable
 from dataclasses import replace
-from typing import Any, Final, TypedDict
+from typing import Final, TypedDict
 
 from langgraph.runtime import Runtime
 
@@ -50,8 +50,10 @@ from scout.graph.limits import (
     Spent,
     call_key,
     max_turns,
+    ran_out_the_clock,
     stop_before_call,
     stop_before_turn,
+    time_is_about_up,
 )
 from scout.graph.parse import ParseResult
 from scout.graph.prompts.agent import opening_message, system_prompt
@@ -64,7 +66,7 @@ from scout.graph.state import (
     gather_candidates,
     unmet_filters,
 )
-from scout.graph.trace import LookupNames, filters_to_json
+from scout.graph.trace import LookupNames, tool_arguments
 from scout.llm.backend import (
     Effort,
     LlmRefusalError,
@@ -114,12 +116,6 @@ AGENT_EFFORT: Final[Effort] = "medium"
 #: use it all might not fit in the 30 seconds the client gives one try. No real
 #: agent turn has been measured yet.
 AGENT_MAX_TOKENS: Final = 8192
-
-#: How near its time limit a query has to be for something that ran out of time
-#: to be the query's own clock. Not zero, because the clocks differ: Postgres
-#: times a statement on the wall clock, which can jump, and a jump cancels the
-#: statement early. Jumps of about 1.4 seconds were seen under WSL.
-_CLOCK_SLACK_S: Final = 2.0
 
 
 class AgentUpdate(TypedDict):
@@ -224,7 +220,7 @@ def build_request(query: str, parsed: ParseResult, *, services: Services) -> Llm
             Message.user(
                 opening_message(
                     query,
-                    filters=filter_arguments(parsed.filters, names),
+                    filters=tool_arguments(parsed.filters, names),
                     semantic_query=parsed.semantic_query,
                     unsupported=[
                         (item.constraint, item.reason) for item in parsed.unsupported_constraints
@@ -236,18 +232,6 @@ def build_request(query: str, parsed: ParseResult, *, services: Services) -> Llm
         max_tokens=AGENT_MAX_TOKENS,
         effort=AGENT_EFFORT if takes_effort(settings.model_agent) else None,
     )
-
-
-def filter_arguments(filters: Filters, names: LookupNames) -> dict[str, Any]:
-    """``filters`` as a tool takes them: by name, flat, and only what is set.
-
-    No tool takes a ``near``, and Parse never sets one.
-    """
-    return {
-        name: value
-        for name, value in filters_to_json(filters, names).items()
-        if name != "near" and value is not None and value != []
-    }
 
 
 class _Run:
@@ -289,10 +273,6 @@ class _Run:
     def _remaining_s(self) -> float:
         return self.limits.elapsed_s - self._elapsed_s()
 
-    def _time_is_about_up(self) -> bool:
-        """Whether something that ran out of time did so because the query had."""
-        return self._remaining_s() <= _CLOCK_SLACK_S
-
     def ask_model(self, request: LlmRequest, turn: int) -> LlmResponse | RunStopReason:
         """The model's next turn, priced, or why the run ends without one.
 
@@ -303,7 +283,7 @@ class _Run:
         try:
             response = self._backend.complete(replace(request, timeout_s=self._remaining_s()))
         except LlmTimeoutError:
-            if not self._time_is_about_up():
+            if not time_is_about_up(self._remaining_s()):
                 raise  # The query had time left, so this is the API failing.
             logger.warning("the query ran out of time during the agent's turn %d", turn)
             return "timeout"
@@ -342,9 +322,7 @@ class _Run:
                 try:
                     outcome = call_tool(block.name, block.arguments, self._tools)
                 except RetrievalError as exc:
-                    # A statement can be cancelled for other reasons, by an
-                    # operator for one, and that is the database failing.
-                    if not (exc.timed_out and self._time_is_about_up()):
+                    if not ran_out_the_clock(exc, self._remaining_s()):
                         raise
                     # Never the error's text: it quotes the agent's search or an id.
                     logger.warning(
