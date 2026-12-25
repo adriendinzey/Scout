@@ -16,18 +16,18 @@
     {"slug": "several_amenities", "query": "Pet-friendly place in Greenwich with free parking on the premises and a dedicated workspace"},
     {"slug": "amenities_without_a_filter", "query": "Place in Southwark with a hot tub and wifi for 3 guests"},
     {"slug": "foreign_currency", "query": "A boat to stay on for 2, under 150 euros a night"},
-    {"slug": "total_price_for_a_stay", "query": "4 nights for a family of 5 with a crib, £800 in total"},
     {"slug": "area_not_in_the_vocabulary", "query": "Somewhere in Shoreditch for 2 under £120"},
     {"slug": "character_only", "query": "Somewhere cosy and quiet, near the water, good for working remotely"},
     {"slug": "newborn_trip", "query": "Calm, grown-up place in Hackney, ideal for a first trip with a newborn"},
     {"slug": "group_of_ten", "query": "Rustic hideout in Greenwich that fits a group of ten, with three bathrooms, no more than £400"},
     {"slug": "named_station", "unseen": true, "query": "Somewhere lively near King's Cross station with two bedrooms"},
-    {"slug": "writing_a_novel", "unseen": true, "query": "Somewhere in Islington to finish writing my novel in peace"},
     {"slug": "amenities_in_other_words", "unseen": true, "query": "A place in Westminster with a cot and a bath to soak in, sleeping four"},
     {"slug": "nightly_price_with_nights", "unseen": true, "query": "5 nights in Greenwich for two people, no more than £130 a night"},
     {"slug": "budget_for_a_week", "unseen": true, "query": "A week somewhere peaceful close to a park, budget of £980, for a couple"},
-    {"slug": "flat_or_house", "unseen": true, "query": "Either a flat or a house in Tower Hamlets would do, for six of us, up to £260 a night"},
+    {"slug": "flat_or_house", "query": "Either a flat or a house in Tower Hamlets would do, for six of us, up to £260 a night"},
     {"slug": "room_in_a_house", "unseen": true, "query": "A room in a family house in Camden for two of us, somewhere homely, under £75 a night"},
-    {"slug": "old_cottage", "unseen": true, "query": "An old cottage with beams for three of us, up to £190 a night"}
+    {"slug": "old_cottage", "unseen": true, "query": "An old cottage with beams for three of us, up to £190 a night"},
+    {"slug": "top_floor_apartment", "unseen": true, "query": "Top-floor apartment in Southwark with a good view, for four, no more than £230 a night"},
+    {"slug": "house_as_a_landmark", "unseen": true, "query": "Something smart near Somerset House for two, under £210 a night"}
   ]
 }

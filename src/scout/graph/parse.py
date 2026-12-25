@@ -18,7 +18,9 @@ nothing it returns goes anywhere until it has passed three checks:
    never becomes an amenity filter. Told only in words, the model still did
    both, so it also has to say which is which in the answer, and the code acts on
    that: an ask it labels a quality is not reported as unmet when the semantic
-   query covers it, and an amenity it lists as implied filters nothing.
+   query covers it, and an amenity it lists as implied filters nothing. A flat or
+   a house is an entire place in the same way: the model labels the kind of home,
+   and the code sets the room type if the model did not.
 
 The model works in names, never lookup ids. Ids are an artefact of load order;
 names are what "wifi" or "Hackney" can be mapped onto, and the schema enumerates
@@ -304,6 +306,17 @@ class ReportedConstraint(BaseModel):
     reason: str
 
 
+#: What kind of home a request names, as the model labels it.
+KindOfHome = Literal["flat_or_house", "room_in_one", "other", "not_named"]
+
+#: The room type a kind of home asks for: a flat, an apartment or a house is an
+#: entire place, and a room in one is a private room. Decided by the project's
+#: owner. The names are the source data's own, spelled as the lookup table holds them.
+ROOM_TYPE_OF_HOME: Final[Mapping[KindOfHome, str]] = MappingProxyType(
+    {"flat_or_house": "Entire home/apt", "room_in_one": "Private room"}
+)
+
+
 class ParseOutput(NamedFilters):
     """The response schema: what the model is asked to return.
 
@@ -331,6 +344,10 @@ class ParseOutput(NamedFilters):
     #: put "a newborn, so a crib". A name in both was asked for, and filters.
     implied_amenities: tuple[str, ...] = ()
 
+    #: Told in words that a flat is an entire place, the model kept the word and
+    #: set no room type. So it labels the home, and :func:`with_room_type` acts.
+    kind_of_home: KindOfHome = "not_named"
+
     @field_validator("semantic_query")
     @classmethod
     def _semantic_query_is_not_blank(cls, text: str) -> str:
@@ -354,7 +371,8 @@ def response_schema(grounding: Grounding) -> dict[str, Any]:
 
     The model writes the fields in the order they are listed here, so
     ``implied_amenities`` is moved to just before ``amenities``: what a purpose
-    suggests is written down before the model says what was asked for.
+    suggests is written down before the model says what was asked for. For the
+    same reason ``kind_of_home`` comes just before ``room_types``.
     """
     schema = ParseOutput.model_json_schema()
     for definition in (schema, *schema.get("$defs", {}).values()):
@@ -376,6 +394,10 @@ def response_schema(grounding: Grounding) -> dict[str, Any]:
         schema["properties"] = _with_field_before(
             properties, "amenities", "implied_amenities", {**implied, "items": names}
         )
+    properties = schema["properties"]
+    kind = properties.pop("kind_of_home")
+    if "room_types" in properties:
+        schema["properties"] = _with_field_before(properties, "room_types", "kind_of_home", kind)
     # Every field is required, and an unconstrained filter is written as null.
     # The API compiles the schema into a grammar whose size roughly doubles with
     # each field that may be left out, and it refused the sixteen filters as
@@ -486,14 +508,15 @@ def ground(body: Mapping[str, Any], grounding: Grounding) -> ParseResult:
 
     Names the vocabulary lacks are dropped from the filters and reported, never
     passed on. A quality the semantic query covers is not reported as unsupported
-    (see :func:`unmet_asks`). Pure: no I/O, so every path is unit-testable.
+    (see :func:`unmet_asks`), and a flat or a house becomes a room type (see
+    :func:`with_room_type`). Pure: no I/O, so every path is unit-testable.
     The result carries no attempts; :func:`parse_query` adds them.
 
     Raises:
         ValidationError: if the body does not match :class:`ParseOutput`, or
             its values break a bound :class:`Filters` enforces.
     """
-    output = ParseOutput.model_validate(body)
+    output = with_room_type(ParseOutput.model_validate(body), grounding)
     # Each (field, name) once, in the order written, so a name the model repeats
     # is one hallucination rather than two in the evaluation's count.
     resolved = resolve_names(output, grounding)
@@ -521,6 +544,25 @@ def ground(body: Mapping[str, Any], grounding: Grounding) -> ParseResult:
         unsupported_constraints=(*reported, *moved),
         ungrounded=ungrounded,
     )
+
+
+def with_room_type(output: ParseOutput, grounding: Grounding) -> ParseOutput:
+    """``output`` with the room type its kind of home asks for, if it set no type.
+
+    Only a gap is filled. A room type the model set is what the user asked for,
+    "a flat or a private room" say, and a property type is narrower than a room
+    type already. A room type this database does not hold is not filled in
+    either: it would be reported as a name the model invented.
+    """
+    room_type = ROOM_TYPE_OF_HOME.get(output.kind_of_home)
+    if (
+        room_type is None
+        or room_type not in grounding.room_types
+        or output.room_types
+        or output.property_types
+    ):
+        return output
+    return output.model_copy(update={"room_types": (room_type,)})
 
 
 #: Words that say nothing about the place, so their absence from the semantic

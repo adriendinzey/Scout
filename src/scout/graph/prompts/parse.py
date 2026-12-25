@@ -60,6 +60,12 @@ constraint: the words stay in semantic_query. A property type is set only when t
 user names some other kind of building or home that is in the vocabulary, and it \
 sets no room type by itself. A kind that is not in the vocabulary sets no filter, \
 even if it is a sort of flat or house, and stays in semantic_query.
+- kind_of_home says what kind of home the user wants to stay in, judged on the home \
+itself, never on a building or a landmark it is near:
+  - flat_or_house: a flat, an apartment or a house
+  - room_in_one: a room in one of those, or a flat share
+  - other: any other kind of home
+  - not_named: no kind is named, only a place or somewhere
 
 Not filters
 - Character and setting go in semantic_query only: quiet, cosy, stylish, luxury, \
