@@ -41,10 +41,10 @@ of the 425 candidates breaking the price, guest-count, bedroom or neighbourhood
 filter Parse had set. The milestone's review gate was done on 2026-12-25. Every
 quick start step up to the paid query ran from a fresh clone, on one listing in 15,
 except the optional measurement, which needs an idle machine and ran on the full
-index that day. Six queries then ran on the London index with recorded answers from the real model,
-and all 532 listings they returned met conditions written by hand from the request.
-On selective filters a search can miss a few matching listings: 70 of 74 and 62 of
-70 came back here. The evaluation measures that.
+index that day. Six queries then ran on the London index with recorded answers from
+the real model, and all 532 listings they returned met conditions written by hand
+from the request. On selective filters a search can miss a few matching listings:
+70 of 74 and 62 of 70 came back here. The evaluation measures that.
 *Exit: `scout ask` returns filtered results from Brindle for a real query.* **Met.**
 
 ## M3: Agent tool loop ⬜ *(priority)*
