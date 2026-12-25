@@ -399,10 +399,12 @@ searches again; `cold` is what lets it report them apart.
 
 **Exact search is the reference, never a route to an answer.**
 `Retriever.search_exact` ranks the same listings by the same distance under the
-same conditions, with index scans switched off for its transaction, so every row
-is tested. `scout eval label` shows a person its results, and recall is to be
-measured against them. A test reads its plan with both vector indexes present, and
-checks that the same statement would use one without the switch.
+same conditions, by reading every row. It switches index scans off for its
+transaction, but Postgres treats those switches as a cost rather than a ban, so it
+also reads the plan before running it and raises if an index is in it. `scout eval
+label` shows a person its results, and recall is to be measured against them. Tests
+run it on connections set up to favour an index, and check that the same statement
+would use one if nothing stopped it.
 
 ## 5. Schema
 

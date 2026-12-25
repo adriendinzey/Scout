@@ -31,7 +31,8 @@ REGRESSION_CASES: Final = REPO_ROOT / "tests" / "fixtures" / "parse" / "cases.js
 DEFINED_PHRASES: Final = {"well reviewed", "highly rated"}
 
 #: Words whose mapping to a filter the prompt gives away in an example too short
-#: to look for whole: "has a lift" asks for an elevator.
+#: to look for whole: "has a lift" asks for an elevator. Not "dog": that a pet
+#: needs a place that allows pets is a rule of Scout's, and the set tests it as one.
 GIVEN_AWAY: Final = ("lift",)
 
 QUANTITY: Final = re.compile(
@@ -107,6 +108,8 @@ class TestTheCommittedSet:
                 assert query.unsupported, query.slug
             if "amenities" in query.kinds:
                 assert filters.amenities, query.slug
+            if "character_with_filters" in query.kinds:
+                assert filters != NamedFilters(), query.slug
             if "character" in query.kinds:
                 assert filters == NamedFilters(), query.slug
                 assert query.unsupported == (), query.slug

@@ -54,12 +54,17 @@ eval_app = typer.Typer(
 )
 
 QueriesOption = Annotated[Path, typer.Option("--queries", help="The eval set.")]
-LabelsOption = Annotated[Path, typer.Option("--labels", help="Where relevance labels are kept.")]
+LabelsOption = Annotated[
+    Path,
+    typer.Option(
+        "--labels", help="Where relevance labels are kept. They hold Airbnb ids: never commit them."
+    ),
+]
 
 _EXIT_USAGE: Final = 2
 _EXIT_INTERRUPTED: Final = 130
 
-_SNAPSHOT: Final = "SELECT city, snapshot_date FROM data_snapshot"
+_SNAPSHOT: Final = "SELECT city, snapshot_date, loaded_at FROM data_snapshot"
 
 
 def _fail(message: str, exc: Exception) -> NoReturn:
@@ -84,7 +89,11 @@ class _EncoderOnFirstUse:
             self._encoder = load_encoder(
                 self._settings.embedding_model, self._settings.embedding_batch_size
             )
-        return self._encoder.encode(texts)
+        try:
+            return self._encoder.encode(texts)
+        except (RuntimeError, ValueError, OSError, MemoryError) as exc:
+            # Named here, or the search reports it as the database's failure.
+            raise EmbeddingError(f"the model failed: {exc}") from exc
 
 
 @dataclass(frozen=True)
@@ -93,6 +102,8 @@ class _Corpus:
 
     grounding: Grounding
     snapshot: Snapshot
+    #: When it was loaded. Every load changes it, one of the same release too.
+    loaded_at: datetime
     listings: Retriever
 
     def filters_for(self, query: EvalQuery) -> Filters:
@@ -107,12 +118,23 @@ class _Corpus:
             raise EvalSetError(f"{query.slug} filters on names the database lacks ({names})")
         return resolved.filters
 
+    def refuse_a_reload(self) -> None:
+        """Raise if the data was loaded again since this was opened.
 
-def _read_snapshot(conn: Connection) -> Snapshot:
+        A session can stay open for hours. After a reload its listing ids may
+        name other listings, and its answers would be filed under the old release.
+        """
+        with self.listings.read_transaction() as conn:
+            if _read_snapshot(conn) != (self.snapshot, self.loaded_at):
+                raise RetrievalError("the data was reloaded meanwhile; start again")
+
+
+def _read_snapshot(conn: Connection) -> tuple[Snapshot, datetime]:
     row = conn.execute(_SNAPSHOT).fetchone()
     if row is None:
         raise GroundingError("no snapshot is loaded (data_snapshot is empty)")
-    return Snapshot(city=str(row[0]), released=row[1])
+    city, released, loaded_at = row
+    return Snapshot(city=str(city), released=released), loaded_at
 
 
 @contextmanager
@@ -122,10 +144,11 @@ def _open_corpus(settings: Settings) -> Iterator[_Corpus]:
         with open_pool(settings.database_url, max_size=1) as pool:
             with pool.connection() as conn:
                 grounding = load_grounding(conn)
-                snapshot = _read_snapshot(conn)
+                snapshot, loaded_at = _read_snapshot(conn)
             yield _Corpus(
                 grounding=grounding,
                 snapshot=snapshot,
+                loaded_at=loaded_at,
                 listings=Retriever.from_pool(pool, _EncoderOnFirstUse(settings), settings=settings),
             )
     except (GroundingError, RetrievalError, psycopg.Error) as exc:
@@ -160,6 +183,11 @@ def check(queries: QueriesOption = DEFAULT_QUERIES, labels: LabelsOption = DEFAU
     """
     settings = get_settings()
     eval_set = _load_queries(queries)
+    if labels != DEFAULT_LABELS and not labels.is_dir():
+        # The default may not exist yet. One that was asked for and is not there
+        # is a typo, and would read as nothing judged.
+        typer.secho(f"no such directory: {labels}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=_EXIT_USAGE)
     few = settings.thin_result_threshold
     problems: list[str] = []
 
@@ -205,7 +233,10 @@ def _ask(allowed: tuple[Answer, ...]) -> Answer:
     while True:
         # `getchar` turns Ctrl-C and Ctrl-D into KeyboardInterrupt and EOFError,
         # but input that has simply ended comes back empty, for ever.
-        key = typer.getchar()
+        try:
+            key = typer.getchar()
+        except OSError as exc:
+            raise LabelError("labelling needs a terminal to read keys from") from exc
         if not key:
             raise EOFError
         choice = keys.get(key.lower())
@@ -229,6 +260,7 @@ def _label_one(
     def show(candidate: Candidate, position: int, total: int) -> None:
         detail = fetch_listing(candidate.id, corpus.listings)
         reviews = fetch_reviews(candidate.id, MAX_REVIEW_LIMIT, corpus.listings)
+        corpus.refuse_a_reload()
         if detail is None or reviews is None:
             raise RetrievalError(
                 "a listing exact search returned is gone; the data was reloaded meanwhile"
@@ -302,5 +334,5 @@ def label(
         except (EvalSetError, LabelError) as exc:
             _fail("labelling stopped", exc)
         except (KeyboardInterrupt, EOFError) as exc:
-            typer.secho("\ninterrupted; every answer given is saved", err=True)
+            typer.secho("\ninterrupted; the answers saved so far are kept", err=True)
             raise typer.Exit(code=_EXIT_INTERRUPTED) from exc

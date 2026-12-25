@@ -10,9 +10,11 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import math
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 from typing import Any, Final
@@ -373,18 +375,53 @@ def test_exact_search_uses_no_index_and_would_without_the_guard(
     assert _indexes(unguarded[0][0]["Plan"]) != []
 
 
-def test_exact_search_uses_no_index_where_scans_were_switched_off(
-    settings: Settings, executed: list[tuple[RetrievalQuery, Any]]
+#: Few enough matches that an index scan and a small sort can win.
+SELECTIVE: Final = Filters(max_price=45)
+
+
+@contextmanager
+def _retriever_with(settings: Settings, *options: str) -> Iterator[Retriever]:
+    """A retriever whose connections start with these server settings."""
+    given = " ".join(f"-c {option}" for option in (f"search_path={SCHEMA},public", *options))
+    with open_pool(make_conninfo(settings.database_url, options=given), max_size=1) as pool:
+        with pool.connection() as conn:
+            for name, _, value in (option.partition("=") for option in options):
+                assert conn.execute(f"SHOW {name}").fetchone() == (value,)
+        yield Retriever.from_pool(pool, TextEncoder(), settings=settings)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ("enable_seqscan=off",),
+        ("enable_sort=off",),
+        ("enable_seqscan=off", "enable_sort=off"),
+    ],
+)
+def test_exact_search_is_exact_whatever_the_connection_switched_off(
+    corpus: Connection,
+    settings: Settings,
+    executed: list[tuple[RetrievalQuery, Any]],
+    options: tuple[str, ...],
 ) -> None:
     """A setting left over from debugging an index must not bring the index back."""
-    options = f"-c search_path={SCHEMA},public -c enable_seqscan=off"
-    with open_pool(make_conninfo(settings.database_url, options=options), max_size=1) as pool:
-        with pool.connection() as conn:
-            assert conn.execute("SHOW enable_seqscan").fetchone() == ("off",)
-        scans_off = Retriever.from_pool(pool, TextEncoder(), settings=settings)
-        scans_off.search_exact(Filters(max_price=150), QUERY_TEXT, limit=10)
+    expected = _nearest(
+        corpus, lambda row: row["price_gbp"] is not None and row["price_gbp"] <= 45, 100
+    )
+    with _retriever_with(settings, *options) as retriever:
+        found = retriever.search_exact(SELECTIVE, QUERY_TEXT, limit=100)
+    assert [candidate.id for candidate in found] == expected
     ((_, plan),) = executed
     assert _indexes(plan) == []
+
+
+def test_exact_search_refuses_to_answer_from_an_index(settings: Settings) -> None:
+    """Where the switches are not enough, an error: the rows would look fine."""
+    with (
+        _retriever_with(settings, "seq_page_cost=1e+09") as retriever,
+        pytest.raises(RetrievalError, match="would have used listings_embedding_brindle"),
+    ):
+        retriever.search_exact(SELECTIVE, QUERY_TEXT, limit=10)
 
 
 def test_an_exact_search_that_fails_raises(
@@ -528,7 +565,7 @@ def test_a_session_judges_the_exact_nearest_and_resumes_where_it_stopped(
 def test_input_that_ends_partway_keeps_the_answers_given(workspace: Path) -> None:
     result = _run("label", "--query", "calm", keys="y")
     assert result.exit_code == 130
-    assert "every answer given is saved" in result.stderr
+    assert "the answers saved so far are kept" in result.stderr
     assert list(_judgements(workspace, "calm").values()) == [True]
 
 
@@ -613,6 +650,59 @@ def test_a_missing_embedding_model_is_not_blamed_on_the_database(
     assert result.exit_code == 1
     assert "the embedding model could not be used" in result.stderr
     assert "uv sync --extra embed" in result.stderr
+
+
+def test_a_model_that_fails_midway_is_not_blamed_on_the_database(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Broken:
+        def encode(self, texts: Sequence[str]) -> Sequence[Sequence[float]]:
+            raise RuntimeError("cannot allocate")
+
+    monkeypatch.setattr(eval_cli, "load_encoder", lambda *args: Broken())
+    result = _run("label", "--query", "calm")
+    assert result.exit_code == 1
+    assert "the embedding model could not be used" in result.stderr
+    assert "cannot allocate" in result.stderr
+
+
+def test_a_reload_during_a_session_ends_it(
+    workspace: Path, corpus: Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its ids may name other listings now, and it would file answers under the old release."""
+    fetch = eval_cli.fetch_reviews
+    shown: list[int] = []
+
+    def reloaded_before_the_second(listing_id: int, *args: Any) -> Any:
+        shown.append(listing_id)
+        if len(shown) == 2:
+            corpus.execute("UPDATE data_snapshot SET loaded_at = loaded_at + interval '1 second'")
+        return fetch(listing_id, *args)
+
+    monkeypatch.setattr(eval_cli, "fetch_reviews", reloaded_before_the_second)
+    result = _run("label", "--query", "calm", keys="yyy")
+    assert result.exit_code == 1
+    assert "reloaded meanwhile" in result.stderr
+    assert len(_judgements(workspace, "calm")) == 1
+
+
+def test_labelling_without_a_terminal_says_so(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_terminal() -> str:
+        raise OSError(errno.ENXIO, "No such device or address")
+
+    monkeypatch.setattr(eval_cli.typer, "getchar", no_terminal)
+    result = _run("label", "--query", "calm")
+    assert result.exit_code == 1
+    assert "needs a terminal" in result.stderr
+
+
+def test_checking_a_label_directory_that_is_not_there_is_a_usage_error(workspace: Path) -> None:
+    """Mistyped, it would read as a set nobody has judged."""
+    result = _run("check", "--labels", "eval/lables")
+    assert result.exit_code == 2
+    assert "no such directory" in result.stderr
 
 
 def test_an_unknown_slug_is_a_usage_error(workspace: Path) -> None:

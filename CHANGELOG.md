@@ -16,8 +16,9 @@ Notable changes to Scout. Format loosely follows
   judge sees neither rank nor distance. Every answer is saved as it is given, "not
   relevant" is recorded as well as "relevant", and a label file is refused once the
   query's wording or the snapshot has changed.
-- `Retriever.search_exact`: the true nearest listings for a filter set, with every
-  index switched off. It is the reference recall will be measured against.
+- `Retriever.search_exact`: the true nearest listings for a filter set, by reading
+  every row. It raises rather than answer from an index, and is the reference recall
+  will be measured against.
 - Project skeleton: `uv` project targeting Python 3.12, ruff, mypy (strict on
   `src/`), and pytest with unit/integration separation.
 - Docker Compose PostgreSQL 17 image carrying **Brindle** (pinned to

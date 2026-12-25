@@ -497,6 +497,15 @@ def trace_dir_in_repo() -> Path | None:
     return resolved.relative_to(root) if resolved.is_relative_to(root) else None
 
 
+def names_judged_listings(path: Path) -> bool:
+    """Whether a JSON file is what `scout eval label` writes: listings by Airbnb id."""
+    body = json.loads(path.read_text(encoding="utf-8"))
+    judgements = body.get("judgements") if isinstance(body, dict) else None
+    return isinstance(judgements, list) and any(
+        isinstance(item, dict) and "source_listing_id" in item for item in judgements
+    )
+
+
 class TestNoCorpusDataIsInTheRepo:
     """Hard constraint 1. Gitignored is the mechanism; untracked is the claim."""
 
@@ -533,6 +542,22 @@ class TestNoCorpusDataIsInTheRepo:
             name for name in tracked_files() if name.lower().endswith(tuple(CORPUS_SUFFIXES))
         ]
         assert offenders == [], f"corpus-shaped files are tracked: {offenders}"
+
+    def test_no_tracked_file_is_a_label_file(self) -> None:
+        """`scout eval label` can be pointed anywhere, and its files hold Airbnb ids."""
+        offenders = [
+            name
+            for name in tracked_files()
+            if name.endswith(".json") and names_judged_listings(REPO_ROOT / name)
+        ]
+        assert offenders == [], f"relevance labels are tracked: {offenders}"
+
+    def test_the_label_scan_knows_a_label_file(self, tmp_path: Path) -> None:
+        planted = tmp_path / "calm.json"
+        planted.write_text('{"judgements": [{"source_listing_id": 1}]}', encoding="utf-8")
+        assert names_judged_listings(planted)
+        planted.write_text('{"judgements": []}', encoding="utf-8")
+        assert not names_judged_listings(planted)
 
     def test_the_tracked_file_list_was_actually_read(self) -> None:
         """Otherwise the two tests above pass against an empty list."""

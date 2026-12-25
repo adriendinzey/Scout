@@ -565,7 +565,7 @@ def exact_query(
     The same conditions and the same distance, with no fan-out: a disjunction is
     one `= ANY(...)`, which loses nothing when every row is tested. The statement
     is exact only when it runs without an index, and nothing in its text can
-    ensure that: the caller has to forbid index scans (`Retriever.search_exact`).
+    ensure that: the caller has to check the plan (`Retriever.search_exact`).
 
     Ties are broken on the listing id, as the merge of a search's branches does.
 

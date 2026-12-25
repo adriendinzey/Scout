@@ -10,6 +10,7 @@ from __future__ import annotations
 import errno
 import fcntl
 import json
+import traceback
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Final
@@ -111,6 +112,28 @@ class TestALabelFile:
         with pytest.raises(LabelError, match="not a label file"):
             load_labels(tmp_path, QUERY, LONDON)
 
+    @pytest.mark.parametrize(
+        "damage",
+        [
+            ("70000011,", '"70000011x",'),
+            ('"judgements": [', '"judgements": {"70000011": true}, "was": ['),
+            ('"relevant": true', '"relevant": true, "70000011": 1'),
+            ('"relevant": true', '"relevant": '),
+        ],
+    )
+    def test_the_error_never_quotes_a_listing_id(
+        self, tmp_path: Path, damage: tuple[str, str]
+    ) -> None:
+        """An Airbnb id leads back to its host, and this message is printed."""
+        save_labels(tmp_path, no_labels().judge(70000011, relevant=True, at=NOW))
+        path = label_path(tmp_path, QUERY.slug)
+        body = path.read_text(encoding="utf-8")
+        assert damage[0] in body
+        path.write_text(body.replace(*damage), encoding="utf-8")
+        with pytest.raises(LabelError, match="not a label file") as refused:
+            load_labels(tmp_path, QUERY, LONDON)
+        assert "70000011" not in "".join(traceback.format_exception(refused.value))
+
     def test_a_listing_judged_both_ways_is_refused(self, tmp_path: Path) -> None:
         save_labels(tmp_path, no_labels().judge(11, relevant=True, at=NOW))
         path = label_path(tmp_path, QUERY.slug)
@@ -132,6 +155,8 @@ class TestALabelFile:
         """A missing `eval/` means the wrong directory, where nothing ignores the file."""
         with only_session(tmp_path / "labels"):
             save_labels(tmp_path / "labels", no_labels())
+        # Wherever it is, git leaves it alone: the files name listings by Airbnb id.
+        assert (tmp_path / "labels" / ".gitignore").read_text(encoding="utf-8") == "*\n"
         with (
             pytest.raises(LabelError, match="repository root"),
             only_session(tmp_path / "eval" / "labels"),
@@ -355,7 +380,10 @@ def test_host_written_text_cannot_drive_the_terminal() -> None:
     hostile = ListingDetail(
         **{
             **{name: getattr(LISTING, name) for name in ListingDetail.__dataclass_fields__},
-            "name": "Snug\x1b[2J\x07 loft ‮£1",
+            "name": "Snug\x1b[2J\x07 loft \u202e£1",
+            "property_type": "Loft\x1b[2J",
+            "room_type": "Entire\u202e",
+            "neighbourhood": "Hackney\x07",
             "amenities": ("Crib\x1b]0;x\x07",),
         }
     )

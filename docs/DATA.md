@@ -356,8 +356,12 @@ with no Postgres, alongside the schema-level check below, which needs one.
   tracked, and no tracked file is corpus-shaped.
 - `scout eval label` shows a person judging relevance no description, no
   coordinates, no Airbnb id and no unscrubbed review
-  (`tests/integration/test_evaluation.py`). The label files it writes do hold
-  Airbnb ids, which is why `eval/labels/` is ignored.
+  (`tests/integration/test_evaluation.py`). It does show the listing's title and
+  Scout's own id, and it has no `--redact`, so its output is never posted.
+- The label files it writes do hold Airbnb ids. Their directory carries its own
+  `.gitignore`, wherever `--labels` puts it, no tracked file may be one, and the
+  error for a damaged one never quotes it (`tests/unit/test_eval_labels.py`,
+  `tests/unit/test_privacy_audit.py`).
 - The PR template keeps its privacy checkbox, which names listing titles and
   listing ids and points at `--redact`. The bug-report template keeps its box
   asking reporters not to paste personal data, which names the same two and asks

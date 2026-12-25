@@ -32,9 +32,22 @@ too. Every answer is saved as it is given, and the next run carries on from ther
 - To judge a query again from the start, delete `labels/<slug>.json`.
 
 The listings already satisfy the query's filters, so judge the rest of the
-request: the setting, the character, the asks no filter covers. A guest-written
-name shows as `[name]`. The host's description is not shown; the last line of each
-listing gives the `scout data show-doc` command that prints it.
+request: the setting, the character, the asks no filter covers. To keep the
+answers consistent:
+
+- **Something the screen cannot settle**, such as a date or a walk to a station:
+  leave it out, and judge the rest.
+- **Nothing left to judge**, because every ask was a filter: press **y**, unless
+  something shown contradicts the request.
+- **A request about character:** open the full document first. The description is
+  part of what was ranked, but it is not shown here. The last line of each listing
+  gives the `scout data show-doc` command that prints it.
+
+A guest-written name shows as `[name]`. The screen does show listing titles and
+Scout's own ids, so never paste it into an issue or a PR.
+
+To see how consistent the answers are, judge some queries again into another
+directory: `scout eval label --labels eval/labels/second --query SLUG`.
 
 **Do not edit or remove a query once it has labels or a score.** A query Scout does
 badly on is a finding.
@@ -43,7 +56,8 @@ badly on is a finding.
 
 Relevance labels name listings by their Airbnb id in one Inside Airbnb snapshot.
 They are not portable across snapshots, and they are derived from data this
-repository may not republish. The queries are original text, so they are committed.
+repository may not republish. A label directory ignores itself, wherever `--labels`
+puts it. The queries are original text, so they are committed.
 
 Reports are published deliberately, by summarizing a named run into the README,
 rather than by dumping every experiment into git.

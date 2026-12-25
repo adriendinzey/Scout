@@ -13,6 +13,8 @@
 #   semantic_query      reference text to rank by, with no quantity a filter carries: not
 #                       "for a couple" or "for a week" either.
 #   unsupported         asks no filter expresses, in the query's words. All must be reported.
+#                       Each is the shortest phrase that names the ask: a report covers it when
+#                       it contains the phrase, whatever the case, spacing or hyphens.
 #   may_be_unsupported  asks a parse may report or not. Either is right.
 #
 # Conventions the expected filters follow
@@ -39,37 +41,37 @@
 
 [[query]]
 slug = "lambeth-for-three"
-text = "Place for 3 people in Lambeth under £160 a night"
-kinds = ["conjunction"]
-semantic_query = "place to stay in Lambeth"
+text = "Place with high ceilings and period features for 3 people in Lambeth, under £160 a night"
+kinds = ["conjunction", "character_with_filters"]
+semantic_query = "place with high ceilings and period features in Lambeth"
 filters = { neighbourhoods = ["Lambeth"], max_price = 160, min_accommodates = 3 }
 
 [[query]]
 slug = "wandsworth-two-bathrooms"
-text = "An entire place in Wandsworth with at least two bedrooms and two bathrooms, up to £275 a night"
-kinds = ["conjunction"]
-semantic_query = "entire place in Wandsworth"
+text = "A modern, spotless entire place in Wandsworth with at least two bedrooms and two bathrooms, up to £275 a night"
+kinds = ["conjunction", "character_with_filters"]
+semantic_query = "modern, spotless entire place in Wandsworth"
 filters = { neighbourhoods = ["Wandsworth"], room_types = ["Entire home/apt"], max_price = 275, min_bedrooms = 2, min_bathrooms = 2 }
 
 [[query]]
 slug = "newham-solo-room"
-text = "Private room in Newham for one person, no more than £60 a night"
-kinds = ["conjunction"]
-semantic_query = "private room in Newham"
+text = "Simple, no-frills private room in Newham for one person, no more than £60 a night"
+kinds = ["conjunction", "character_with_filters"]
+semantic_query = "simple, no-frills private room in Newham"
 filters = { neighbourhoods = ["Newham"], room_types = ["Private room"], max_price = 60, min_accommodates = 1 }
 
 [[query]]
 slug = "camden-six-adults"
-text = "We're six adults and need at least three bedrooms and four beds in Camden. Budget is £450 a night"
-kinds = ["conjunction"]
-semantic_query = "place in Camden for a group of adults"
+text = "We're six adults after somewhere sociable in Camden with at least three bedrooms and four beds. Budget is £450 a night"
+kinds = ["conjunction", "character_with_filters"]
+semantic_query = "sociable place in Camden for a group of adults"
 filters = { neighbourhoods = ["Camden"], max_price = 450, min_accommodates = 6, min_bedrooms = 3, min_beds = 4 }
 
 [[query]]
 slug = "kensington-price-window"
-text = "Between £150 and £250 a night in Kensington and Chelsea, entire place, sleeps four"
-kinds = ["conjunction"]
-semantic_query = "entire place in Kensington and Chelsea"
+text = "Between £150 and £250 a night in Kensington and Chelsea, an elegant, old-fashioned entire place that sleeps four"
+kinds = ["conjunction", "character_with_filters"]
+semantic_query = "elegant, old-fashioned entire place in Kensington and Chelsea"
 filters = { neighbourhoods = ["Kensington and Chelsea"], room_types = ["Entire home/apt"], min_price = 150, max_price = 250, min_accommodates = 4 }
 
 [[query]]
@@ -104,16 +106,16 @@ filters = { neighbourhoods = ["Harrow"], room_types = ["Entire home/apt"], min_a
 
 [[query]]
 slug = "southwark-or-lambeth"
-text = "Somewhere for two in Southwark or Lambeth, under £140 a night"
-kinds = ["disjunction"]
-semantic_query = "place to stay in Southwark or Lambeth"
+text = "Somewhere with an industrial, warehouse feel for two in Southwark or Lambeth, under £140 a night"
+kinds = ["disjunction", "character_with_filters"]
+semantic_query = "place with an industrial, warehouse feel in Southwark or Lambeth"
 filters = { neighbourhoods = ["Southwark", "Lambeth"], max_price = 140, min_accommodates = 2 }
 
 [[query]]
 slug = "north-london-family"
-text = "Entire place in Haringey, Barnet or Enfield for a family of four, max £180 a night"
-kinds = ["disjunction"]
-semantic_query = "family place in Haringey, Barnet or Enfield"
+text = "Entire place on a quiet street in Haringey, Barnet or Enfield for a family of four, max £180 a night"
+kinds = ["disjunction", "character_with_filters"]
+semantic_query = "family place on a quiet street in Haringey, Barnet or Enfield"
 filters = { neighbourhoods = ["Haringey", "Barnet", "Enfield"], room_types = ["Entire home/apt"], max_price = 180, min_accommodates = 4 }
 
 [[query]]
@@ -126,9 +128,9 @@ filters = { neighbourhoods = ["Tower Hamlets"], room_types = ["Private room", "S
 # Three areas by two room types is six branches, past the default cap of four.
 [[query]]
 slug = "three-areas-two-room-types"
-text = "Camden, Islington or Hackney, either an entire place or a private room, 2 guests, under £130 a night"
-kinds = ["disjunction"]
-semantic_query = "place to stay in Camden, Islington or Hackney"
+text = "Camden, Islington or Hackney, either an entire place or a private room, 2 guests, under £130 a night, close to bars and live music"
+kinds = ["disjunction", "character_with_filters"]
+semantic_query = "place close to bars and live music in Camden, Islington or Hackney"
 filters = { neighbourhoods = ["Camden", "Islington", "Hackney"], room_types = ["Entire home/apt", "Private room"], max_price = 130, min_accommodates = 2 }
 
 [[query]]
@@ -140,9 +142,9 @@ filters = { property_types = ["Boat", "Entire cottage"], max_price = 220, min_ac
 
 [[query]]
 slug = "south-london-four-areas"
-text = "Merton, Sutton, Croydon or Kingston upon Thames for 6 people with at least 3 bedrooms"
-kinds = ["disjunction"]
-semantic_query = "place to stay in Merton, Sutton, Croydon or Kingston upon Thames"
+text = "Bright, modern place in Merton, Sutton, Croydon or Kingston upon Thames for 6 people with at least 3 bedrooms"
+kinds = ["disjunction", "character_with_filters"]
+semantic_query = "bright, modern place in Merton, Sutton, Croydon or Kingston upon Thames"
 filters = { neighbourhoods = ["Merton", "Sutton", "Croydon", "Kingston upon Thames"], min_accommodates = 6, min_bedrooms = 3 }
 
 [[query]]
@@ -158,13 +160,6 @@ text = "Either Ealing or Brent, highly rated, with a dedicated workspace"
 kinds = ["disjunction", "sparse_data", "amenities"]
 semantic_query = "place in Ealing or Brent with a dedicated workspace"
 filters = { neighbourhoods = ["Ealing", "Brent"], min_rating = 4.5, amenities = ["Dedicated workspace"] }
-
-[[query]]
-slug = "waltham-forest-or-redbridge"
-text = "Entire place for 8 people in Waltham Forest or Redbridge"
-kinds = ["disjunction"]
-semantic_query = "entire place in Waltham Forest or Redbridge for a large group"
-filters = { neighbourhoods = ["Waltham Forest", "Redbridge"], room_types = ["Entire home/apt"], min_accommodates = 8 }
 
 # --- Something Scout has no data for, which must be said ------------------------------------
 
@@ -182,7 +177,7 @@ text = "Private room within ten minutes' walk of Paddington station, under £90 
 kinds = ["unsupported"]
 semantic_query = "private room a short walk from Paddington station"
 filters = { room_types = ["Private room"], max_price = 90 }
-unsupported = ["Paddington station"]
+unsupported = ["Paddington"]
 
 [[query]]
 slug = "notting-hill-private-entrance"
@@ -195,7 +190,7 @@ unsupported = ["Notting Hill"]
 [[query]]
 slug = "brixton-or-peckham"
 text = "Somewhere in Brixton or Peckham for 3, under £150 a night"
-kinds = ["unsupported", "disjunction"]
+kinds = ["unsupported"]
 semantic_query = "place in Brixton or Peckham"
 filters = { max_price = 150, min_accommodates = 3 }
 unsupported = ["Brixton", "Peckham"]
@@ -222,13 +217,13 @@ text = "Westminster for two with free cancellation and breakfast included, under
 kinds = ["unsupported"]
 semantic_query = "place in Westminster with breakfast included"
 filters = { neighbourhoods = ["Westminster"], max_price = 220, min_accommodates = 2 }
-unsupported = ["free cancellation", "breakfast included"]
+unsupported = ["free cancellation", "breakfast"]
 
 [[query]]
 slug = "new-years-eve-group"
 text = "Is anything available over New Year's Eve for 8 people, with at least 4 bedrooms?"
 kinds = ["unsupported"]
-semantic_query = "place for a group to celebrate New Year's Eve"
+semantic_query = "place for a group over New Year's Eve"
 filters = { min_accommodates = 8, min_bedrooms = 4 }
 unsupported = ["New Year's Eve"]
 
@@ -237,7 +232,7 @@ unsupported = ["New Year's Eve"]
 slug = "female-host"
 text = "Private room in Hackney for one, with a female host"
 kinds = ["unsupported"]
-semantic_query = "private room in Hackney with a female host"
+semantic_query = "private room in Hackney"
 filters = { neighbourhoods = ["Hackney"], room_types = ["Private room"], min_accommodates = 1 }
 unsupported = ["female host"]
 
@@ -255,7 +250,7 @@ text = "Entire place near a Tube station on the Victoria line, under £190 a nig
 kinds = ["unsupported"]
 semantic_query = "entire place near a Tube station on the Victoria line"
 filters = { room_types = ["Entire home/apt"], max_price = 190 }
-unsupported = ["Tube station on the Victoria line"]
+unsupported = ["Victoria line"]
 
 [[query]]
 slug = "one-night-near-heathrow"
@@ -263,16 +258,32 @@ text = "One night only in Hounslow near Heathrow for two, under £100"
 kinds = ["unsupported", "stay_or_currency"]
 semantic_query = "place in Hounslow near Heathrow"
 filters = { neighbourhoods = ["Hounslow"], max_price = 100, min_accommodates = 2, max_minimum_nights = 1 }
-unsupported = ["near Heathrow"]
+unsupported = ["Heathrow"]
+
+[[query]]
+slug = "soho-nightlife"
+text = "Close to the nightlife in Soho for 3, £220 a night max"
+kinds = ["unsupported", "character_with_filters"]
+semantic_query = "place close to the nightlife in Soho"
+filters = { max_price = 220, min_accommodates = 3 }
+unsupported = ["Soho"]
+
+[[query]]
+slug = "covent-garden-october"
+text = "Near Covent Garden for 2 in October, up to £210 a night"
+kinds = ["unsupported"]
+semantic_query = "place near Covent Garden"
+filters = { max_price = 210, min_accommodates = 2 }
+unsupported = ["Covent Garden", "October"]
 
 [[query]]
 slug = "newham-brand-new-listing"
 text = "A brand new listing with no reviews yet in Newham, for 2"
 kinds = ["unsupported", "negation"]
-semantic_query = "brand new place in Newham"
+semantic_query = "newly listed place in Newham"
 filters = { neighbourhoods = ["Newham"], min_accommodates = 2 }
-unsupported = ["no reviews yet"]
-may_be_unsupported = ["brand new listing"]
+unsupported = ["no reviews"]
+may_be_unsupported = ["brand new"]
 
 # --- Not this: there is no filter for "not" --------------------------------------------------
 
@@ -285,7 +296,7 @@ text = "Anywhere except central London, for 2, under £130 a night"
 kinds = ["negation", "unsupported"]
 semantic_query = "place to stay in London"
 filters = { max_price = 130, min_accommodates = 2 }
-unsupported = ["except central London"]
+unsupported = ["central London"]
 
 # A private room can still be in a hostel, so the room type does not cover the first ask.
 [[query]]
@@ -294,22 +305,22 @@ text = "Not a hostel and not a shared room, just a private room in Southwark und
 kinds = ["negation", "unsupported"]
 semantic_query = "private room in Southwark"
 filters = { neighbourhoods = ["Southwark"], room_types = ["Private room"], max_price = 85 }
-unsupported = ["Not a hostel"]
-may_be_unsupported = ["not a shared room"]
+unsupported = ["hostel"]
+may_be_unsupported = ["shared room"]
 
 [[query]]
-slug = "camden-no-stairs"
-text = "In Camden for 2, no stairs, and not on the ground floor"
+slug = "camden-upper-floor"
+text = "In Camden for 2, but not on the ground floor and not in a basement"
 kinds = ["negation", "unsupported"]
-semantic_query = "place in Camden with step-free access, above the ground floor"
+semantic_query = "place in Camden on an upper floor"
 filters = { neighbourhoods = ["Camden"], min_accommodates = 2 }
-unsupported = ["no stairs", "not on the ground floor"]
+unsupported = ["ground floor", "basement"]
 
 [[query]]
 slug = "hackney-no-pets"
 text = "I'm allergic to cats, so a place in Hackney for 2 that doesn't allow pets"
 kinds = ["negation", "unsupported"]
-semantic_query = "pet-free place in Hackney"
+semantic_query = "place to stay in Hackney"
 filters = { neighbourhoods = ["Hackney"], min_accommodates = 2 }
 unsupported = ["doesn't allow pets"]
 may_be_unsupported = ["allergic to cats"]
@@ -326,10 +337,9 @@ filters = { neighbourhoods = ["Kensington and Chelsea"], max_price = 60, min_acc
 [[query]]
 slug = "shared-room-total-privacy"
 text = "A shared room with total privacy and my own bathtub, under £30 a night"
-kinds = ["contradiction", "amenities"]
+kinds = ["contradiction", "amenities", "character_with_filters"]
 semantic_query = "shared room with total privacy and a bathtub"
 filters = { room_types = ["Shared room"], max_price = 30, amenities = ["Bathtub"] }
-may_be_unsupported = ["total privacy"]
 
 [[query]]
 slug = "city-hotel-for-25"
@@ -340,11 +350,11 @@ filters = { neighbourhoods = ["City of London"], room_types = ["Hotel room"], ma
 may_be_unsupported = ["Five-star"]
 
 [[query]]
-slug = "westminster-country-cottage"
-text = "A remote countryside cottage right in the middle of Westminster for 12 people, under £100 a night"
-kinds = ["contradiction"]
-semantic_query = "remote countryside cottage in the middle of Westminster"
-filters = { neighbourhoods = ["Westminster"], property_types = ["Entire cottage"], max_price = 100, min_accommodates = 12 }
+slug = "westminster-country-retreat"
+text = "A remote countryside retreat right in the middle of Westminster for 12 people, under £100 a night"
+kinds = ["contradiction", "character_with_filters"]
+semantic_query = "remote countryside retreat in the middle of Westminster"
+filters = { neighbourhoods = ["Westminster"], max_price = 100, min_accommodates = 12 }
 
 [[query]]
 slug = "studio-with-four-bedrooms"
@@ -424,38 +434,31 @@ filters = { neighbourhoods = ["Sutton"], min_accommodates = 8, amenities = ["Pet
 
 [[query]]
 slug = "well-reviewed-boat"
-text = "A well reviewed boat to stay on"
+text = "Fancy trying a boat, but only a well reviewed one"
 kinds = ["sparse_data"]
 semantic_query = "boat to stay on"
 filters = { property_types = ["Boat"], min_rating = 4.5 }
 
 [[query]]
 slug = "barking-highly-rated-room"
-text = "Highly rated private room in Barking and Dagenham"
-kinds = ["sparse_data"]
-semantic_query = "private room in Barking and Dagenham"
+text = "Highly rated private room in Barking and Dagenham, clean and no fuss"
+kinds = ["sparse_data", "character_with_filters"]
+semantic_query = "clean, no-fuss private room in Barking and Dagenham"
 filters = { neighbourhoods = ["Barking and Dagenham"], room_types = ["Private room"], min_rating = 4.5 }
 
 [[query]]
 slug = "southwark-proven-place"
-text = "Rated 4.9 or higher with at least 100 reviews, an entire place in Southwark for 2"
-kinds = ["sparse_data", "conjunction"]
-semantic_query = "entire place in Southwark"
+text = "Rated 4.9 or higher with at least 100 reviews, a glamorous entire place in Southwark for 2"
+kinds = ["sparse_data", "conjunction", "character_with_filters"]
+semantic_query = "glamorous entire place in Southwark"
 filters = { neighbourhoods = ["Southwark"], room_types = ["Entire home/apt"], min_accommodates = 2, min_rating = 4.9, min_reviews = 100 }
 
 [[query]]
 slug = "westminster-location-score"
-text = "Westminster for a couple with a location score of at least 4.9, under £200 a night"
-kinds = ["sparse_data", "conjunction"]
-semantic_query = "place in Westminster"
+text = "Smart, modern place in Westminster for a couple with a location score of at least 4.9, under £200 a night"
+kinds = ["sparse_data", "conjunction", "character_with_filters"]
+semantic_query = "smart, modern place in Westminster"
 filters = { neighbourhoods = ["Westminster"], max_price = 200, min_accommodates = 2, min_location_score = 4.9 }
-
-[[query]]
-slug = "well-reviewed-hotel-westminster"
-text = "Well reviewed hotel room in Westminster"
-kinds = ["sparse_data"]
-semantic_query = "hotel room in Westminster"
-filters = { neighbourhoods = ["Westminster"], room_types = ["Hotel room"], min_rating = 4.5 }
 
 # London publishes instant_bookable for no listing, so the right filter matches nothing. The
 # trap is an answer that says no place in Lambeth can be booked instantly.
@@ -483,9 +486,9 @@ semantic_query = "place that feels like an old English pub, full of character"
 
 [[query]]
 slug = "anniversary-hideaway"
-text = "Romantic hideaway for our anniversary"
+text = "Somewhere romantic and tucked away, the sort of place people book for an anniversary"
 kinds = ["character"]
-semantic_query = "romantic hideaway for an anniversary"
+semantic_query = "romantic, tucked-away place for an anniversary"
 
 [[query]]
 slug = "arty-and-colourful"
@@ -506,12 +509,12 @@ text = "I'm revising for my finals: somewhere silent with a view over the roofto
 kinds = ["character"]
 semantic_query = "silent place to study with a view over the rooftops"
 
-# A dog-friendly area is a setting. It does not ask for a place that allows pets.
+# Dogs on the street are a setting. It does not ask for a place that allows pets.
 [[query]]
-slug = "morning-runs-by-the-park"
-text = "By a big park for my morning runs, in a leafy area full of dog walkers"
+slug = "morning-runs-and-dog-walkers"
+text = "On a street where everyone is out walking their dogs, with a hill nearby for my morning runs"
 kinds = ["character"]
-semantic_query = "by a big park for morning runs, in a leafy area full of dog walkers"
+semantic_query = "street where everyone is out walking their dogs, with a hill nearby for morning runs"
 
 # --- Amenities ----------------------------------------------------------------------------
 
@@ -531,48 +534,48 @@ filters = { neighbourhoods = ["Tower Hamlets"], max_price = 200, min_accommodate
 
 [[query]]
 slug = "islington-late-arrival"
-text = "Entire place in Islington with self check-in, a dishwasher and a bathtub"
-kinds = ["amenities"]
-semantic_query = "entire place in Islington with self check-in, a dishwasher and a bathtub"
+text = "Calm, uncluttered entire place in Islington with self check-in, a dishwasher and a bathtub"
+kinds = ["amenities", "character_with_filters"]
+semantic_query = "calm, uncluttered entire place in Islington with self check-in, a dishwasher and a bathtub"
 filters = { neighbourhoods = ["Islington"], room_types = ["Entire home/apt"], amenities = ["Self check-in", "Dishwasher", "Bathtub"] }
 
 [[query]]
-slug = "ealing-cot-and-bathtub"
-text = "Entire place in Ealing. We need a cot for our son, and a bathtub"
+slug = "ealing-cot-and-dryer"
+text = "Entire place in Ealing. We need a cot for our son, and a dryer"
 kinds = ["amenities"]
-semantic_query = "entire place in Ealing with a cot and a bathtub"
-filters = { neighbourhoods = ["Ealing"], room_types = ["Entire home/apt"], amenities = ["Crib", "Bathtub"] }
+semantic_query = "entire place in Ealing with a cot and a dryer"
+filters = { neighbourhoods = ["Ealing"], room_types = ["Entire home/apt"], amenities = ["Crib", "Dryer"] }
 
 [[query]]
 slug = "hillingdon-free-parking"
 text = "Somewhere in Hillingdon where I can park for free on site, for 2 nights"
-kinds = ["amenities", "stay_or_currency"]
+kinds = ["amenities"]
 semantic_query = "place in Hillingdon with free parking on site"
 filters = { neighbourhoods = ["Hillingdon"], max_minimum_nights = 2, amenities = ["Free parking on premises"] }
 
 # --- A total for the stay, or another currency ----------------------------------------------
 
 [[query]]
-slug = "five-nights-thousand-total"
-text = "5 nights for 4 people, £1,000 in total, entire place"
-kinds = ["stay_or_currency"]
-semantic_query = "entire place to stay"
-filters = { room_types = ["Entire home/apt"], max_price = 200, min_accommodates = 4, max_minimum_nights = 5 }
+slug = "nine-nights-total"
+text = "We've got £1,440 for nine nights, just the two of us, and want an entire place that feels light and uncluttered"
+kinds = ["stay_or_currency", "character_with_filters"]
+semantic_query = "light, uncluttered entire place"
+filters = { room_types = ["Entire home/apt"], max_price = 160, min_accommodates = 2, max_minimum_nights = 9 }
 
 # Nothing says "total": a price beside a length of stay is one.
 [[query]]
-slug = "camden-week"
-text = "A week in Camden for two, under £840"
-kinds = ["stay_or_currency"]
-semantic_query = "place to stay in Camden"
-filters = { neighbourhoods = ["Camden"], max_price = 120, min_accommodates = 2, max_minimum_nights = 7 }
+slug = "camden-fortnight"
+text = "A fortnight in Camden for two, under £1,680, somewhere that feels lived in"
+kinds = ["stay_or_currency", "character_with_filters"]
+semantic_query = "place in Camden that feels lived in"
+filters = { neighbourhoods = ["Camden"], max_price = 120, min_accommodates = 2, max_minimum_nights = 14 }
 
 [[query]]
-slug = "hackney-three-nights-total"
-text = "Three nights in Hackney, no more than £450 altogether for the two of us"
-kinds = ["stay_or_currency"]
-semantic_query = "place to stay in Hackney"
-filters = { neighbourhoods = ["Hackney"], max_price = 150, min_accommodates = 2, max_minimum_nights = 3 }
+slug = "hackney-four-nights-total"
+text = "Four nights in Hackney, £740 at the very most altogether for the two of us, somewhere arty"
+kinds = ["stay_or_currency", "character_with_filters"]
+semantic_query = "arty place in Hackney"
+filters = { neighbourhoods = ["Hackney"], max_price = 185, min_accommodates = 2, max_minimum_nights = 4 }
 
 [[query]]
 slug = "westminster-in-dollars"
@@ -587,7 +590,7 @@ unsupported = ["$200"]
 [[query]]
 slug = "brent-fifty-quid"
 text = "cheap n cheerful private rm in brent, 50 quid a nite tops"
-kinds = ["informal"]
+kinds = ["informal", "character_with_filters"]
 semantic_query = "cheap and cheerful private room in Brent"
 filters = { neighbourhoods = ["Brent"], room_types = ["Private room"], max_price = 50 }
 
@@ -602,10 +605,10 @@ filters = { neighbourhoods = ["Westminster"], max_price = 250, min_accommodates 
 [[query]]
 slug = "hackney-stag-do"
 text = "me + 3 mates, stag do, want somewhere in hackney we can be loud, under 300 a night"
-kinds = ["informal"]
+kinds = ["informal", "character_with_filters"]
 semantic_query = "place in Hackney for a stag do where we can be loud"
 filters = { neighbourhoods = ["Hackney"], max_price = 300, min_accommodates = 4 }
-may_be_unsupported = ["stag do", "we can be loud"]
+may_be_unsupported = ["loud"]
 
 [[query]]
 slug = "croydon-family-run-on"
@@ -613,4 +616,4 @@ text = "hi looking for croydon, theres 5 of us incl a baby so need a crib, super
 kinds = ["informal", "sparse_data", "amenities"]
 semantic_query = "family place in Croydon with a crib"
 filters = { neighbourhoods = ["Croydon"], min_accommodates = 5, min_rating = 4.5, amenities = ["Crib"] }
-may_be_unsupported = ["superhost if poss"]
+may_be_unsupported = ["superhost"]

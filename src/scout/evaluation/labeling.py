@@ -27,7 +27,8 @@ from scout.tools.detail import ListingDetail, ReviewsResult
 
 #: Listings judged per query, nearest first by exact search. Precision is
 #: reported over a method's first five, and a method that finds most of the true
-#: ten nearest draws its five from these.
+#: ten nearest draws its five from these. One that reorders by something else, or
+#: loosens a filter, can return others, which are judged later from its own runs.
 DEFAULT_DEPTH: Final = 10
 
 WIDTH: Final = 88
@@ -171,7 +172,7 @@ def render_listing(listing: ListingDetail, reviews: ReviewsResult) -> str:
     """Everything a judge is shown about one listing. Pure."""
     lines = [
         _wrapped(_printable(listing.name)),
-        f"{listing.property_type} ({listing.room_type}) in {listing.neighbourhood}",
+        _printable(f"{listing.property_type} ({listing.room_type}) in {listing.neighbourhood}"),
         _facts(listing),
         _standing(listing),
         _wrapped(_printable(", ".join(listing.amenities)) or "none listed", first="Amenities: "),

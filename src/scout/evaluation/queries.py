@@ -33,6 +33,7 @@ QueryKind = Literal[
     "few_matches",
     "sparse_data",
     "character",
+    "character_with_filters",
     "amenities",
     "stay_or_currency",
     "informal",

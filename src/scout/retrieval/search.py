@@ -48,7 +48,7 @@ from psycopg.rows import DictRow, dict_row
 from scout.config import Settings
 from scout.data.document import plain_text
 from scout.data.embed import Encoder, check_vectors
-from scout.data.index import BRINDLE_INDEX
+from scout.data.index import BRINDLE_INDEX, plan_nodes
 from scout.retrieval.filters import Filters
 from scout.retrieval.pool import Connection, Pool
 from scout.retrieval.query import (
@@ -364,16 +364,21 @@ _SET_READ_LIMITS: Final = (
     "set_config('transaction_read_only', 'on', true)"
 )
 
-# What makes `search_exact` exact. With either vector index in play the "ground
-# truth" would be the approximation it is there to judge. These switches add a
-# cost rather than forbid, so the sequential scan has to be left on: with every
-# kind of scan penalised alike, an index could win again.
-_FORBID_INDEX_SCANS: Final = (
+# What steers `search_exact` away from the vector indexes. With one in play the
+# "ground truth" would be the approximation it is there to judge. These switches
+# only add a cost, so the scan and the sort have to be left on: with every plan
+# penalised alike, an index could win again. That still leaves the cost settings,
+# so the plan is read before it is trusted (`_refuse_an_index`), and planned with
+# its values each time, so that the plan read is the plan run.
+_DISCOURAGE_INDEXES: Final = (
     "SELECT set_config('enable_seqscan', 'on', true), "
+    "set_config('enable_sort', 'on', true), "
     "set_config('enable_indexscan', 'off', true), "
     "set_config('enable_indexonlyscan', 'off', true), "
-    "set_config('enable_bitmapscan', 'off', true)"
+    "set_config('enable_bitmapscan', 'off', true), "
+    "set_config('plan_cache_mode', 'force_custom_plan', true)"
 )
+_EXPLAIN: Final = sql.SQL("EXPLAIN (COSTS OFF, FORMAT JSON) {}")
 
 # Taken before the index is checked, and held until the attempt commits. A
 # reload's DROP INDEX needs an exclusive lock on the table, so from here on it
@@ -406,6 +411,25 @@ class _BranchRows:
 def _fetch_branch(cursor: psycopg.Cursor[DictRow], query: RetrievalQuery) -> list[DictRow]:
     cursor.execute(query.statement, query.params)
     return cursor.fetchall()
+
+
+def _refuse_an_index(conn: Connection, query: RetrievalQuery) -> None:
+    """Raise unless the server would answer ``query`` by reading every row.
+
+    An index would return plausible listings in a plausible order, and nothing
+    in the rows would say that some were missing.
+    """
+    used = {
+        str(node["Index Name"])
+        for (document,) in conn.execute(_EXPLAIN.format(query.statement), query.params)
+        for node in plan_nodes(document[0]["Plan"])
+        if "Index Name" in node
+    }
+    if used:
+        raise RetrievalError(
+            f"exact search would have used {', '.join(sorted(used))}, so its result would not "
+            f"be exact; check the server's planner cost settings"
+        )
 
 
 def _elapsed_ms(since: float) -> float:
@@ -620,8 +644,9 @@ class Retriever:
 
         Raises:
             ValueError: if `semantic_query` is blank, or `limit` is below 1.
-            RetrievalError: if the query cannot be embedded, or the database
-                fails or takes longer than the query's wall-clock budget.
+            RetrievalError: if the query cannot be embedded, the server would
+                use an index, or the database fails or takes longer than the
+                query's wall-clock budget.
         """
         if not semantic_query.strip():
             raise ValueError("semantic_query is blank; there is nothing to rank by")
@@ -633,7 +658,8 @@ class Retriever:
         )
         try:
             with self.read_transaction() as conn:
-                conn.execute(_FORBID_INDEX_SCANS)
+                conn.execute(_DISCOURAGE_INDEXES)
+                _refuse_an_index(conn, query)
                 with conn.cursor(row_factory=dict_row) as cursor:
                     rows = _fetch_branch(cursor, query)
         except psycopg.Error as exc:

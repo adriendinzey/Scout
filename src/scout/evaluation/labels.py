@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Final, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, ValidationError
+from pydantic_core import ErrorDetails
 
 from scout.evaluation.queries import EvalQuery
 
@@ -87,6 +88,17 @@ class QueryLabels(BaseModel):
         return self.model_copy(update={"judgements": (*kept, judgement)})
 
 
+def _damage(error: ErrorDetails) -> str:
+    """One problem with a label file: where it is and what, never what it holds.
+
+    The value, and the name of a key that does not belong, are left out: either
+    can be an Airbnb id, and this is printed.
+    """
+    known = {*QueryLabels.model_fields, *Judgement.model_fields}
+    where = ".".join(str(part) for part in error["loc"] if isinstance(part, int) or part in known)
+    return f"{where}: {error['msg']}" if where else error["msg"]
+
+
 @contextmanager
 def only_session(directory: Path) -> Iterator[None]:
     """Hold the label directory for one labelling session.
@@ -94,6 +106,9 @@ def only_session(directory: Path) -> Iterator[None]:
     A session keeps a query's judgements in memory and rewrites its file whole,
     so a second one on the same query would undo the first's answers unnoticed.
     The lock belongs to the process and goes with it, however it ends.
+
+    The directory is made to ignore itself, because a label file names listings
+    by their Airbnb id and ``--labels`` can point anywhere in the repository.
 
     Raises:
         LabelError: if another session holds it, or the directory cannot be
@@ -106,6 +121,7 @@ def only_session(directory: Path) -> Iterator[None]:
 
     try:
         directory.mkdir(exist_ok=True)
+        (directory / ".gitignore").write_text("*\n", encoding="utf-8")
         lock = (directory / ".lock").open("w", encoding="utf-8")
     except OSError as exc:
         raise LabelError(
@@ -154,7 +170,9 @@ def load_labels(directory: Path, query: EvalQuery, snapshot: Snapshot) -> QueryL
     try:
         labels = QueryLabels.model_validate_json(body)
     except ValidationError as exc:
-        raise LabelError(f"{path} is not a label file: {exc}") from exc
+        problems = exc.errors(include_input=False, include_url=False)
+        # `from None`: the original error quotes the file in any traceback.
+        raise LabelError(f"{path} is not a label file ({_damage(problems[0])})") from None
 
     if (labels.slug, labels.text) != (query.slug, query.text):
         raise LabelError(
