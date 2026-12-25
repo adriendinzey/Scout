@@ -58,6 +58,10 @@ SNAPSHOT: Final = Snapshot(city="Synthetic City", released=date(2026, 1, 1))
 #: reload is until it is embedded again.
 UNEMBEDDED: Final = 1
 
+#: Listings that share one vector, the one this text embeds to.
+TWINS: Final = tuple(range(50, 90))
+TWIN_TEXT: Final = "forty of a kind"
+
 QUERY_TEXT: Final = "somewhere calm"
 DESCRIPTION: Final = "The host's own words about the harbour."
 REVIEW: Final = "Marisol was a wonderful host.<br/>Quiet street."
@@ -189,6 +193,13 @@ def _insert_listings(conn: Connection) -> None:
         )
         """
     )
+    # Highest id first, so that the order they sit in is not the order they rank in.
+    (shared,) = TextEncoder().encode([TWIN_TEXT])
+    for listing_id in reversed(TWINS):
+        conn.execute(
+            "UPDATE listings SET embedding = %s::real[]::brindle_vector WHERE id = %s",
+            (list(shared), listing_id),
+        )
     conn.execute(
         "INSERT INTO reviews (listing_id, date, comments) SELECT id, %s, %s FROM listings",
         (date(2025, 6, 1), REVIEW),
@@ -306,6 +317,12 @@ def test_exact_search_returns_every_match_when_fewer_than_the_limit(
     assert len(expected) > 100
     found = retriever.search_exact(filters, QUERY_TEXT, limit=LISTINGS)
     assert [candidate.id for candidate in found] == expected
+
+
+def test_listings_at_the_same_distance_come_back_in_id_order(retriever: Retriever) -> None:
+    """Otherwise which of them made the cut, and so was judged, could change between runs."""
+    found = retriever.search_exact(Filters(), TWIN_TEXT, limit=10)
+    assert [candidate.id for candidate in found] == list(TWINS[:10])
 
 
 def test_a_listing_with_no_embedding_is_left_out(retriever: Retriever) -> None:

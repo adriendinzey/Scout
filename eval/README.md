@@ -28,6 +28,7 @@ too. Every answer is saved as it is given, and the next run carries on from ther
 
 - `--query SLUG` judges one query. Repeat it for several.
 - `--depth 20` judges more listings per query. Earlier answers are kept.
+- One session at a time: a second one is refused, because it would overwrite answers.
 - To judge a query again from the start, delete `labels/<slug>.json`.
 
 The listings already satisfy the query's filters, so judge the rest of the

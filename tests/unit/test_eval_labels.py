@@ -27,6 +27,7 @@ from scout.evaluation.labels import (
     Snapshot,
     label_path,
     load_labels,
+    only_session,
     save_labels,
     unclaimed_labels,
 )
@@ -89,8 +90,10 @@ class TestALabelFile:
     ) -> None:
         """Listing ids are not stable between snapshots, so they would name other places."""
         save_labels(tmp_path, no_labels().judge(11, relevant=True, at=NOW))
-        with pytest.raises(LabelError, match="2026-06-19 London"):
+        with pytest.raises(LabelError, match="2026-06-19 London") as refused:
             load_labels(tmp_path, QUERY, other)
+        # The place it suggests has to be inside the ignored directory.
+        assert str(tmp_path / other.released.isoformat()) in str(refused.value)
 
     def test_a_corrected_filter_keeps_the_judgements(self, tmp_path: Path) -> None:
         labels = no_labels().judge(11, relevant=True, at=NOW)
@@ -125,10 +128,25 @@ class TestALabelFile:
 
     def test_the_directory_is_created_but_not_a_whole_path(self, tmp_path: Path) -> None:
         """A missing `eval/` means the wrong directory, where nothing ignores the file."""
-        save_labels(tmp_path / "labels", no_labels())
-        assert label_path(tmp_path / "labels", QUERY.slug).exists()
-        with pytest.raises(LabelError, match="repository root"):
-            save_labels(tmp_path / "eval" / "labels", no_labels())
+        with only_session(tmp_path / "labels"):
+            save_labels(tmp_path / "labels", no_labels())
+        with (
+            pytest.raises(LabelError, match="repository root"),
+            only_session(tmp_path / "eval" / "labels"),
+        ):
+            pass
+        assert not (tmp_path / "eval").exists()
+
+    def test_a_second_session_is_refused_until_the_first_ends(self, tmp_path: Path) -> None:
+        """Each rewrites a file whole from memory, so one would undo the other's answers."""
+        with (
+            only_session(tmp_path),
+            pytest.raises(LabelError, match="another labelling session"),
+            only_session(tmp_path),
+        ):
+            pass
+        with only_session(tmp_path):
+            pass
 
     def test_a_failed_write_leaves_the_earlier_file_whole(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

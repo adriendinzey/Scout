@@ -30,6 +30,7 @@ from scout.evaluation.labels import (
     QueryLabels,
     Snapshot,
     load_labels,
+    only_session,
     save_labels,
     unclaimed_labels,
 )
@@ -249,6 +250,18 @@ def _label_one(
     )
 
 
+def _judge_all(
+    eval_set: Sequence[EvalQuery], corpus: _Corpus, *, directory: Path, depth: int
+) -> None:
+    for query in eval_set:
+        judged, go_on = _label_one(query, corpus, directory=directory, depth=depth)
+        if not go_on:
+            typer.echo("stopped; every answer given is saved")
+            return
+        typer.echo(f"{query.slug}: {len(judged.judged)} judged, {len(judged.relevant)} relevant")
+    typer.secho("reached the end; run it again for any listing you skipped", fg=typer.colors.GREEN)
+
+
 @eval_app.command("label")
 def label(
     only: Annotated[
@@ -284,17 +297,10 @@ def label(
 
     with _open_corpus(settings) as corpus:
         try:
-            for query in eval_set:
-                judged, go_on = _label_one(query, corpus, directory=labels, depth=depth)
-                if not go_on:
-                    typer.echo("stopped; every answer given is saved")
-                    return
-                typer.echo(
-                    f"{query.slug}: {len(judged.judged)} judged, {len(judged.relevant)} relevant"
-                )
+            with only_session(labels):
+                _judge_all(eval_set, corpus, directory=labels, depth=depth)
         except (EvalSetError, LabelError) as exc:
             _fail("labelling stopped", exc)
         except (KeyboardInterrupt, EOFError) as exc:
             typer.secho("\ninterrupted; every answer given is saved", err=True)
             raise typer.Exit(code=_EXIT_INTERRUPTED) from exc
-    typer.secho("reached the end; run it again for any listing you skipped", fg=typer.colors.GREEN)

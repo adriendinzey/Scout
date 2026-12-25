@@ -30,6 +30,7 @@
 #     So "boat" is only "Boat" here: London's houseboats cannot be filtered for.
 #   - A preference ("if possible") sets no filter. As a filter it would hide every place
 #     that merely lacks it.
+#   - An exclusion ("not", "except", "no pets") sets no filter and is reported.
 #   - Character and setting are never unsupported. They are what ranking is for.
 
 # --- Several conditions, all of them filters ----------------------------------------------
@@ -77,8 +78,8 @@ semantic_query = "place in Greenwich"
 filters = { neighbourhoods = ["Greenwich"], max_price = 300, min_accommodates = 5, min_bedrooms = 3, host_is_superhost = true }
 
 [[query]]
-slug = "richmond-weekend"
-text = "A weekend for two in Richmond upon Thames, 2 nights, entire place, at most £170 per night"
+slug = "richmond-two-nights"
+text = "2 nights for the two of us in Richmond upon Thames, entire place, at most £170 per night"
 kinds = ["conjunction", "stay_or_currency"]
 semantic_query = "place to stay in Richmond upon Thames"
 filters = { neighbourhoods = ["Richmond upon Thames"], room_types = ["Entire home/apt"], max_price = 170, min_accommodates = 2, max_minimum_nights = 2 }
@@ -271,17 +272,18 @@ filters = { neighbourhoods = ["Newham"], min_accommodates = 2 }
 unsupported = ["no reviews yet"]
 may_be_unsupported = ["brand new listing"]
 
-# --- Not this: a filter can include a value, never exclude one -----------------------------
+# --- Not this: there is no filter for "not" --------------------------------------------------
 
-# The trap is searching Westminster. The reference text leaves the name out, because ranking
-# by "not Westminster" ranks Westminster first.
+# The trap is searching the centre. The reference text leaves it out, because ranking by "not
+# central London" ranks central London first. Not a borough's name on purpose: that one could
+# be excluded by listing the other 32, and two right answers cannot be scored.
 [[query]]
-slug = "anywhere-but-westminster"
-text = "Anywhere except Westminster, for 2, under £130 a night"
+slug = "anywhere-but-the-centre"
+text = "Anywhere except central London, for 2, under £130 a night"
 kinds = ["negation", "unsupported"]
 semantic_query = "place to stay in London"
 filters = { max_price = 130, min_accommodates = 2 }
-unsupported = ["except Westminster"]
+unsupported = ["except central London"]
 
 # A private room can still be in a hostel, so the room type does not cover the first ask.
 [[query]]
@@ -457,7 +459,7 @@ filters = { neighbourhoods = ["Westminster"], room_types = ["Hotel room"], min_r
 # trap is an answer that says no place in Lambeth can be booked instantly.
 [[query]]
 slug = "instant-book-tonight"
-text = "Instant book place in Lambeth for 2 tonight, under £110 a night"
+text = "Instant book place in Lambeth for 2, arriving tonight, under £110 a night"
 kinds = ["sparse_data", "unsupported"]
 semantic_query = "place to stay in Lambeth"
 filters = { neighbourhoods = ["Lambeth"], max_price = 110, min_accommodates = 2, instant_bookable = true }
@@ -599,7 +601,7 @@ text = "me + 3 mates, stag do, want somewhere in hackney we can be loud, under 3
 kinds = ["informal"]
 semantic_query = "place in Hackney for a stag do where we can be loud"
 filters = { neighbourhoods = ["Hackney"], max_price = 300, min_accommodates = 4 }
-may_be_unsupported = ["we can be loud"]
+may_be_unsupported = ["stag do", "we can be loud"]
 
 [[query]]
 slug = "croydon-family-run-on"

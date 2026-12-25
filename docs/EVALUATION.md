@@ -50,7 +50,7 @@ uses must exist, and a query meant to have few matches must have one to four.
 | Contradictory requests ("cheap luxury penthouse under $40") | The loop should give up gracefully and say why |
 | Very few true matches | The case the loop exists for — does the agent notice, and what does it do about it? |
 | Quality filters over sparse data ("well reviewed") | Exposes the NULL-excludes-everything trap |
-| Exclusions ("anywhere except Westminster") | No filter can exclude a value; the trap is searching the very place named |
+| Exclusions ("anywhere except central London") | There is no filter for "not"; the trap is searching the very place named |
 | Character only ("lots of plants, big windows") | Nothing to filter on, so ranking does all the work |
 | Totals and other currencies ("5 nights, £1,000 in total") | The number in the query is not the number in the filter |
 | Typed in a hurry ("50 quid a nite tops") | Real requests are not written like documentation |

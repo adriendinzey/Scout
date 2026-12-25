@@ -52,14 +52,14 @@ class EvalQuery(BaseModel):
     #: Names the query in reports, and its label file. The pattern keeps it a
     #: plain file name.
     slug: str = Field(pattern=r"^[a-z0-9]+(-[a-z0-9]+)*$")
-    text: str = Field(min_length=1)
+    text: str
     kinds: tuple[QueryKind, ...] = Field(min_length=1)
     #: The filters a correct parse sets, by name. One left out must be unset.
     filters: NamedFilters = NamedFilters()
     #: Reference text to rank by. Retrieval methods are compared on this and
     #: ``filters``, so that comparison does not depend on Parse. Parse's own
     #: wording is not scored against it.
-    semantic_query: str = Field(min_length=1)
+    semantic_query: str
     #: Asks no filter expresses, in the query's own words. Each must be reported.
     unsupported: tuple[str, ...] = ()
     #: Asks a parse may report or not: either reading of the query is defensible.
@@ -69,6 +69,8 @@ class EvalQuery(BaseModel):
     def _is_scorable(self) -> Self:
         # `NamedFilters` has no bounds of its own; `Filters` is where they live.
         Filters.model_validate(self.filters.model_dump(include=set(PASSTHROUGH_FIELDS)))
+        if not self.text.strip() or not self.semantic_query.strip():
+            raise ValueError("text and semantic_query must not be blank")
         said = self.text.casefold()
         for ask in (*self.unsupported, *self.may_be_unsupported):
             if not ask.strip() or ask.casefold() not in said:

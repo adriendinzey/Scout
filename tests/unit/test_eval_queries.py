@@ -161,7 +161,8 @@ class TestASetThatCannotBeScoredIsRefused:
             ('["unsupported"]', '["tricky"]', "kinds"),
             ('["unsupported"]', "[]", "kinds"),
             ('"a-query"', '"../a-query"', "slug"),
-            ('"somewhere quiet"', '""', "semantic_query"),
+            ('"somewhere quiet"', '""', "must not be blank"),
+            ('"somewhere quiet"', '"  "', "must not be blank"),
         ],
     )
     def test_a_mistake_in_a_query_is_named(

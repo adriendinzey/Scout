@@ -17,7 +17,8 @@ reference phrase does not invalidate one: it only brings up other listings.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -86,6 +87,38 @@ class QueryLabels(BaseModel):
         return self.model_copy(update={"judgements": (*kept, judgement)})
 
 
+@contextmanager
+def only_session(directory: Path) -> Iterator[None]:
+    """Hold the label directory for one labelling session.
+
+    A session keeps a query's judgements in memory and rewrites its file whole,
+    so a second one on the same query would undo the first's answers unnoticed.
+    The lock belongs to the process and goes with it, however it ends.
+
+    Raises:
+        LabelError: if another session holds it, or the directory cannot be
+            created. Its parent is not: a missing ``eval/`` means the command
+            was run outside the repository, where nothing ignores the files.
+    """
+    # Not on Windows, and only labelling needs it, so not at the top of a module
+    # that every `scout` command imports.
+    import fcntl
+
+    try:
+        directory.mkdir(exist_ok=True)
+        lock = (directory / ".lock").open("w", encoding="utf-8")
+    except OSError as exc:
+        raise LabelError(
+            f"could not open {directory}: {exc}. Run from the repository root"
+        ) from exc
+    with lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise LabelError(f"another labelling session is open on {directory}") from exc
+        yield
+
+
 def label_path(directory: Path, slug: str) -> Path:
     return directory / f"{slug}.json"
 
@@ -129,7 +162,8 @@ def load_labels(directory: Path, query: EvalQuery, snapshot: Snapshot) -> QueryL
         raise LabelError(
             f"{path} was judged on the {labels.snapshot_date} {labels.city} snapshot, and the "
             f"database holds {snapshot.released} {snapshot.city}. Listing ids do not carry "
-            f"over, so load that snapshot or judge again in another directory"
+            f"over, so load that snapshot, or judge this one with "
+            f"--labels {directory / snapshot.released.isoformat()}"
         )
     if len(labels.judged) != len(labels.judgements):
         raise LabelError(f"{path} judges a listing twice")
@@ -140,17 +174,12 @@ def save_labels(directory: Path, labels: QueryLabels) -> None:
     """Write the file whole, so an interrupt leaves the old one or the new one.
 
     Raises:
-        LabelError: if it cannot be written. The directory is created, its
-            parent is not: a missing ``eval/`` means the command was run
-            outside the repository, where nothing ignores the file.
+        LabelError: if it cannot be written.
     """
     path = label_path(directory, labels.slug)
     staged = path.with_suffix(".tmp")
     try:
-        directory.mkdir(exist_ok=True)
         staged.write_text(labels.model_dump_json(indent=2) + "\n", encoding="utf-8")
         staged.replace(path)
     except OSError as exc:
-        raise LabelError(
-            f"could not write the labels to {path}: {exc}. Run from the repository root"
-        ) from exc
+        raise LabelError(f"could not write the labels to {path}: {exc}") from exc
