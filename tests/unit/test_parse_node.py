@@ -7,6 +7,7 @@ which names London happens to have.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import subprocess
@@ -1209,7 +1210,7 @@ class TestThePromptStates:
             "A property type is set only when the user names some other kind of building or home",
             "it sets no room type by itself",
             "kind_of_home says what kind of home the user wants to stay in",
-            "never a building or a landmark it is near",
+            "never on a building or a landmark it is near",
             "A listing with no value for a field satisfies no condition on it",
             "Prices are per night, in GBP",
             "A price given with a length of stay is the total for the whole stay",
