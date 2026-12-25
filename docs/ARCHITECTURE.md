@@ -62,6 +62,12 @@ Three readings of a request are fixed, so that every query is read the same way:
   a name. A wrong label can still hide a missing amenity, or a place typed in lower
   case or named in one word: it is ranked on, but the user is not told that Scout
   has no filter for it.
+- **A flat, an apartment or a house is an entire place**, and a room in one, or a flat
+  share, is a private room. The model labels the kind of home in a field of its own,
+  `kind_of_home`, and code sets the room type from it where the model set none. It
+  never overrides a room type or a property type the model did set, so "a flat or a
+  boat" that sets only the boat stays boats only. Another word for a home, such as
+  "penthouse", sets nothing unless it is a property type in the data.
 - **A purpose is not a request for an amenity.** "With a newborn" does not require
   a crib. A pet is the exception, since a listing that refuses pets cannot be
   booked for one. The model lists what a purpose suggests in a field of its own,

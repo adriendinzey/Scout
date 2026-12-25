@@ -140,9 +140,9 @@ which is an operator action (`docs/DEVELOPMENT.md` § 7). A recorded answer that
 misses its expectation is listed in the test as a known miss and runs as a strict
 expected failure.
 
-Three recordings have been made on Claude Haiku 5.5. The first two, on 2026-12-03,
+Five recordings have been made on Claude Haiku 5.5. The first two, on 2026-12-03,
 each led to changes to the prompt, and the third, on 2026-12-24, follows the second
-of those. Queries the prompt had not been adjusted for are scored apart, because a
+of those. The last two, on 2026-12-25, are described after it. Queries the prompt had not been adjusted for are scored apart, because a
 prompt can be fitted to the queries it was corrected on:
 
 | | Second recording | Third recording |
@@ -178,6 +178,33 @@ filters are right, but the semantic query says "two bedrooms" again. One answer 
 got worse without missing its expectation, which allows either reading: "penthouse"
 is no longer reported as something Scout has no filter for, though it is still
 ranked on.
+
+**A flat or a house, in words and then in code.** On 2026-12-25 the owner decided that
+a flat, an apartment or a house means an entire place, and a room in one a private
+room. The fourth recording only said so in the prompt. Asked for "either a flat or a
+house", the model kept the words and set no room type. For the fifth, the answer
+gained a label for the kind of home, and code sets the room type from it where the
+model set none.
+
+| | Third | Fourth: the rule in words | Fifth: a label, and code |
+|---|---|---|---|
+| Queries that met their expectation | 20 of 21 | 18 of 21 | 19 of 21 |
+| Of those, the unseen ones | 7 of 8 | 6 of 8 | 8 of 8 |
+| Queries with every filter right | 21 of 21 | 20 of 21 | 21 of 21 |
+
+On the fifth, all 21 labels are right, including "near Somerset House", which names a
+landmark and no kind of home, and "penthouse", which is not one of the three words. In
+all three queries about a flat, a house or a room in one, the model again set no room
+type, and the code did. Both misses are in the text to rank by: one repeats "six", and
+one reports the British Museum as unsupported but drops it from that text. The two
+misses of the fourth recording that were not about a flat did not come back, and
+nothing was changed for them.
+
+The queries are not the same in every column. The approved cost of a run covers
+twenty-one, so five new ones took the places of five that asked the same as another
+query and had met their expectation. Only two of the eight unseen queries were
+answered for the first time in the fifth recording. Reviews reworded the rule, and
+what some of the new queries allow, before each recording and not after.
 
 Each column is a single run, so a difference of one or two answers may be chance.
 
