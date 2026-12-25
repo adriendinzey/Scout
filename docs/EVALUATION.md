@@ -53,7 +53,7 @@ uses must exist, and a query meant to have few matches must have one to four.
 | Exclusions ("anywhere except central London") | There is no filter for "not"; the trap is searching the very place named |
 | Character only ("lots of plants, big windows") | Nothing to filter on, so ranking does all the work |
 | Character beside filters ("high ceilings, for 3 in Lambeth, under £160") | The ordinary request: the filters hold, and ranking has to do the rest |
-| Stays and other currencies ("£1,440 for nine nights") | The number in the query is often not the number in the filter. Some give a nightly price beside a stay, as controls |
+| Priced stays and other currencies ("£1,440 for nine nights") | The number in the query is often not the number in the filter. Some give a nightly price beside a stay, as controls |
 | Typed in a hurry ("50 quid a nite tops") | Real requests are not written like documentation |
 
 **Storage:** queries and expected filters are committed — they are original text.

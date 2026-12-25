@@ -60,8 +60,8 @@ badly on is a finding.
 
 Relevance labels name listings by their Airbnb id in one Inside Airbnb snapshot.
 They are not portable across snapshots, and they are derived from data this
-repository may not republish. A label directory ignores itself, wherever `--labels`
-puts it. The queries are original text, so they are committed.
+repository may not republish. `--labels` takes an empty directory
+or one it has used before, and makes it ignore itself. The queries are original text, so they are committed.
 
 Reports are published deliberately, by summarizing a named run into the README,
 rather than by dumping every experiment into git.

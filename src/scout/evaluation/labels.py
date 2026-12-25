@@ -31,6 +31,9 @@ from scout.evaluation.queries import EvalQuery
 
 DEFAULT_LABELS: Final = Path("eval/labels")
 
+#: The ``.gitignore`` of a label directory, itself included.
+_IGNORE_EVERYTHING: Final = "*\n"
+
 
 class LabelError(RuntimeError):
     """A label file cannot be used or written. Never "nothing judged yet"."""
@@ -108,12 +111,14 @@ def only_session(directory: Path) -> Iterator[None]:
     The lock belongs to the process and goes with it, however it ends.
 
     The directory is made to ignore itself, because a label file names listings
-    by their Airbnb id and ``--labels`` can point anywhere in the repository.
+    by their Airbnb id and ``--labels`` can point anywhere in the repository. So it
+    has to be the labels' own: one that holds anything else is refused, untouched.
 
     Raises:
-        LabelError: if another session holds it, or the directory cannot be
-            created or locked. Its parent is not: a missing ``eval/`` means the command
-            was run outside the repository, where nothing ignores the files.
+        LabelError: if another session holds it, or the directory holds other
+            files, or cannot be created or locked. Its parent is not created: a
+            missing ``eval/`` means the command was run outside the repository,
+            where nothing ignores the files.
     """
     # Not on Windows, and only labelling needs it, so not at the top of a module
     # that every `scout` command imports.
@@ -121,7 +126,12 @@ def only_session(directory: Path) -> Iterator[None]:
 
     try:
         directory.mkdir(exist_ok=True)
-        (directory / ".gitignore").write_text("*\n", encoding="utf-8")
+        ignore = directory / ".gitignore"
+        if not any(directory.iterdir()):
+            ignore.write_text(_IGNORE_EVERYTHING, encoding="utf-8")
+        ours = ignore.is_file() and ignore.read_text(encoding="utf-8") == _IGNORE_EVERYTHING
+        if not ours:
+            raise LabelError(f"{directory} holds other files; labels need a directory of their own")
         lock = (directory / ".lock").open("w", encoding="utf-8")
     except OSError as exc:
         raise LabelError(

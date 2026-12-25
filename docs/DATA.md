@@ -358,8 +358,8 @@ with no Postgres, alongside the schema-level check below, which needs one.
   coordinates, no Airbnb id and no unscrubbed review
   (`tests/integration/test_evaluation.py`). It does show the listing's title and
   Scout's own id, and it has no `--redact`, so its output is never posted.
-- The label files it writes do hold Airbnb ids. Their directory carries its own
-  `.gitignore`, wherever `--labels` puts it, no tracked file may be one, and the
+- The label files it writes do hold Airbnb ids. They go in a directory of their
+  own, which carries its own `.gitignore`, no tracked file may be one, and the
   error for a damaged one never quotes it (`tests/unit/test_eval_labels.py`,
   `tests/unit/test_privacy_audit.py`).
 - The PR template keeps its privacy checkbox, which names listing titles and

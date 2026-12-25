@@ -499,7 +499,11 @@ def trace_dir_in_repo() -> Path | None:
 
 def names_judged_listings(path: Path) -> bool:
     """Whether a JSON file is what `scout eval label` writes: listings by Airbnb id."""
-    body = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        body = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        # Tracked but deleted on disk, or not plain JSON: neither is a label file.
+        return False
     judgements = body.get("judgements") if isinstance(body, dict) else None
     return isinstance(judgements, list) and any(
         isinstance(item, dict) and "source_listing_id" in item for item in judgements
@@ -556,8 +560,10 @@ class TestNoCorpusDataIsInTheRepo:
         planted = tmp_path / "calm.json"
         planted.write_text('{"judgements": [{"source_listing_id": 1}]}', encoding="utf-8")
         assert names_judged_listings(planted)
-        planted.write_text('{"judgements": []}', encoding="utf-8")
-        assert not names_judged_listings(planted)
+        for other in ('{"judgements": []}', "// not JSON", "[]"):
+            planted.write_text(other, encoding="utf-8")
+            assert not names_judged_listings(planted)
+        assert not names_judged_listings(tmp_path / "deleted.json")
 
     def test_the_tracked_file_list_was_actually_read(self) -> None:
         """Otherwise the two tests above pass against an empty list."""

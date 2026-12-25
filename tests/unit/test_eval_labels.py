@@ -177,6 +177,17 @@ class TestALabelFile:
             pass
         assert not (tmp_path / "eval").exists()
 
+    @pytest.mark.parametrize("name", [".gitignore", "queries.toml"])
+    def test_a_directory_with_other_files_in_it_is_refused_untouched(
+        self, tmp_path: Path, name: str
+    ) -> None:
+        """`--labels .` must not rewrite the repository's ignore rules, or add some."""
+        (tmp_path / name).write_text("/data/\n", encoding="utf-8")
+        with pytest.raises(LabelError, match="a directory of their own"), only_session(tmp_path):
+            pass
+        assert [path.name for path in tmp_path.iterdir()] == [name]
+        assert (tmp_path / name).read_text(encoding="utf-8") == "/data/\n"
+
     def test_a_second_session_is_refused_until_the_first_ends(self, tmp_path: Path) -> None:
         """Each rewrites a file whole from memory, so one would undo the other's answers."""
         with (
