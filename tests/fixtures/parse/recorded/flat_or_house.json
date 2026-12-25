@@ -1,0 +1,30 @@
+{
+  "query": "Either a flat or a house in Tower Hamlets would do, for six of us, up to £260 a night",
+  "calls": [
+    {
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Either a flat or a house in Tower Hamlets would do, for six of us, up to £260 a night"
+            }
+          ]
+        }
+      ],
+      "response": {
+        "model": "claude-haiku-5-5",
+        "stop_reason": "end_turn",
+        "text": "{\"neighbourhoods\":[\"Tower Hamlets\"],\"room_types\":[],\"property_types\":[],\"min_price\":null,\"max_price\":260,\"min_accommodates\":6,\"min_bedrooms\":null,\"min_beds\":null,\"min_bathrooms\":null,\"max_minimum_nights\":null,\"min_rating\":null,\"min_location_score\":null,\"min_reviews\":null,\"instant_bookable\":null,\"host_is_superhost\":null,\"implied_amenities\":[],\"amenities\":[],\"semantic_query\":\"a flat or a house\",\"unsupported_constraints\":[]}",
+        "usage": {
+          "input_tokens": 38,
+          "output_tokens": 194,
+          "cache_read_tokens": 3768,
+          "cache_write_tokens": 0
+        },
+        "thinking_blocks": 0
+      }
+    }
+  ]
+}

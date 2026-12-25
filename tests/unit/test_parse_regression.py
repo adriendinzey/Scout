@@ -330,6 +330,8 @@ EXPECTED: Final[dict[str, Expected]] = {
     ),
 }
 
+ENTIRE_PLACE: Final = ids("room_types", "Entire home/apt")
+
 #: Queries whose recorded answer is wrong, each with exactly how. A known miss
 #: is a published finding, not a skipped test: it runs as a strict xfail that
 #: expects only :class:`ExpectationMissedError`, so it shows in every run, fails
@@ -337,8 +339,13 @@ EXPECTED: Final[dict[str, Expected]] = {
 #: fails outright on a stale or missing recording. Filled only from a real
 #: recording, never to make a run pass.
 KNOWN_MISSES: Final[dict[str, list[str]]] = {
-    # The filters are right. The number of bedrooms is said again for ranking.
+    # The filters are right in both. A number is said again for ranking. The first
+    # met its expectation on the recording before this one.
+    "disjunction": ["semantic_query repeats 'two', which a filter carries"],
     "named_station": ["semantic_query repeats 'two', which a filter carries"],
+    # The rule this recording was made for. The prompt says a flat or a house is an
+    # entire place, and the answer kept the words but set no room type.
+    "flat_or_house": [f"filters.room_type_ids: expected {ENTIRE_PLACE}, got ()"],
 }
 
 

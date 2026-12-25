@@ -20,7 +20,7 @@
         "usage": {
           "input_tokens": 41,
           "output_tokens": 191,
-          "cache_read_tokens": 3595,
+          "cache_read_tokens": 3768,
           "cache_write_tokens": 0
         },
         "thinking_blocks": 0
