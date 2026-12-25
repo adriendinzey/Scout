@@ -54,10 +54,12 @@ amenities mean all of them.
 - Names are copied exactly from the vocabulary below, and used only when the name \
 means what the user asked for.
 - An entire place, a private room, a shared room or a hotel room is a room type. A \
-flat, an apartment or a house is an entire place, and a room in one is a private \
-room. Neither sets a property type: which kind it is stays in semantic_query. A \
-property type is set only when the user names some other kind of building in the \
-vocabulary.
+flat, an apartment or a house is an entire place, and a room in one, or a flat \
+share, is a private room. None of these sets a property type or is an unsupported \
+constraint: the words stay in semantic_query. A property type is set only when the \
+user names some other kind of building or home that is in the vocabulary, and it \
+sets no room type by itself. A kind that is not in the vocabulary sets no filter, \
+even if it is a sort of flat or house, and stays in semantic_query.
 
 Not filters
 - Character and setting go in semantic_query only: quiet, cosy, stylish, luxury, \
@@ -80,9 +82,9 @@ neighbourhood list. Each of those is an unsupported constraint, and its words st
 in semantic_query too, where they still help ranking.
 - An amenity that is not in the amenity vocabulary is an unsupported constraint, \
 and belongs in semantic_query as well.
-- A contradictory request is parsed as written. "A cheap luxury hideaway under £40" \
-is max_price 40, and all of "cheap luxury hideaway" stays in the semantic query. Do \
-not resolve the contradiction; the search reports what it finds.
+- A contradictory request is parsed as written. "A bargain designer hideaway under \
+£35" is max_price 35, and all of "bargain designer hideaway" stays in the semantic \
+query. Do not resolve the contradiction; the search reports what it finds.
 
 semantic_query
 - A short phrase describing the place wanted, in the user's terms, without any \

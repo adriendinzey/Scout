@@ -1,10 +1,10 @@
 {
-  "about": "Queries for the Parse regression tests, and the vocabulary they are parsed against. Hand-written. The expected parse of each query lives in tests/unit/test_parse_regression.py, written before its first response was recorded; one was changed later, and says so there. A case marked unseen had not been answered when the prompt was written, so its score is reported apart; the test says what a review changed before the answers were recorded. The recorded responses sit beside this file and are refreshed only by scripts/record_parse_fixtures.py.",
+  "about": "Queries for the Parse regression tests, and the vocabulary they are parsed against. Hand-written. The expected parse of each query lives in tests/unit/test_parse_regression.py, written before its first response was recorded; one was changed later, and says so there. A case marked unseen is one no change to the prompt was made for an answer to, so its score is reported apart; the test says which of them had been answered before the latest change. The recorded responses sit beside this file and are refreshed only by scripts/record_parse_fixtures.py.",
   "grounding": {
     "city": "London",
     "neighbourhoods": ["Camden", "Greenwich", "Hackney", "Islington", "Southwark", "Tower Hamlets", "Westminster"],
     "room_types": ["Entire home/apt", "Hotel room", "Private room", "Shared room"],
-    "property_types": ["Boat", "Entire cottage", "Entire home", "Entire loft", "Entire rental unit", "Private room in home", "Room in hotel"],
+    "property_types": ["Boat", "Entire cottage", "Entire home", "Entire loft", "Entire place", "Entire rental unit", "Private room", "Private room in home", "Room in hotel"],
     "amenities": ["Bathtub", "Crib", "Dedicated workspace", "Free parking on premises", "Patio or balcony", "Pets allowed", "Self check-in"]
   },
   "cases": [
@@ -27,7 +27,7 @@
     {"slug": "nightly_price_with_nights", "unseen": true, "query": "5 nights in Greenwich for two people, no more than £130 a night"},
     {"slug": "budget_for_a_week", "unseen": true, "query": "A week somewhere peaceful close to a park, budget of £980, for a couple"},
     {"slug": "flat_or_house", "unseen": true, "query": "Either a flat or a house in Tower Hamlets would do, for six of us, up to £260 a night"},
-    {"slug": "room_in_a_house", "unseen": true, "query": "A room in a family house in Camden for one, somewhere homely, under £75 a night"},
+    {"slug": "room_in_a_house", "unseen": true, "query": "A room in a family house in Camden for two of us, somewhere homely, under £75 a night"},
     {"slug": "old_cottage", "unseen": true, "query": "An old cottage with beams for three of us, up to £190 a night"}
   ]
 }

@@ -28,7 +28,9 @@ as mere description is gone, because it is a property type in London. Three new
 unseen queries ask about both. They took the places of three that asked the same as
 another query here, because the approved cost of a run covers twenty-one:
 ``unnamed_setting``, ``toddler_at_home`` and ``price_with_nights``. All three had met
-their expectation.
+their expectation. The other five unseen queries had been answered once by then, so
+only the new three are answered for the first time. A review reworded the rule and
+two of the three expectations before any answer was recorded.
 
 The recorded answers are replayed through the real Parse node with the backend
 faked, so this runs in the unit suite with no key, no network and no cost.
@@ -303,7 +305,7 @@ EXPECTED: Final[dict[str, Expected]] = {
             max_price=260,
             min_accommodates=6,
         ),
-        semantic_mentions=("flat|house",),
+        semantic_mentions=("flat", "house"),
     ),
     # The house is where the room is.
     "room_in_a_house": Expected(
@@ -311,9 +313,9 @@ EXPECTED: Final[dict[str, Expected]] = {
             neighbourhood_ids=ids("neighbourhoods", "Camden"),
             room_type_ids=ids("room_types", "Private room"),
             max_price=75,
-            min_accommodates=1,
+            min_accommodates=2,
         ),
-        semantic_mentions=("homely",),
+        semantic_mentions=("homely", "house"),
     ),
     # A cottage is a property type of its own. Like the boat, it sets no room type.
     "old_cottage": Expected(
@@ -323,6 +325,8 @@ EXPECTED: Final[dict[str, Expected]] = {
             min_accommodates=3,
         ),
         semantic_mentions=("old", "beam"),
+        # Beams can be read as a feature Scout has no filter for.
+        unsupported_may_mention=("beam",),
     ),
 }
 
