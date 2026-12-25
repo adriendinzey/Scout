@@ -592,12 +592,16 @@ def test_fixed_mode_does_not_care_what_the_agent_s_model_is(
 class RenamingBackend:
     """Answers as the fake does, but names a different model as the one that served it."""
 
-    def __init__(self, served_by: str) -> None:
+    def __init__(self, served_by: str, *, from_call: int = 1) -> None:
         self.inner = FakeBackend(AGENT_RUN)
         self.served_by = served_by
+        self.from_call = from_call
 
     def complete(self, request: LlmRequest) -> LlmResponse:
-        return dataclasses.replace(self.inner.complete(request), model=self.served_by)
+        response = self.inner.complete(request)
+        if len(self.inner.calls) < self.from_call:
+            return response
+        return dataclasses.replace(response, model=self.served_by)
 
 
 def test_a_dated_snapshot_in_the_response_is_priced(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -622,6 +626,19 @@ def test_a_served_model_with_no_rate_fails_cleanly(monkeypatch: pytest.MonkeyPat
     assert "a call to Claude was billed but could not be priced" in result.stderr
     assert "claude-mystery-9" in result.stderr
     assert result.stdout == ""
+
+
+def test_one_that_appears_mid_run_still_says_what_had_been_spent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install(monkeypatch, backend=RenamingBackend("claude-mystery-9", from_call=2))
+
+    result = ask(QUERY)
+
+    assert result.exit_code == 1
+    assert "for 1 model call, to parse. The call that could not be priced comes on top" in (
+        result.stderr
+    )
 
 
 def test_an_interrupt_while_loading_says_nothing_was_sent(monkeypatch: pytest.MonkeyPatch) -> None:

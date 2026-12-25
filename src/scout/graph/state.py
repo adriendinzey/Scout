@@ -128,6 +128,16 @@ def searched_one_text(attempts: Iterable[Attempt]) -> bool:
     return len({attempt.semantic_query for attempt in attempts}) <= 1
 
 
+def is_thin(attempt: Attempt, threshold: int) -> bool:
+    """Whether a search returned too few listings to stop at.
+
+    Its own rows, not everything the run has gathered. A search that filled its
+    limit is never thin, even with a threshold above it: the limit cut it
+    short, not the filters, and loosening them could not return more.
+    """
+    return attempt.rows < min(threshold, attempt.limit)
+
+
 def unmet_filters(asked: Filters, searches: Sequence[SearchResult]) -> tuple[str, ...]:
     """The filters the request asked for that some candidate may not meet, by name.
 
@@ -296,6 +306,9 @@ class RunResult:
     #: See :attr:`ScoutState.explanation`. Not safe to post.
     explanation: str | None
     unmet_filters: tuple[str, ...]
+    #: How few listings counted as thin, as the run was configured. What tells a
+    #: fixed run that ``finished`` with enough from one that had to stop short.
+    thin_threshold: int
     usage: UsageAccumulator
     parse_ms: float
     elapsed_ms: float

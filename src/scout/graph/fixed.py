@@ -72,6 +72,7 @@ from scout.graph.state import (
     ScoutState,
     ToolCall,
     gather_candidates,
+    is_thin,
     unmet_filters,
 )
 from scout.graph.trace import LookupNames, tool_arguments
@@ -116,16 +117,6 @@ class _Update(TypedDict, total=False):
 def without_relaxing(settings: Settings) -> Settings:
     """``settings`` for ``--no-relax``: one search, and nothing is ever loosened."""
     return settings.model_copy(update={"max_relaxations": 0})
-
-
-def is_thin(attempt: Attempt, threshold: int) -> bool:
-    """Whether a search returned too few listings to stop at.
-
-    Its own rows, not everything the run has gathered. A search that filled its
-    limit is never thin, even with a threshold above it: the limit cut it
-    short, not the filters, and loosening them could not return more.
-    """
-    return attempt.rows < min(threshold, attempt.limit)
 
 
 # --- The nodes -------------------------------------------------------------------

@@ -34,8 +34,7 @@ from typing import Any, Final, Literal
 from scout import __version__
 from scout.config import SearchMode
 from scout.graph.parse import Grounding
-from scout.graph.relaxation import moves
-from scout.graph.state import RunResult, ToolCall, ToolRefusal, searched_one_text
+from scout.graph.state import RunResult, ToolCall, ToolRefusal, is_thin, searched_one_text
 from scout.llm.usage import UsageAccumulator
 from scout.retrieval.filters import Filters
 from scout.retrieval.search import Attempt, BranchRun, Candidate
@@ -245,8 +244,10 @@ def _render_steps(run: RunResult, names: LookupNames, *, redact: bool) -> list[s
     each line says on its own how far the search had moved from what was asked.
     A search's are read from its attempt, which is what ran.
     """
+    # A call the clock cut off leaves no record, so the table cannot show it.
+    timed_out = run.stop_reason == "timeout"
     if not run.tool_calls:
-        return ["No tool was called."]
+        return ["No tool call finished." if timed_out else "No tool was called."]
     asked = _constrained(run.parsed.filters, names, redact=redact)
     ranks = {candidate.id: rank for rank, candidate in enumerate(run.candidates, start=1)}
     lines = _row("#", "Tool", "Filters, compared with the request", "Came back", "Took")
@@ -270,6 +271,8 @@ def _render_steps(run: RunResult, names: LookupNames, *, redact: bool) -> list[s
             lines += [line for note in notes for line in _note(note)]
     for unused in run.relaxations[run.relaxations_searched :]:
         lines += _note(f"chosen next, but time ran out before a search used it: {unused.reason}")
+    if timed_out:
+        lines += _note("time ran out here. A call that was cut off is not listed")
     return lines
 
 
@@ -365,9 +368,10 @@ def _came_back(call: ToolCall) -> str:
         case "field_stats":
             if result["median"] is None:
                 return "no values"
+            # As exact as the agent was given it, so a bound it chose can be recognised.
             unit = "£" if (call.arguments or {}).get("field") == "price" else ""
             low, middle, high = (
-                f"{unit}{value or 0:,.0f}" if unit else f"{_number(value or 0)}"
+                f"{unit}{value or 0:,.15g}"
                 for value in (result["min"], result["median"], result["max"])
             )
             return f"median {middle}, from {low} to {high}"
@@ -390,7 +394,7 @@ def _caveats(attempt: Attempt, names: LookupNames) -> list[str]:
             f"in {_duration(branch_run.latency_ms)}"
             for branch_run in attempt.branches
         )
-        notes.append(f"{len(attempt.branches)} searches merged: {each}")
+        notes.append(f"{len(attempt.branches)} scans merged: {each}")
     if attempt.fanout_capped:
         notes.append(
             f"fan-out capped: {attempt.requested_branches} branches were needed, so one "
@@ -485,15 +489,10 @@ def _why_it_stopped(run: RunResult) -> str:
         case "finished" if agent:
             return "the agent decided it was done"
         case "finished":
-            # The rules end a run for one of two reasons, and while there was still
-            # a filter they could loosen it was not the second.
-            loosened = [step.relaxation for step in run.relaxations]
-            could_go_on = run.attempts and moves(run.attempts[-1].filters, loosened)
-            return (
-                "the last search found enough"
-                if could_go_on
-                else "there was nothing left that the rules may loosen"
-            )
+            # The rules finish for one of two reasons, and look for enough first.
+            if is_thin(run.attempts[-1], run.thin_threshold):
+                return "too few were found, and nothing was left that the rules may loosen"
+            return "the last search found enough"
         case "tool_budget":
             used = _plural(len(run.tool_calls), "tool call")
             return f"the agent had used all {used} it may make"
@@ -528,7 +527,8 @@ def _render_results(run: RunResult, names: LookupNames, *, redact: bool) -> list
     candidates, attempts = run.candidates, run.attempts
     unmet = _render_unmet(run, names, redact=redact)
     if not attempts:
-        return [*_labelled("Results:", "none: nothing was searched"), *unmet]
+        why = "no search finished" if run.stop_reason == "timeout" else "nothing was searched"
+        return [*_labelled("Results:", f"none: {why}"), *unmet]
     if not candidates:
         caveat = ""
         if any(attempt.post_filtered for attempt in attempts):
@@ -623,6 +623,8 @@ def _render_totals(run: RunResult) -> list[str]:
     )
     if run.mode == "agent":
         took += ", and the rest waiting for the agent to choose"
+    if run.stop_reason == "timeout":
+        took += f"{', or' if run.mode == 'agent' else ', and the rest'} on a call that was cut off"
     # A call to the model that timed out may have been billed, and never came back
     # to be priced.
     at_least = "at least " if run.mode == "agent" and run.stop_reason == "timeout" else ""

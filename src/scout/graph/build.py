@@ -200,6 +200,7 @@ def run_query(
         stop_reason=final["stop_reason"],
         explanation=final["explanation"],
         unmet_filters=final["unmet_filters"],
+        thin_threshold=services.settings.thin_result_threshold,
         usage=usage,
         parse_ms=final["parse_ms"],
         elapsed_ms=_elapsed_ms(started),

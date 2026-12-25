@@ -202,6 +202,7 @@ def run(**fields: Any) -> RunResult:
         stop_reason="finished",
         explanation=EXPLANATION,
         unmet_filters=(),
+        thin_threshold=5,
         usage=usage(Usage(input_tokens=1412, output_tokens=96)),
         parse_ms=840.0,
         elapsed_ms=1204.0,
@@ -380,7 +381,7 @@ def test_every_tool_call_is_a_step_with_what_changed_what_came_back_and_how_long
                 "field_stats",
                 {**tool_arguments(FILTERS.model_copy(update={"max_price": None}), NAMES)}
                 | {"field": "price"},
-                {"matches": 412, "non_null": 400, "min": 38.0, "median": 180.4, "max": 1833.0},
+                {"matches": 412, "non_null": 400, "min": 38.0, "median": 180.0, "max": 1833.0},
                 latency_ms=44.0,
             ),
             search_call(raised),
@@ -520,6 +521,39 @@ def test_a_statistic_that_is_not_a_price_has_no_pound_sign() -> None:
     assert "median 4.82, from 3.5 to 5" in flat("\n".join(line[70:92] for line in steps(result)))
 
 
+def test_a_price_is_as_exact_as_the_agent_was_given_it() -> None:
+    """It may set its next ceiling at the median, and the two have to be recognisably equal."""
+    prices = {"matches": 9, "non_null": 9, "min": 31.67, "median": 82.5, "max": 1833.0}
+    result = run(attempts=(), tool_calls=(tool_call("field_stats", {"field": "price"}, prices),))
+
+    assert "median £82.5, from £31.67 to £1,833" in flat(
+        "\n".join(line[70:92] for line in steps(result))
+    )
+
+
+@pytest.mark.parametrize("mode", get_args(SearchMode))
+def test_a_run_out_of_time_says_a_call_may_be_missing_and_where_the_time_went(
+    mode: SearchMode,
+) -> None:
+    """A call the clock cut off has no record. Without this its minute is the model's fault."""
+    cut_off = run(
+        mode=mode,
+        stop_reason="timeout",
+        candidates=(),
+        attempts=(),
+        tool_calls=(),
+        explanation=None,
+    )
+    text = flat(render_trace(cut_off, NAMES))
+
+    assert "No tool call finished." in text
+    assert "Results: none: no search finished" in text
+    assert "on a call that was cut off" in text
+    with_a_step = steps(run(mode=mode, stop_reason="timeout"))
+    assert "time ran out here. A call that was cut off is not listed" in with_a_step[-1]
+    assert "cut off" not in render_trace(run(mode=mode), NAMES)
+
+
 def test_a_run_that_called_no_tool_says_so() -> None:
     text = render_trace(run(candidates=(), attempts=(), tool_calls=()), NAMES)
 
@@ -534,7 +568,7 @@ def test_a_search_that_fanned_out_shows_each_branch() -> None:
     text = flat(render_trace(run(attempts=(attempt(),)), NAMES))
 
     assert (
-        "2 searches merged: neighbourhood=Hackney: 30 rows in 41 ms; "
+        "2 scans merged: neighbourhood=Hackney: 30 rows in 41 ms; "
         "neighbourhood=Islington: 17 rows in 12 ms" in text
     )
 
@@ -685,14 +719,21 @@ def test_why_the_agent_stopped_is_said_in_words_beside_the_reason_s_name(
 @pytest.mark.parametrize(
     ("fields", "words"),
     [
-        ({"stop_reason": "finished"}, "the last search found enough"),
         (
-            # Nothing but the group size left, which no rule may touch.
+            {"stop_reason": "finished", "attempts": (attempt(rows=5),)},
+            "the last search found enough",
+        ),
+        (
+            # With nothing to loosen either, which is not why it stopped.
             {
                 "stop_reason": "finished",
-                "attempts": (attempt(filters=Filters(min_accommodates=2), rows=1),),
+                "attempts": (attempt(filters=Filters(min_accommodates=2), rows=20, limit=20),),
             },
-            "there was nothing left that the rules may loosen",
+            "the last search found enough",
+        ),
+        (
+            {"stop_reason": "finished", "attempts": (attempt(rows=4),)},
+            "too few were found, and nothing was left that the rules may loosen",
         ),
         (
             {"stop_reason": "search_budget", "relaxations": (RAISED,)},

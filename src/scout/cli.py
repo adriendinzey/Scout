@@ -520,6 +520,9 @@ def _ask(
     except UnknownModelError as exc:
         # A KeyError, so it gets its own clause. The configured model was
         # checked before the call; this is the API naming one the table lacks.
+        hint = "add the model to RATES in src/scout/llm/pricing.py"
+        if (spent := _spent(usage)) is not None:
+            hint += f"\n{spent}. The call that could not be priced comes on top"
         raise _fail(
             _reason(
                 "a call to Claude was billed but could not be priced",
@@ -527,7 +530,7 @@ def _ask(
                 detail=str(exc.args[0]),
                 redact=redact,
             ),
-            hint="add the model to RATES in src/scout/llm/pricing.py",
+            hint=hint,
         ) from exc
     except GroundingError as exc:
         # The first connection the command makes, so a database that is down

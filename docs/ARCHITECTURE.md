@@ -1006,7 +1006,9 @@ closing line is written by code, so it is labelled `In short` rather than
 **What Parse cost is kept apart from what the agent cost**, in calls and in dollars.
 Dollars are printed to a thousandth of a cent, because a parse read from the cache
 costs about $0.00008. An agent run that ended as `timeout` reports its cost as a
-floor, since a model call that was cut off may have been billed.
+floor, since a model call that was cut off may have been billed. A tool call that
+was cut off leaves no record, so a run that timed out says that one may be missing
+from the table, and that some of its time may have gone there.
 
 The startup line is kept apart from the run's own time. A one-shot `scout ask`
 pays it on every call, and a long-lived process such as the evaluation harness

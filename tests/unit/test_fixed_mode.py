@@ -28,14 +28,13 @@ from scout.graph.fixed import (
     FixedState,
     check_node,
     database_queries,
-    is_thin,
     next_step,
     search_node,
     without_relaxing,
 )
 from scout.graph.parse import ParseResult
 from scout.graph.relaxation import moves
-from scout.graph.state import RunContext, RunResult, Services, ToolCall
+from scout.graph.state import RunContext, RunResult, Services, ToolCall, is_thin
 from scout.graph.trace import (
     LookupNames,
     redact_for_posting,
@@ -250,6 +249,7 @@ def recorded(final: FixedState) -> RunResult:
         stop_reason=final["stop_reason"] or "error",
         explanation=final["explanation"],
         unmet_filters=final["unmet_filters"],
+        thin_threshold=5,
         usage=UsageAccumulator(),
         parse_ms=final["parse_ms"],
         elapsed_ms=2.0,
@@ -286,6 +286,9 @@ def test_a_search_that_finds_enough_ends_the_run() -> None:
     assert final["relaxations"] == []
     assert final["explanation"] == "Found 5 listings in 1 search. Every filter was held as asked."
     assert final["unmet_filters"] == ()
+    assert "Stopped:     the last search found enough (finished)" in render_trace(
+        recorded(final), NAMES
+    )
 
 
 @pytest.mark.parametrize(
