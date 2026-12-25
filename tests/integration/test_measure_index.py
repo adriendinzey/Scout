@@ -298,7 +298,11 @@ def test_a_record_of_an_index_that_has_since_changed_is_refused(admin: Connectio
 
 
 def test_a_database_without_the_index_is_refused(admin: Connection) -> None:
+    schema = sql.Identifier(TEST_SCHEMA)
     with admin.transaction(force_rollback=True):
+        # This schema alone: a database that has been through `scout data index`
+        # has an index of the same name in `public`, which would be found instead.
+        admin.execute(sql.SQL("SET LOCAL search_path TO {}").format(schema))
         admin.execute(sql.SQL("DROP INDEX {}").format(sql.Identifier(BRINDLE_INDEX)))
         with pytest.raises(MeasurementError, match="scout data index"):
             index_size_pages(admin)
