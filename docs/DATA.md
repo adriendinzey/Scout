@@ -88,7 +88,8 @@ host"). So:
   through one function, `review_display_text`, which scrubs the raw text and
   then strips its markup, the order the error rates below were measured in.
   Its callers are the document template and the agent's `get_reviews` tool,
-  the first thing that shows review text, to the model. The stored review
+  the first thing that shows review text, to the model. `scout eval label`
+  shows a person the same excerpts through the same code. The stored review
   keeps its text, because it is stored to be cited.
 - It is **best-effort and described that way**. It is tested against
   real-shaped cases in `tests/unit/test_scrubber.py`, and its error rates,
@@ -355,6 +356,14 @@ with no Postgres, alongside the schema-level check below, which needs one.
 - `data/`, `eval/labels/` and `SCOUT_TRACE_DIR` are ignored by git — asked of
   git itself, not of a reimplementation of its rules — nothing under them is
   tracked, and no tracked file is corpus-shaped.
+- `scout eval label` shows a person judging relevance no description, no
+  coordinates, no Airbnb id and no unscrubbed review
+  (`tests/integration/test_evaluation.py`). It does show the listing's title and
+  Scout's own id, and it has no `--redact`, so its output is never posted.
+- The label files it writes do hold Airbnb ids. They go in a directory of their
+  own, which carries its own `.gitignore`, no tracked file may be one, and the
+  error for a damaged one never quotes it (`tests/unit/test_eval_labels.py`,
+  `tests/unit/test_privacy_audit.py`).
 - The PR template keeps its privacy checkbox, which names listing titles and
   listing ids and points at `--redact`. The bug-report template keeps its box
   asking reporters not to paste personal data, which names the same two and asks
