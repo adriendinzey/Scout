@@ -306,8 +306,8 @@ found.
 
 When it finishes, the model states in a sentence or two what it searched, what
 it changed and why, and what it could not satisfy. That text goes on the state
-as `explanation`, for the trace and for the answer's transparency section. A run
-that a limit ended has none.
+as `explanation`, for the trace and for the answer's transparency section. An
+agent run that a limit ended has none.
 
 ### Why `--mode fixed` exists
 
@@ -315,9 +315,10 @@ that a limit ended has none.
 `thin_result_threshold` rows come back, loosen one filter by **rule** and search
 again, at most `max_relaxations` times. Its searches and counts go through the
 same tools as the agent's, with the same 20-row cap on a search, the same
-guest-count floor and the same record of each call. Besides who decides, one limit
-differs: the agent stops at 10 tool calls, and this path is exempt from that
-budget, though its counts alone have a median of 10 on a thin request.
+guest-count floor, the same clock and the same record of each call. Besides who
+decides, one limit differs: the agent stops at 10 tool calls, and this path is
+exempt from that budget, though its counts alone have a median of 10 on a thin
+request.
 
 It is not dead code, and it is not a fallback. It is the comparison that makes the
 evaluation mean something: does letting the model choose tools actually beat a
@@ -373,11 +374,20 @@ Allowing repeats changed the result little: 134 of the 150 reached five.
 
 **How it ends.** It records `finished` when the latest search returned enough, or
 when the rules leave nothing to loosen, and `search_budget` when there was
-something to loosen but `max_relaxations` did not allow it. It records `timeout`
-when Parse and its tool calls have used up the query's wall clock, which it checks
-before every count and before searching again. It writes down what it changed and
-why it stopped. A database failure ends the run and is never read as a thin
-result.
+something to loosen but `max_relaxations` did not allow it. So `finished` does not
+mean enough was found.
+
+It runs on the agent's clock, by the same functions in `limits.py`. That clock
+starts before Parse, is asked before every search and every count, and is set as
+the limit on each database statement. A run records `timeout` when no time is left,
+or when a statement is cancelled with two seconds or less to go. Any other database
+failure raises, and is never read as a thin result. A relaxation chosen just before
+time ran out is recorded, but no search used it, so `attempts` is the authority on
+what was searched.
+
+However it ends, it leaves what an agent run leaves: every listing found,
+`unmet_filters`, and an `explanation`, which here is written by code from the
+searches that ran, and is there whichever way the run stopped.
 
 **What it costs.** No tokens after Parse, but before each relaxation a count for
 every move it could make, and one more for the request as asked before the first.
@@ -900,7 +910,7 @@ unless the key is present deliberately.
 ### What `scout ask` prints
 
 `scout ask "<query>"` runs `parse → retrieve` (the agent loop and the fixed path
-replace the `retrieve → END` edge in M3) and prints the trace, then the
+are built, and will replace the `retrieve → END` edge) and prints the trace, then the
 candidates, closest first. The trace answers what Parse understood, what it could
 not express, what each search did, and how long it all took. It also flags
 anything that makes a result weaker than it looks: a condition checked after the
