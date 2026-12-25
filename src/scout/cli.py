@@ -45,6 +45,7 @@ from scout.data.embed import (
 from scout.data.index import IndexBuildError, build_indexes, format_bytes
 from scout.data.load import LoadError, load_data
 from scout.data.migrate import MigrationError, run_migrations
+from scout.evaluation.cli import eval_app
 from scout.graph.limits import Limits, max_turns
 from scout.graph.parse import MAX_ATTEMPTS, GroundingError, ParseError
 from scout.graph.state import RunawayGraphError, RunResult
@@ -67,6 +68,7 @@ app = typer.Typer(
 )
 data_app = typer.Typer(name="data", help="Load, embed, and index the listing data.")
 app.add_typer(data_app)
+app.add_typer(eval_app)
 
 
 class NotImplementedYetError(typer.Exit):

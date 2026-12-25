@@ -7,6 +7,18 @@ Notable changes to Scout. Format loosely follows
 
 ### Added
 
+- The eval set: 75 queries in `eval/queries/queries.toml`, each with the filters it
+  should parse to, the asks that must be reported as unsupported, and a reference
+  phrase to rank by. Claude drafted them, and no person has reviewed them yet. `scout eval check` compares the set with the loaded database
+  and fails on a name it does not hold.
+- `scout eval label`, which shows the nearest listings that match a query's expected
+  filters, found by exact search, and records whether each is a good answer. The
+  judge sees neither rank nor distance. Every answer is saved as it is given, "not
+  relevant" is recorded as well as "relevant", and a label file is refused once the
+  query's wording or the snapshot has changed.
+- `Retriever.search_exact`: the true nearest listings for a filter set, by reading
+  every row. It raises rather than answer from an index, and is the reference recall
+  will be measured against.
 - Project skeleton: `uv` project targeting Python 3.12, ruff, mypy (strict on
   `src/`), and pytest with unit/integration separation.
 - Docker Compose PostgreSQL 17 image carrying **Brindle** (pinned to
@@ -304,11 +316,11 @@ Notable changes to Scout. Format loosely follows
   `scripts/record_parse_fixtures.py` records them: an operator action that calls
   the paid API, starts with a canary and a cache check, refuses any backend or
   model but the real default, keeps what it paid for when it stops early, and
-  replaces the recordings as one directory. Three runs have been made, for
-  $0.0023, $0.0027 and $0.0045. Twenty of the 21 answers met their expectation,
-  counting 7 of the 8 queries new to the prompt. The other is listed
-  as a known miss, with exactly what is wrong, and runs as a strict expected
-  failure. Answers took 188 to 583 output tokens, thinking included, against the
+  replaces the recordings as one directory. Five runs have been made, for
+  $0.0023, $0.0027, $0.0045, $0.0048 and $0.0048. Every filter is right on all 21
+  answers, and 19 met their whole expectation, counting all 8 queries the prompt was
+  not adjusted for. The other two are listed as known misses, with exactly what is
+  wrong, and run as strict expected failures. Answers took 202 to 714 output tokens, thinking included, against the
   4,608 allowed.
 
 - **The agent loop, and the limits it runs inside.** A tool-use conversation in
@@ -352,6 +364,12 @@ Notable changes to Scout. Format loosely follows
   the 256 MiB cap, so it fits until about 116,000 listings.
 
 ### Changed
+
+- "Flat", "apartment" and "house" now mean an entire place, and a room in one means a
+  private room. Parse labels the kind of home a request names, and code sets the room
+  type where the model left it out. Stating the rule in the prompt alone was tried
+  first, and the model kept the word without setting the filter. The prompt's example
+  that treated "cottage" as description is gone, because it is a property type.
 
 - **A price given with a length of stay is read as the total for the stay**, and
   divided by its nights, unless the request says it is nightly. "2 nights under

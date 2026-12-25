@@ -54,7 +54,19 @@ amenities mean all of them.
 - Names are copied exactly from the vocabulary below, and used only when the name \
 means what the user asked for.
 - An entire place, a private room, a shared room or a hotel room is a room type. A \
-property type is set only when the user names that kind of building.
+flat, an apartment or a house is an entire place, and a room in one, or a flat \
+share, is a private room. None of these sets a property type or is an unsupported \
+constraint: the words stay in semantic_query. A property type is set only when the \
+user names some other kind of building or home that is in the vocabulary, and it \
+sets no room type by itself. A kind that is not in the vocabulary sets no filter, \
+even if it is a sort of flat or house, and stays in semantic_query.
+- kind_of_home says what kind of home the user wants to stay in, judged on the home \
+itself, never on a building or a landmark it is near, nor on a kind the user rules out:
+  - flat_or_house: the user says a flat, an apartment or a house, however it is described
+  - room_in_one: a room in a flat, an apartment or a house, a private room, or a flat share
+  - other: a home the user calls by any other word, even if it is a sort of flat or \
+house, such as a bungalow or a guest house
+  - not_named: no kind is named, only a place or somewhere
 
 Not filters
 - Character and setting go in semantic_query only: quiet, cosy, stylish, luxury, \
@@ -77,9 +89,9 @@ neighbourhood list. Each of those is an unsupported constraint, and its words st
 in semantic_query too, where they still help ranking.
 - An amenity that is not in the amenity vocabulary is an unsupported constraint, \
 and belongs in semantic_query as well.
-- A contradictory request is parsed as written. "A cheap luxury cottage under £40" \
-is max_price 40, and all of "cheap luxury cottage" stays in the semantic query. Do \
-not resolve the contradiction; the search reports what it finds.
+- A contradictory request is parsed as written. "A bargain designer hideaway under \
+£35" is max_price 35, and all of "bargain designer hideaway" stays in the semantic \
+query. Do not resolve the contradiction; the search reports what it finds.
 
 semantic_query
 - A short phrase describing the place wanted, in the user's terms, without any \
