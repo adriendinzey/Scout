@@ -22,6 +22,21 @@ two expectations accept a second word, and had the prompt's price rule say "leng
 of stay", citing ``budget_for_a_week``. That was after the prompt was written but
 before any of the eight had been answered.
 
+Before the fourth recording, the owner decided that a flat, an apartment or a house
+means an entire place. The prompt said so, and an example that treated "cottage" as
+mere description went, because it is a property type in London. Told in words, the
+model still set no room type for ``flat_or_house``. So before the fifth, the answer
+gained a label for the kind of home, and code sets the room type from it.
+``flat_or_house`` has been worked on since, and no longer counts as unseen. Of the
+eight that do, only ``top_floor_apartment`` and ``house_as_a_landmark`` are answered for
+the first time in the fifth. ``room_in_a_house`` and ``old_cottage`` had been answered
+once before it, and the other four twice.
+
+The approved cost of a run covers twenty-one queries, so each new one took the place
+of one that asked the same as another here: ``unnamed_setting``, ``toddler_at_home``,
+``price_with_nights``, ``writing_a_novel`` and ``total_price_for_a_stay``. Each had met
+its expectation the last time it was answered.
+
 The recorded answers are replayed through the real Parse node with the backend
 faked, so this runs in the unit suite with no key, no network and no cost.
 
@@ -214,15 +229,6 @@ EXPECTED: Final[dict[str, Expected]] = {
         ),
         unsupported_mentions=("euro",),
     ),
-    # A total for a stay is divided by its nights.
-    "total_price_for_a_stay": Expected(
-        Filters(
-            max_price=200,
-            min_accommodates=5,
-            max_minimum_nights=4,
-            amenities=("Crib",),
-        ),
-    ),
     # Shoreditch is not a neighbourhood Scout knows: no gazetteer, no guess.
     "area_not_in_the_vocabulary": Expected(
         Filters(max_price=120, min_accommodates=2),
@@ -248,29 +254,14 @@ EXPECTED: Final[dict[str, Expected]] = {
         ),
         semantic_mentions=("rustic",),
     ),
-    # --- The unseen queries. Each kind of mistake is asked about both ways: a
-    # --- query that must not make it, and one where the opposite would be wrong.
+    # --- The unseen queries. The prompt was not adjusted for an answer to any of
+    # --- them. That a purpose is not an amenity is checked only by queries seen before.
     #
-    # A canal and leafy streets with no name are a setting, not a place to find.
-    "unnamed_setting": Expected(
-        Filters(min_accommodates=3),
-        semantic_mentions=("bright", "canal", "leafy"),
-    ),
     # A station with a name is a place Scout cannot find, and has to be reported.
     "named_station": Expected(
         Filters(min_bedrooms=2),
         semantic_mentions=("lively", "King's Cross"),
         unsupported_mentions=("King's Cross",),
-    ),
-    # Writing is a purpose, and does not ask for the Dedicated workspace amenity.
-    "writing_a_novel": Expected(
-        Filters(neighbourhood_ids=ids("neighbourhoods", "Islington")),
-        semantic_mentions=("novel|writ", "peace"),
-    ),
-    # Nor does a toddler ask for a Crib.
-    "toddler_at_home": Expected(
-        Filters(neighbourhood_ids=ids("neighbourhoods", "Greenwich")),
-        semantic_mentions=("homely", "toddler|child"),
     ),
     # Both are asked for, in words that are not the vocabulary's.
     "amenities_in_other_words": Expected(
@@ -280,16 +271,8 @@ EXPECTED: Final[dict[str, Expected]] = {
             amenities=("Crib", "Bathtub"),
         ),
     ),
-    # A price beside a number of nights is for all of them...
-    "price_with_nights": Expected(
-        Filters(
-            neighbourhood_ids=ids("neighbourhoods", "Camden"),
-            max_price=150,
-            max_minimum_nights=3,
-        ),
-        semantic_mentions=("stylish",),
-    ),
-    # ...unless the user says it is for one.
+    # A price beside a number of nights is for all of them, unless the user says it
+    # is for one.
     "nightly_price_with_nights": Expected(
         Filters(
             neighbourhood_ids=ids("neighbourhoods", "Greenwich"),
@@ -304,6 +287,55 @@ EXPECTED: Final[dict[str, Expected]] = {
         Filters(max_price=140, min_accommodates=2, max_minimum_nights=7),
         semantic_mentions=("peaceful", "park"),
     ),
+    # --- What a kind of home asks for, decided by the owner: a flat, an apartment
+    # --- or a house is an entire place. Written before the answers were recorded.
+    "flat_or_house": Expected(
+        Filters(
+            neighbourhood_ids=ids("neighbourhoods", "Tower Hamlets"),
+            room_type_ids=ids("room_types", "Entire home/apt"),
+            max_price=260,
+            min_accommodates=6,
+        ),
+        semantic_mentions=("flat", "house"),
+    ),
+    # The house is where the room is.
+    "room_in_a_house": Expected(
+        Filters(
+            neighbourhood_ids=ids("neighbourhoods", "Camden"),
+            room_type_ids=ids("room_types", "Private room"),
+            max_price=75,
+            min_accommodates=2,
+        ),
+        semantic_mentions=("homely", "house"),
+    ),
+    # A cottage is a property type of its own. Like the boat, it sets no room type.
+    "old_cottage": Expected(
+        Filters(
+            property_type_ids=ids("property_types", "Entire cottage"),
+            max_price=190,
+            min_accommodates=3,
+        ),
+        semantic_mentions=("old", "beam"),
+        # Beams can be read as a feature Scout has no filter for.
+        unsupported_may_mention=("beam",),
+    ),
+    "top_floor_apartment": Expected(
+        Filters(
+            neighbourhood_ids=ids("neighbourhoods", "Southwark"),
+            room_type_ids=ids("room_types", "Entire home/apt"),
+            max_price=230,
+            min_accommodates=4,
+        ),
+        semantic_mentions=("top", "apartment", "view"),
+        # Either can be read as a feature Scout has no filter for.
+        unsupported_may_mention=("top", "view"),
+    ),
+    # Somerset House is a place to be near. It is not the home, and asks for no type.
+    "house_as_a_landmark": Expected(
+        Filters(max_price=210, min_accommodates=2),
+        semantic_mentions=("smart", "Somerset House"),
+        unsupported_mentions=("Somerset House",),
+    ),
 }
 
 #: Queries whose recorded answer is wrong, each with exactly how. A known miss
@@ -313,8 +345,10 @@ EXPECTED: Final[dict[str, Expected]] = {
 #: fails outright on a stale or missing recording. Filled only from a real
 #: recording, never to make a run pass.
 KNOWN_MISSES: Final[dict[str, list[str]]] = {
-    # The filters are right. The number of bedrooms is said again for ranking.
-    "named_station": ["semantic_query repeats 'two', which a filter carries"],
+    # The filters are right in both, and only the text to rank by is off. This one
+    # reports the British Museum as unsupported, and drops it from that text.
+    "dates_and_landmark": ["semantic_query 'quiet place' does not mention 'British Museum'"],
+    "flat_or_house": ["semantic_query repeats 'six', which a filter carries"],
 }
 
 
