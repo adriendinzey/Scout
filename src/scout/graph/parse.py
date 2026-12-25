@@ -553,6 +553,10 @@ def with_room_type(output: ParseOutput, grounding: Grounding) -> ParseOutput:
     "a flat or a private room" say, and a property type is narrower than a room
     type already. A room type this database does not hold is not filled in
     either: it would be reported as a name the model invented.
+
+    One label cannot hold two kinds. "A flat or a boat" that sets only the
+    property type stays boats only, because nothing here tells it apart from a
+    cottage labelled a house.
     """
     room_type = ROOM_TYPE_OF_HOME.get(output.kind_of_home)
     if (
@@ -562,6 +566,8 @@ def with_room_type(output: ParseOutput, grounding: Grounding) -> ParseOutput:
         or output.property_types
     ):
         return output
+    # The raw answer in the trace shows no room type, so say where it came from.
+    logger.info("parse labelled the home %s: room type set to %r", output.kind_of_home, room_type)
     return output.model_copy(update={"room_types": (room_type,)})
 
 

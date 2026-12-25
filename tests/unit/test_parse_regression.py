@@ -27,7 +27,10 @@ means an entire place. The prompt said so, and an example that treated "cottage"
 mere description went, because it is a property type in London. Told in words, the
 model still set no room type for ``flat_or_house``. So before the fifth, the answer
 gained a label for the kind of home, and code sets the room type from it.
-``flat_or_house`` has been worked on since, and no longer counts as unseen.
+``flat_or_house`` has been worked on since, and no longer counts as unseen. Of the
+eight that do, only ``top_floor_apartment`` and ``house_as_a_landmark`` are answered for
+the first time in the fifth. ``room_in_a_house`` and ``old_cottage`` had been answered
+once before it, and the other four twice.
 
 The approved cost of a run covers twenty-one queries, so each new one took the place
 of one that asked the same as another here: ``unnamed_setting``, ``toddler_at_home``,
@@ -252,7 +255,7 @@ EXPECTED: Final[dict[str, Expected]] = {
         semantic_mentions=("rustic",),
     ),
     # --- The unseen queries. The prompt was not adjusted for an answer to any of
-    # --- them. Where it can go wrong both ways, there is a query for each.
+    # --- them. That a purpose is not an amenity is checked only by queries seen before.
     #
     # A station with a name is a place Scout cannot find, and has to be reported.
     "named_station": Expected(
@@ -324,6 +327,8 @@ EXPECTED: Final[dict[str, Expected]] = {
             min_accommodates=4,
         ),
         semantic_mentions=("top", "apartment", "view"),
+        # Either can be read as a feature Scout has no filter for.
+        unsupported_may_mention=("top", "view"),
     ),
     # Somerset House is a place to be near. It is not the home, and asks for no type.
     "house_as_a_landmark": Expected(
