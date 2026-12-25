@@ -9,7 +9,7 @@ Notable changes to Scout. Format loosely follows
 
 - The eval set: 75 queries in `eval/queries/queries.toml`, each with the filters it
   should parse to, the asks that must be reported as unsupported, and a reference
-  phrase to rank by. `scout eval check` compares the set with the loaded database
+  phrase to rank by. Claude drafted them, and no person has reviewed them yet. `scout eval check` compares the set with the loaded database
   and fails on a name it does not hold.
 - `scout eval label`, which shows the nearest listings that match a query's expected
   filters, found by exact search, and records whether each is a good answer. The

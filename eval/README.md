@@ -9,6 +9,10 @@ eval/
 └── runs/                  ← GITIGNORED: report output from each named run
 ```
 
+Claude drafted the queries and their expected filters. No person has reviewed them yet.
+After changing one, run `scout eval check`: the tests in CI have no London database, so
+they cannot tell that a neighbourhood is misspelled.
+
 ## Labeling
 
 ```bash
@@ -27,7 +31,7 @@ After a query's last listing it stops once more, so that answer can be taken bac
 too. Every answer is saved as it is given, and the next run carries on from there.
 
 - `--query SLUG` judges one query. Repeat it for several.
-- `--depth 20` judges more listings per query. Earlier answers are kept.
+- `--depth 20` judges more listings per query, up to 100. Earlier answers are kept.
 - One session at a time: a second one is refused, because it would overwrite answers.
 - To judge a query again from the start, delete `labels/<slug>.json`.
 

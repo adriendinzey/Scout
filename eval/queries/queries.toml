@@ -1,6 +1,8 @@
 # The eval set: every query Scout's published numbers are measured on, and what a
 # correct parse of each looks like. How it is used: docs/EVALUATION.md.
 #
+# Claude drafted these queries and their answers on 2026-12-24. No person has reviewed them.
+#
 # Rules
 #   - Written before any score was seen. Once a score or a label exists, a query is
 #     not removed or edited because Scout does badly on it: that is a finding.

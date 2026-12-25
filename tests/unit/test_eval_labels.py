@@ -36,6 +36,7 @@ from scout.evaluation.labels import (
 )
 from scout.evaluation.queries import EvalQuery
 from scout.retrieval.search import Candidate
+from scout.retrieval.vocabulary import NamedFilters
 from scout.tools.detail import ListingDetail, ReviewExcerpt, ReviewsResult
 from tests.unit.tool_fakes import candidate
 
@@ -98,10 +99,22 @@ class TestALabelFile:
         # The place it suggests has to be inside the ignored directory.
         assert str(tmp_path / other.released.isoformat()) in str(refused.value)
 
-    def test_a_corrected_filter_keeps_the_judgements(self, tmp_path: Path) -> None:
+    def test_labels_that_cannot_be_read_are_an_error_and_never_no_labels(
+        self, tmp_path: Path
+    ) -> None:
+        """Read as nothing judged, the session would ask again and overwrite them."""
+        label_path(tmp_path, QUERY.slug).mkdir()
+        with pytest.raises(LabelError, match="could not read"):
+            load_labels(tmp_path, QUERY, LONDON)
+
+    def test_a_corrected_filter_or_reference_text_keeps_the_judgements(
+        self, tmp_path: Path
+    ) -> None:
         labels = no_labels().judge(11, relevant=True, at=NOW)
         save_labels(tmp_path, labels)
-        corrected = QUERY.model_copy(update={"semantic_query": "peaceful place"})
+        corrected = QUERY.model_copy(
+            update={"semantic_query": "peaceful place", "filters": NamedFilters(max_price=90)}
+        )
         assert load_labels(tmp_path, corrected, LONDON) == labels
 
     @pytest.mark.parametrize("body", ["", "{", "[]", '{"slug": "quiet-place"}'])

@@ -640,7 +640,8 @@ class Retriever:
 
         The reference `search` is measured against, and what a person labelling
         relevance is shown. Slower, never used to answer a query, and with no
-        `ef_search` to bound it: fewer than `limit` rows means fewer match.
+        `ef_search` to bound it: fewer than `limit` rows means no other listing
+        with an embedding matches.
 
         Raises:
             ValueError: if `semantic_query` is blank, or `limit` is below 1.

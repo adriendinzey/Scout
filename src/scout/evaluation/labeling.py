@@ -6,7 +6,7 @@ to return. Two things keep the judgement independent of the ranking it will
 score: listings are shown in an order unrelated to their rank, and neither rank
 nor distance is shown.
 
-A listing is shown as `get_listing` and `get_reviews` show it to the agent:
+A listing is shown from what `get_listing` and `get_reviews` give the agent:
 review text scrubbed, no description, no Airbnb id, no coordinates
 (``docs/DATA.md`` § 4). Nothing here talks to a terminal or a database; the
 command passes in what does.

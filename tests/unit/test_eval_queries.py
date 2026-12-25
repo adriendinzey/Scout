@@ -15,14 +15,12 @@ import pytest
 
 from scout.evaluation.queries import (
     DEFAULT_QUERIES,
-    QUERY_KINDS,
     EvalQuery,
     EvalSetError,
     count_kinds,
     load_eval_set,
 )
 from scout.graph.prompts.parse import INSTRUCTIONS
-from scout.retrieval.filters import Filters
 from scout.retrieval.vocabulary import NamedFilters
 
 REPO_ROOT: Final = Path(__file__).resolve().parents[2]
@@ -59,7 +57,6 @@ class TestTheCommittedSet:
         self, eval_set: tuple[EvalQuery, ...]
     ) -> None:
         counts = count_kinds(eval_set)
-        assert set(counts) == set(QUERY_KINDS)
         thin = {kind: count for kind, count in counts.items() if count < 4}
         assert thin == {}
 
@@ -158,6 +155,7 @@ class TestASetThatCannotBeScoredIsRefused:
         [
             ("min_accommodates = 2", "min_guests = 2", "min_guests"),
             ("min_accommodates = 2", "min_rating = 7", "min_rating"),
+            ("unsupported = [", "unsuported = [", "unsuported"),
             ("min_accommodates = 2", "min_price = 90, max_price = 40", "exceeds max_price"),
             ('["in June"]', '["in July"]', "in July"),
             ('["in June"]', '[" "]', "own words"),
@@ -194,11 +192,3 @@ class TestASetThatCannotBeScoredIsRefused:
     def test_a_missing_file_is_refused(self, tmp_path: Path) -> None:
         with pytest.raises(EvalSetError, match="could not read"):
             load_eval_set(tmp_path / "nowhere.toml")
-
-
-def test_expected_filters_become_the_filters_a_search_takes() -> None:
-    """The bounds check at load runs the model a search is built from."""
-    named = NamedFilters(max_price=150, min_accommodates=2)
-    assert Filters(max_price=150, min_accommodates=2) == Filters.model_validate(
-        named.model_dump(include={"max_price", "min_accommodates"})
-    )

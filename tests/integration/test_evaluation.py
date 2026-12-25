@@ -33,13 +33,15 @@ from scout.data.embed import EmbeddingError
 from scout.data.index import build_indexes, plan_nodes
 from scout.data.migrate import apply_migrations
 from scout.evaluation import cli as eval_cli
-from scout.evaluation.labels import Snapshot, load_labels
+from scout.evaluation.labeling import render_listing
+from scout.evaluation.labels import Snapshot, load_labels, only_session
 from scout.evaluation.queries import load_eval_set
 from scout.retrieval import search as search_module
-from scout.retrieval.filters import Filters
+from scout.retrieval.filters import Filters, NearFilter
 from scout.retrieval.pool import open_pool
 from scout.retrieval.query import RetrievalQuery
 from scout.retrieval.search import RetrievalError, Retriever
+from scout.tools.detail import fetch_listing, fetch_reviews
 
 pytestmark = pytest.mark.integration
 
@@ -415,6 +417,25 @@ def test_exact_search_is_exact_whatever_the_connection_switched_off(
     assert _indexes(plan) == []
 
 
+def test_the_next_ordinary_search_uses_the_index_again(
+    retriever: Retriever, executed: list[tuple[RetrievalQuery, Any]]
+) -> None:
+    """They share a pooled connection. A switch left behind would make every later
+    search exact, and recall would compare exact search with itself."""
+    retriever.search_exact(Filters(), QUERY_TEXT, limit=10)
+    retriever.search(Filters(), QUERY_TEXT, limit=10)
+    (_, exact), (_, ordinary) = executed
+    assert _indexes(exact) == []
+    assert _indexes(ordinary) == ["listings_embedding_brindle"]
+
+
+def test_an_area_is_one_of_the_conditions(retriever: Retriever) -> None:
+    here = NearFilter(latitude=51.234567, longitude=-0.123456, radius_km=1)
+    elsewhere = NearFilter(latitude=52.5, longitude=-0.123456, radius_km=1)
+    assert len(retriever.search_exact(Filters(near=here), QUERY_TEXT, limit=5)) == 5
+    assert retriever.search_exact(Filters(near=elsewhere), QUERY_TEXT, limit=5) == ()
+
+
 def test_exact_search_refuses_to_answer_from_an_index(settings: Settings) -> None:
     """Where the switches are not enough, an error: the rows would look fine."""
     with (
@@ -562,6 +583,24 @@ def test_a_session_judges_the_exact_nearest_and_resumes_where_it_stopped(
     assert labels.relevant == {listing for listing, relevant in both.items() if relevant}
 
 
+@pytest.mark.parametrize("ending", [KeyboardInterrupt, EOFError])
+def test_an_interrupt_keeps_the_answers_given(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, ending: type[BaseException]
+) -> None:
+    keys = iter("y")
+
+    def key() -> str:
+        for pressed in keys:
+            return pressed
+        raise ending
+
+    monkeypatch.setattr(eval_cli.typer, "getchar", key)
+    result = _run("label", "--query", "calm")
+    assert result.exit_code == 130
+    assert "the answers saved so far are kept" in result.stderr
+    assert list(_judgements(workspace, "calm").values()) == [True]
+
+
 def test_input_that_ends_partway_keeps_the_answers_given(workspace: Path) -> None:
     result = _run("label", "--query", "calm", keys="y")
     assert result.exit_code == 130
@@ -582,7 +621,39 @@ def test_a_query_nothing_matches_has_nothing_to_judge(workspace: Path) -> None:
     assert not (workspace / "eval" / "labels" / "free-boat.json").exists()
 
 
-def test_the_judge_sees_no_rank_no_identity_and_no_unscrubbed_text(
+def test_the_judge_sees_exactly_this(workspace: Path, retriever: Retriever) -> None:
+    """The whole screen, so that nothing can be added to it unnoticed: a rank or a
+    distance, however it is written, would tell the judge what is being scored."""
+    ((boat,),) = (
+        retriever.search_exact(Filters(property_type_ids=(2,)), "boat in Harbour", limit=1),
+    )
+    detail = fetch_listing(boat.id, retriever)
+    reviews = fetch_reviews(boat.id, 5, retriever)
+    assert detail is not None
+    assert reviews is not None
+    result = _run("label", "--query", "harbour-boat", "--depth", "1", keys="yx")
+    assert result.exit_code == 0, result.output
+    assert result.stdout.splitlines() == [
+        "─" * 88,
+        "harbour-boat, listing 1 of 1",
+        "A boat in Harbour",
+        "",
+        *render_listing(detail, reviews).splitlines(),
+        f"Full document: scout data show-doc {boat.id}",
+        "",
+        "[y] relevant  [n] not relevant  [s] skip  [u] undo  [x] next query  [q] quit",
+        "-> relevant",
+        "",
+        "",
+        "[u] undo  [x] next query  [q] quit",
+        "-> next query",
+        "",
+        "harbour-boat: 1 judged, 1 relevant",
+        "reached the end; run it again for any listing you skipped",
+    ]
+
+
+def test_the_judge_sees_no_identity_and_no_unscrubbed_text(
     workspace: Path, retriever: Retriever
 ) -> None:
     result = _run("label", "--query", "harbour-boat", keys="yyyx")
@@ -623,6 +694,34 @@ def test_labels_whose_query_was_renamed_are_not_judged_again(workspace: Path) ->
         assert result.exit_code == 1
         assert "calm.json belongs to no query" in result.stderr
     assert not (workspace / "eval" / "labels" / "calm-place.json").exists()
+
+
+def test_a_second_session_is_refused(workspace: Path) -> None:
+    with only_session(workspace / "eval" / "labels"):
+        result = _run("label", "--query", "calm", keys="y")
+    assert result.exit_code == 1
+    assert "another labelling session" in result.stderr
+    assert not (workspace / "eval" / "labels" / "calm.json").exists()
+
+
+@pytest.mark.parametrize(("threshold", "exit_code"), [(3, 1), (4, 0)])
+def test_few_matches_means_fewer_than_the_thin_result_threshold(
+    workspace: Path,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    threshold: int,
+    exit_code: int,
+) -> None:
+    """Three boats: what the loop would call thin at four, and enough at three."""
+    changed = settings.model_copy(update={"thin_result_threshold": threshold})
+    monkeypatch.setattr(eval_cli, "get_settings", lambda: changed)
+    assert _run("check").exit_code == exit_code
+
+
+def test_check_counts_what_was_judged_and_what_was_relevant(workspace: Path) -> None:
+    assert _run("label", "--query", "calm", keys="ynq").exit_code == 0
+    (row,) = [line for line in _run("check").stdout.splitlines() if line.startswith("calm ")]
+    assert row.split()[2:4] == ["2", "1"]
 
 
 def test_check_still_counts_a_query_whose_labels_it_refuses(workspace: Path) -> None:

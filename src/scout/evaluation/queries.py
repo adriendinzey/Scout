@@ -23,7 +23,7 @@ from scout.retrieval.vocabulary import PASSTHROUGH_FIELDS, NamedFilters
 DEFAULT_QUERIES: Final = Path("eval/queries/queries.toml")
 
 #: What a query is in the set to exercise. A query may have several.
-#: ``docs/EVALUATION.md`` § 2 says why each is there.
+#: ``docs/EVALUATION.md`` § 2 says why the less obvious ones are there.
 QueryKind = Literal[
     "conjunction",
     "disjunction",
