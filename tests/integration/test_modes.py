@@ -150,7 +150,7 @@ def test_the_agent_finds_what_is_in_the_way_and_the_trace_shows_how(
     assert f"2 count_matches without neighbourhoods {private_rooms:,} matches" in shown
     assert "3 field_stats price: without neighbourhoods median £" in shown
     assert f'4 search_listings without neighbourhoods, ranked by "{REWORDED}"' in shown
-    assert "5 get_reviews listing 1 in the results 0 of 0 reviews" in shown
+    assert "5 get_reviews listing 1 in the results 0 of 0 stored reviews" in shown
     assert "Stopped: the agent decided it was done (finished)" in shown
     assert f"Agent says: {CLOSING}" in shown
     assert f"Not met: neighbourhoods=[{NO_PRIVATE_ROOMS}]." in shown
@@ -177,7 +177,7 @@ def test_the_fixed_path_loosens_by_rule_and_the_trace_shows_that(
     assert "1 search_listings as asked 0 listings" in shown
     assert f"loosened: dropped neighbourhoods [{NO_PRIVATE_ROOMS}] (matching listings: 0" in shown
     assert f"5 search_listings without neighbourhoods {MAX_SEARCH_LIMIT} listings (limit)" in shown
-    assert "Stopped: the last search found enough (finished)" in shown
+    assert "Stopped: the last search found enough, meaning 5 or more (finished)" in shown
     assert f"Not met: neighbourhoods=[{NO_PRIVATE_ROOMS}]." in shown
     assert "for 1 model call, to parse" in shown
 
