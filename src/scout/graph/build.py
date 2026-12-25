@@ -26,6 +26,7 @@ graph through it, and neither goes through argument parsing to do so.
 from __future__ import annotations
 
 import logging
+import os
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -37,6 +38,7 @@ from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.runtime import Runtime
+from langsmith import tracing_context
 
 from scout.config import SearchMode, Settings
 from scout.data.embed import load_encoder
@@ -151,6 +153,29 @@ def mermaid(mode: SearchMode) -> str:
     return build_graph(mode).get_graph().draw_mermaid(with_styles=False).strip()
 
 
+#: Asks LangChain for a tracer it no longer has. With tracing off, it refuses to run
+#: anything while either is set.
+_RETIRED_TRACING_VARIABLES: Final = ("LANGCHAIN_TRACING", "LANGCHAIN_HANDLER")
+
+
+@contextmanager
+def _nothing_uploaded() -> Iterator[None]:
+    """Run a graph with LangGraph's own tracing off, whatever the environment says.
+
+    With ``LANGSMITH_TRACING=true`` and a key set, LangGraph sends the whole state to
+    LangSmith by itself: listing titles, ids, coordinates and the agent's words, none of
+    it scrubbed. Somebody who exported those for another project has not decided to
+    publish listings from this one (`docs/DATA.md` § 5).
+
+    TODO: an exporter that sends the scrubbed step summaries once they are stored.
+    """
+    for variable in _RETIRED_TRACING_VARIABLES:
+        # Removed for good, not put back: another thread may be starting a run.
+        os.environ.pop(variable, None)
+    with tracing_context(enabled=False):
+        yield
+
+
 def run_query(
     query: str, services: Services, *, usage: UsageAccumulator | None = None
 ) -> RunResult:
@@ -183,7 +208,10 @@ def run_query(
     started = time.perf_counter()
     context = RunContext(services=services, usage=usage, started=started)
     try:
-        final = graph.invoke({"query": query}, context=context, config={"recursion_limit": steps})
+        with _nothing_uploaded():
+            final = graph.invoke(
+                {"query": query}, context=context, config={"recursion_limit": steps}
+            )
     except GraphRecursionError as exc:
         raise RunawayGraphError(
             f"the {mode} graph was still going after {steps - 1} steps, the most these settings "

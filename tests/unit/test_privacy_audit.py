@@ -37,9 +37,11 @@ from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from types import MappingProxyType
-from typing import get_args
+from typing import Any, get_args
 
 import pytest
+from langchain_core.tracers import langchain as langchain_tracer
+from langsmith import utils as langsmith_utils
 
 from scout.config import SearchMode, get_settings
 from scout.data.document import NAME_PLACEHOLDER, ListingText, ReviewText, build_doc_text
@@ -51,9 +53,10 @@ from scout.data.document import NAME_PLACEHOLDER, ListingText, ReviewText, build
 from scout.data.load import _LISTING_COLUMNS, _REVIEW_COLUMNS
 from scout.data.parsers import DROPPED_PERSONAL_COLUMNS
 from scout.graph.agent import run_agent
+from scout.graph.build import build_graph, run_query
 from scout.graph.parse import ParseAttempt, ParseResult, UngroundedValue, UnsupportedConstraint
 from scout.graph.relaxation import AppliedRelaxation, MoveBound
-from scout.graph.state import RunResult, Services, ToolCall, ToolRefusal
+from scout.graph.state import RunContext, RunResult, Services, ToolCall, ToolRefusal
 from scout.graph.trace import (
     POSTABLE,
     REDACTED_EXPLANATION,
@@ -67,7 +70,7 @@ from scout.graph.trace import (
     run_to_json,
 )
 from scout.llm.backend import ToolResultBlock
-from scout.llm.fake_backend import FakeBackend, text_turn, tool_use_turn
+from scout.llm.fake_backend import FakeBackend, json_turn, text_turn, tool_use_turn
 from scout.llm.pricing import Usage
 from scout.llm.usage import UsageAccumulator
 from scout.retrieval.filters import Filters, NearFilter
@@ -1082,6 +1085,100 @@ def _hostile_run() -> RunResult:
         parse_ms=0.0,
         elapsed_ms=0.0,
     )
+
+
+class RecordingClient:
+    """Stands where the LangSmith client would, and keeps what it was asked to upload."""
+
+    def __init__(self) -> None:
+        self.uploaded: list[dict[str, Any]] = []
+
+    def create_run(self, **run: Any) -> None:
+        self.uploaded.append(run)
+
+    def update_run(self, **run: Any) -> None:
+        self.uploaded.append(run)
+
+
+#: Every way the environment has of asking for uploads. The last is retired, and
+#: makes LangChain refuse to run when tracing is off some other way.
+TRACING_SWITCHES = (
+    "LANGSMITH_TRACING",
+    "LANGSMITH_TRACING_V2",
+    "LANGCHAIN_TRACING_V2",
+    "LANGCHAIN_TRACING",
+)
+
+
+class TestNothingIsUploadedByTheGraphLibrary:
+    """LangGraph uploads a run's whole state to LangSmith if the environment says to.
+
+    That is unscrubbed: titles, ids, coordinates, and the agent's own words. Scout
+    turns it off around every run (docs/DATA.md section 5).
+    """
+
+    @pytest.fixture(params=TRACING_SWITCHES)
+    def client(
+        self, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+    ) -> Iterator[RecordingClient]:
+        """The environment of somebody who traces another project, and a client that records."""
+        for switch in TRACING_SWITCHES:
+            monkeypatch.delenv(switch, raising=False)
+        monkeypatch.setenv(request.param, "true")
+        monkeypatch.setenv("LANGSMITH_API_KEY", "not-a-real-key")
+        client = RecordingClient()
+        monkeypatch.setattr(langchain_tracer, "get_client", lambda: client)
+        # LangSmith reads each variable once a process and remembers it.
+        langsmith_utils.get_env_var.cache_clear()
+        yield client
+        langsmith_utils.get_env_var.cache_clear()
+
+    @staticmethod
+    def _services(mode: SearchMode) -> Services:
+        title = f"{HOST_NAME}'s cosy flat"
+        turns = [json_turn({"semantic_query": "cosy flat", "unsupported_constraints": []})]
+        if mode == "agent":
+            turns += [
+                tool_use_turn("search_listings", {"semantic_query": "cosy flat"}),
+                text_turn(f"{title} suits."),
+            ]
+        return Services(
+            settings=SETTINGS.model_copy(update={"mode": mode}),
+            backend=FakeBackend(turns),
+            grounding=VOCABULARY,
+            retriever=FakeListings(search_candidates=[candidate(SCOUT_ID, name=title)] * 5),
+        )
+
+    @pytest.mark.parametrize("mode", get_args(SearchMode))
+    def test_a_run_uploads_nothing_whatever_the_environment_says(
+        self, client: RecordingClient, mode: SearchMode
+    ) -> None:
+        result = run_query("a cosy flat", self._services(mode))
+
+        assert result.stop_reason == "finished"
+        assert HOST_NAME in repr(result.candidates)
+        assert client.uploaded == []
+
+    def test_the_client_would_have_been_sent_the_listings(self, client: RecordingClient) -> None:
+        """The same graph without the guard. Otherwise the test above proves nothing."""
+        context = RunContext(services=self._services("agent"), usage=UsageAccumulator())
+
+        build_graph("agent").invoke({"query": "a cosy flat"}, context=context)
+
+        uploaded = repr(client.uploaded)
+        assert f"{HOST_NAME}'s cosy flat suits." in uploaded, "the agent's closing words"
+        assert str(SCOUT_ID) in uploaded, "a listing's id"
+        assert "latitude" in uploaded
+
+    def test_every_graph_run_goes_through_the_one_function_with_the_guard(self) -> None:
+        callers = sorted(
+            f"{path.relative_to(SRC)}:{function}"
+            for path in SRC.rglob("*.py")
+            if path.parent.name != "data"  # A database cursor streams rows there.
+            for method in ("invoke", "ainvoke", "stream", "astream")
+            for function in _callers_of(method, ast.parse(path.read_text(encoding="utf-8")))
+        )
+        assert callers == ["graph/build.py:run_query"]
 
 
 class TestReviewTextIsScrubbedBeforeItIsEmbedded:

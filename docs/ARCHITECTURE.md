@@ -934,10 +934,11 @@ Prices live in a table that can be overridden by a file (`SCOUT_PRICE_TABLE`),
 because published prices change and a stale number in a report is worse than no
 number. A model with no known rate raises rather than costing zero.
 
-If `LANGSMITH_API_KEY` is set, traces are also sent to LangSmith. It is strictly
-optional: everything above works without it, no test depends on it, and it is the
-one path that sends query and listing text off the machine — so it stays off
-unless the key is present deliberately.
+Traces can later be mirrored to LangSmith as well, from the scrubbed records above
+and only when `LANGSMITH_API_KEY` is set. That is not built. Until it is, nothing goes
+there: LangGraph would upload the raw state by itself if the environment had
+`LANGSMITH_TRACING=true`, so `run_query` turns that off around every run
+(`docs/DATA.md` § 5).
 
 ### What `scout ask` prints
 

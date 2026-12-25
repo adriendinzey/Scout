@@ -9,6 +9,9 @@ authors = [{ name = "Adrien Dinzey" }]
 
 dependencies = [
     "langgraph>=1.2.24,<2.0",
+    # LangGraph installs it anyway. Named because Scout imports it, to turn off the
+    # uploads LangGraph would otherwise make by itself.
+    "langsmith>=0.16.3",
     "anthropic>=2.14.0",
     "psycopg[binary,pool]>=3.3.9",
     "pydantic>=2.14.4",

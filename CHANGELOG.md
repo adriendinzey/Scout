@@ -363,6 +363,10 @@ Notable changes to Scout. Format loosely follows
   `unmet_filters` under the same `schema_version`, and `--redact` leaves the
   explanation out. A graph that takes more steps than its settings can need is an
   error, not a short result.
+- **LangGraph's own uploads to LangSmith are off for every run**, whatever the
+  environment says. With `LANGSMITH_TRACING=true` and a key set for some other
+  project, it would have sent listing titles, ids, coordinates and the agent's words
+  there unscrubbed.
 - `scout graph --mermaid`, which prints either mode's diagram from the compiled
   graph. The README carries both, and a test fails when they go stale.
 
