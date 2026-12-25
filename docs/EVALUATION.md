@@ -34,9 +34,12 @@ The judge sees no rank and no distance, and the order is unrelated to either. No
 model writes a label. **No labels exist yet.**
 
 **Who wrote the queries.** Claude drafted them and their expected filters on
-2026-12-24, before anything had been scored on them, and no person has reviewed
-them yet. Claude also parses them, so the set may favour phrasing Claude handles
-well. Parse accuracy should be read with that in mind.
+2026-12-24, before anything had been scored on them. On 2026-12-25 another Claude
+session was given only the 75 texts and the Parse rules, and wrote its own answers:
+its filters matched on all 75, and so did every ask that must be reported. That shows
+the answers follow from the rules. It does not show that real guests ask like this,
+and no person has reviewed the set. Claude also parses the queries, so the set may
+favour phrasing Claude handles well. Parse accuracy should be read with that in mind.
 
 `scout eval check` compares the set with the loaded database: every name a filter
 uses must exist, and a query meant to have few matches must have one to four.

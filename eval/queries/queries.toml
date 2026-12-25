@@ -1,7 +1,9 @@
 # The eval set: every query Scout's published numbers are measured on, and what a
 # correct parse of each looks like. How it is used: docs/EVALUATION.md.
 #
-# Claude drafted these queries and their answers on 2026-12-24. No person has reviewed them.
+# Claude drafted these queries and their answers on 2026-12-24. On 2026-12-25 another Claude
+# session was given only the texts and the Parse rules, and its filters matched on all 75.
+# No person has reviewed them.
 #
 # Rules
 #   - Written before any score was seen. Once a score or a label exists, a query is
@@ -40,7 +42,9 @@
 #     that merely lacks it.
 #   - An exclusion ("not", "except", "no pets") sets no filter and is reported.
 #   - Who is coming, or why, asks for no amenity. A pet does: the place has to accept it.
-#   - Character and setting are never unsupported. They are what ranking is for.
+#   - Character and setting are never unsupported. They are what ranking is for. A physical
+#     feature ("high ceilings", "a view") can also be read as an amenity Scout has no
+#     filter for, so a parse may report one.
 
 # --- Several conditions, all of them filters ----------------------------------------------
 
@@ -50,6 +54,7 @@ text = "Place with high ceilings and period features for 3 people in Lambeth, un
 kinds = ["conjunction", "character_with_filters"]
 semantic_query = "place with high ceilings and period features in Lambeth"
 filters = { neighbourhoods = ["Lambeth"], max_price = 160, min_accommodates = 3 }
+may_be_unsupported = ["high ceilings", "period features"]
 
 [[query]]
 slug = "wandsworth-two-bathrooms"
@@ -82,7 +87,7 @@ filters = { neighbourhoods = ["Kensington and Chelsea"], room_types = ["Entire h
 
 [[query]]
 slug = "greenwich-superhost"
-text = "Three bedrooms in Greenwich for five of us, under £300 a night, superhosts only"
+text = "There's five of us and we need three bedrooms in Greenwich for under £300 a night, superhosts only please"
 kinds = ["conjunction"]
 semantic_query = "place in Greenwich"
 filters = { neighbourhoods = ["Greenwich"], max_price = 300, min_accommodates = 5, min_bedrooms = 3, host_is_superhost = true }
@@ -155,9 +160,9 @@ filters = { neighbourhoods = ["Merton", "Sutton", "Croydon", "Kingston upon Tham
 
 [[query]]
 slug = "west-london-with-parking"
-text = "Hammersmith and Fulham or Hounslow for 4, with free parking on the premises and a private entrance"
+text = "4 of us with a car, so free parking at the property and our own entrance, in Hammersmith and Fulham or Hounslow"
 kinds = ["disjunction", "amenities"]
-semantic_query = "place in Hammersmith and Fulham or Hounslow with free parking and a private entrance"
+semantic_query = "place in Hammersmith and Fulham or Hounslow with free parking and its own entrance"
 filters = { neighbourhoods = ["Hammersmith and Fulham", "Hounslow"], min_accommodates = 4, amenities = ["Free parking on premises", "Private entrance"] }
 
 [[query]]
@@ -171,8 +176,8 @@ filters = { neighbourhoods = ["Ealing", "Brent"], min_rating = 4.5, amenities = 
 
 [[query]]
 slug = "islington-march-dates"
-text = "Place for 2 in Islington for 3 nights from 12 March, under £170 a night"
-kinds = ["unsupported", "stay_or_currency"]
+text = "any places in islington from 12 march, 3 nights, 2 people? 170 a night max"
+kinds = ["unsupported", "stay_or_currency", "informal"]
 semantic_query = "place to stay in Islington"
 filters = { neighbourhoods = ["Islington"], max_price = 170, min_accommodates = 2, max_minimum_nights = 3 }
 unsupported = ["12 March"]
@@ -187,15 +192,15 @@ unsupported = ["Paddington"]
 
 [[query]]
 slug = "notting-hill-private-entrance"
-text = "Somewhere in Notting Hill for two with its own private entrance"
+text = "We're a couple and want our own front door, somewhere in Notting Hill"
 kinds = ["unsupported", "amenities"]
-semantic_query = "place in Notting Hill with a private entrance"
+semantic_query = "place in Notting Hill with its own front door"
 filters = { min_accommodates = 2, amenities = ["Private entrance"] }
 unsupported = ["Notting Hill"]
 
 [[query]]
 slug = "brixton-or-peckham"
-text = "Somewhere in Brixton or Peckham for 3, under £150 a night"
+text = "3 of us looking at Brixton or Peckham, has to be under £150 a night"
 kinds = ["unsupported"]
 semantic_query = "place in Brixton or Peckham"
 filters = { max_price = 150, min_accommodates = 3 }
@@ -211,7 +216,7 @@ unsupported = ["Wheelchair accessible"]
 
 [[query]]
 slug = "pool-and-gym"
-text = "Place with a swimming pool and a gym for 4, up to £350 a night"
+text = "Anywhere with a swimming pool and a gym? There's 4 of us and we can pay up to £350 a night"
 kinds = ["unsupported", "amenities"]
 semantic_query = "place with a swimming pool and a gym"
 filters = { max_price = 350, min_accommodates = 4, amenities = ["Gym"] }
@@ -244,17 +249,17 @@ unsupported = ["female host"]
 
 [[query]]
 slug = "lewisham-wifi-washing-machine"
-text = "Non-smoking place with fast wifi and a washing machine in Lewisham for 2"
-kinds = ["unsupported"]
-semantic_query = "non-smoking place in Lewisham with fast wifi and a washing machine"
+text = "need decent wifi and a washing machine, non-smoking, lewisham, 2 people"
+kinds = ["unsupported", "informal"]
+semantic_query = "non-smoking place in Lewisham with decent wifi and a washing machine"
 filters = { neighbourhoods = ["Lewisham"], min_accommodates = 2 }
-unsupported = ["Non-smoking", "wifi", "washing machine"]
+unsupported = ["wifi", "washing machine", "non-smoking"]
 
 [[query]]
 slug = "victoria-line"
-text = "Entire place near a Tube station on the Victoria line, under £190 a night"
+text = "Don't mind where, as long as there's a Victoria line stop nearby. Whole place to ourselves, £190 a night max"
 kinds = ["unsupported"]
-semantic_query = "entire place near a Tube station on the Victoria line"
+semantic_query = "whole place near a Victoria line stop"
 filters = { room_types = ["Entire home/apt"], max_price = 190 }
 unsupported = ["Victoria line"]
 
@@ -276,7 +281,7 @@ unsupported = ["Soho"]
 
 [[query]]
 slug = "covent-garden-october"
-text = "Near Covent Garden for 2 in October, up to £210 a night"
+text = "Just me and my wife, near Covent Garden in October, £210 a night tops"
 kinds = ["unsupported"]
 semantic_query = "place near Covent Garden"
 filters = { max_price = 210, min_accommodates = 2 }
@@ -346,6 +351,7 @@ text = "A shared room with total privacy and my own bathtub, under £30 a night"
 kinds = ["contradiction", "amenities", "character_with_filters"]
 semantic_query = "shared room with total privacy and a bathtub"
 filters = { room_types = ["Shared room"], max_price = 30, amenities = ["Bathtub"] }
+may_be_unsupported = ["my own"]
 
 [[query]]
 slug = "city-hotel-for-25"
@@ -483,6 +489,7 @@ slug = "plants-and-morning-light"
 text = "Somewhere with lots of plants, big windows and good morning light"
 kinds = ["character"]
 semantic_query = "lots of plants, big windows and good morning light"
+may_be_unsupported = ["plants", "big windows", "morning light"]
 
 [[query]]
 slug = "like-an-old-pub"
@@ -501,12 +508,14 @@ slug = "arty-and-colourful"
 text = "An arty, colourful place with bold wallpaper and vintage furniture"
 kinds = ["character"]
 semantic_query = "arty, colourful place with bold wallpaper and vintage furniture"
+may_be_unsupported = ["wallpaper", "vintage furniture"]
 
 [[query]]
 slug = "scandinavian-calm"
 text = "Minimalist Scandinavian design, calm, lots of pale wood"
 kinds = ["character"]
 semantic_query = "minimalist Scandinavian design, calm, lots of pale wood"
+may_be_unsupported = ["pale wood"]
 
 # Studying is a purpose. It does not ask for a dedicated workspace.
 [[query]]
@@ -514,6 +523,7 @@ slug = "revision-over-rooftops"
 text = "I'm revising for my finals: somewhere silent with a view over the rooftops"
 kinds = ["character"]
 semantic_query = "silent place to study with a view over the rooftops"
+may_be_unsupported = ["view over the rooftops"]
 
 # Dogs on the street are a setting. It does not ask for a place that allows pets.
 [[query]]
@@ -554,7 +564,7 @@ filters = { neighbourhoods = ["Ealing"], room_types = ["Entire home/apt"], ameni
 
 [[query]]
 slug = "hillingdon-free-parking"
-text = "Somewhere in Hillingdon where I can park for free on site, for 2 nights"
+text = "I'm driving, so somewhere in Hillingdon where I can park on site for free. Staying 2 nights"
 kinds = ["amenities"]
 semantic_query = "place in Hillingdon with free parking on site"
 filters = { neighbourhoods = ["Hillingdon"], max_minimum_nights = 2, amenities = ["Free parking on premises"] }
@@ -585,7 +595,7 @@ filters = { neighbourhoods = ["Hackney"], max_price = 185, min_accommodates = 2,
 
 [[query]]
 slug = "westminster-in-dollars"
-text = "Under $200 a night in Westminster for 2"
+text = "Flying in from Boston, two of us, budget is $200 a night in Westminster"
 kinds = ["stay_or_currency", "unsupported"]
 semantic_query = "place to stay in Westminster"
 filters = { neighbourhoods = ["Westminster"], max_price = 200, min_accommodates = 2 }
