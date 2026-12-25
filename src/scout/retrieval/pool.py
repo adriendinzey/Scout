@@ -2,7 +2,7 @@
 
 Two Brindle facts decide its shape (see `docs/DEVELOPMENT.md` § 5):
 
-**The first ranked scan on a connection decodes the index.** About 172 MB for
+**The first ranked scan on a connection decodes the index.** 198 MiB for
 London, paid once per backend and reused by every later scan on it. A
 connection per query would make every query a cold query, so a process opens one
 pool and keeps it.
