@@ -2,8 +2,9 @@
 
 The unit tests answer a search and a count from one list in memory. Here both are
 SQL, and what the path says it did is checked against counts and rows read by
-queries of the test's own. The corpus is the end-to-end graph test's, and Parse
-runs as it does there, on a scripted answer. The wiring after it differs.
+queries of the test's own. The graph is wired here rather than by `build_graph`, so
+that a test can put something between two of its steps. `test_modes.py` runs the
+real one.
 """
 
 from __future__ import annotations
@@ -17,9 +18,8 @@ import psycopg
 import pytest
 from langgraph.graph import END, START, StateGraph
 from psycopg import sql
-from psycopg.conninfo import make_conninfo
 
-from scout.config import Settings, get_settings
+from scout.config import Settings
 from scout.graph.build import open_services, parse_node
 from scout.graph.fixed import (
     FixedState,
@@ -35,18 +35,16 @@ from scout.llm.usage import UsageAccumulator
 from scout.retrieval.filters import Filters
 from scout.retrieval.vocabulary import LOOKUP_FIELDS
 from scout.tools.search import MAX_SEARCH_LIMIT
-from tests.integration.test_graph_end_to_end import (
-    CANDIDATE_POOL,
-    DIMS,
-    EF_SEARCH,
+from tests.integration.graph_corpus import (
     NO_PRIVATE_ROOMS,
     NOTHING_MATCHES_BODY,
     NOTHING_MATCHES_QUERY,
     SCHEMA,
     Connection,
-    _count_where,
-    _not_matching,
     corpus,
+    count_where,
+    graph_settings,
+    not_matching,
     outbound_connections,
     stand_in_encoder,
 )
@@ -70,21 +68,8 @@ STRICT_BODY: dict[str, Any] = {
 
 @pytest.fixture(scope="module")
 def config(corpus: Connection) -> Settings:
-    """This sandbox's database, with every setting the path reads pinned to its default."""
-    pinned = ("model_parse", "query_timeout_s", "thin_result_threshold", "max_relaxations")
-    return Settings(  # type: ignore[call-arg]
-        _env_file=None,
-        database_url=make_conninfo(
-            get_settings().database_url, options=f"-c search_path={SCHEMA},public"
-        ),
-        llm_backend="fake",
-        embedding_dims=DIMS,
-        ef_search=EF_SEARCH,
-        candidate_pool=CANDIDATE_POOL,
-        disjunction_fanout_cap=4,
-        db_pool_size=2,
-        **{name: Settings.model_fields[name].default for name in pinned},
-    )
+    """This sandbox's database, with every setting the path reads at its default."""
+    return graph_settings(mode="fixed")
 
 
 def run(
@@ -114,7 +99,7 @@ def run(
 def _matching(conn: Connection, filters: Any) -> int:
     """How many listings these filters match, by a query that shares no code with the tools."""
     condition, params = _strict_condition(filters)
-    return _count_where(conn, condition, params)
+    return count_where(conn, condition, params)
 
 
 def _strict_condition(filters: Any) -> tuple[sql.Composable, dict[str, Any]]:
@@ -157,7 +142,7 @@ def test_a_strict_request_is_loosened_on_real_counts(corpus: Connection, config:
     assert steps[0].relaxation.constraint != "neighbourhood_ids"
     condition, params = _strict_condition(steps[-1].filters)
     found = [c.id for c in final["candidates"]]
-    assert _not_matching(corpus, found, condition, params) == []
+    assert not_matching(corpus, found, condition, params) == []
     assert len(set(found)) == len(found)
 
     # Whatever is not reported as unmet really is met by every listing found.
@@ -167,7 +152,7 @@ def test_a_strict_request_is_loosened_on_real_counts(corpus: Connection, config:
     loosened = [LOOKUP_FIELDS.get(name, name) for name in unmet]
     held = parsed.model_copy(update={f: Filters.model_fields[f].default for f in loosened})
     condition, params = _strict_condition(held)
-    assert _not_matching(corpus, found, condition, params) == []
+    assert not_matching(corpus, found, condition, params) == []
 
 
 def test_two_filters_that_exclude_each_other_are_untangled(
@@ -181,7 +166,7 @@ def test_two_filters_that_exclude_each_other_are_untangled(
     private = sql.SQL("room_type_id = (SELECT id FROM {} WHERE name = 'Private room')").format(
         sql.Identifier(SCHEMA, "room_types")
     )
-    assert step.matches_after == _count_where(corpus, private, {})
+    assert step.matches_after == count_where(corpus, private, {})
     assert step.reason == (
         f"dropped neighbourhoods [{NO_PRIVATE_ROOMS}] "
         f"(matching listings: 0 before, {step.matches_after:,} after)"

@@ -51,7 +51,6 @@ from __future__ import annotations
 import logging
 import operator
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from typing import Annotated, Any, Final, Literal, TypedDict
 
 from langgraph.runtime import Runtime
@@ -59,8 +58,8 @@ from langgraph.runtime import Runtime
 from scout.config import Settings
 from scout.graph.limits import out_of_time, ran_out_the_clock
 from scout.graph.relaxation import (
+    AppliedRelaxation,
     Option,
-    Relaxation,
     apply,
     choose,
     describe_change,
@@ -88,24 +87,6 @@ from scout.tools import (
 from scout.tools.search import MAX_SEARCH_LIMIT
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True, slots=True)
-class AppliedRelaxation:
-    """One filter the rules chose to loosen, what that opens up, and why.
-
-    Chosen, not necessarily searched with: if time ran out before the next
-    search, the last one was never used, although ``reason`` still reads as done.
-    """
-
-    relaxation: Relaxation
-    #: The whole filter set afterwards, which the next search runs on if there
-    #: is time for one.
-    filters: Filters
-    #: Exact counts, before and after. Not what a search returned.
-    matches_before: int
-    matches_after: int
-    reason: str
 
 
 class FixedState(ScoutState, total=False):

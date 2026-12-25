@@ -1,0 +1,224 @@
+"""Both modes on one request nothing matches, against a real database.
+
+"A private room in Harbour" asks for two things that each match listings and
+together match none, so neither mode can answer it without deciding something.
+The agent decides as a model does, by a scripted conversation that reads each
+result before choosing. The fixed path decides by rule. Everything around them is
+what `scout ask` runs: real counts and searches, `open_services` and `run_query`.
+
+What is asserted is that each step the trace shows really happened: its counts are
+the database's own, its searches returned listings that meet what they searched
+for, and what it says was given up is what was.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+from psycopg import sql
+
+from scout.config import SearchMode
+from scout.graph.build import open_services, run_query
+from scout.graph.fixed import without_relaxing
+from scout.graph.state import RunResult, Services
+from scout.graph.trace import LookupNames, redact_for_posting, render_trace, run_to_json
+from scout.llm.backend import LlmRequest, ToolResultBlock
+from scout.llm.fake_backend import FakeBackend, FakeTurn, json_turn, text_turn, tool_use_turn
+from scout.tools.search import MAX_SEARCH_LIMIT
+from tests.documented_shape import (
+    documented_example,
+    documented_relaxation,
+    documented_tool_calls,
+)
+from tests.integration.graph_corpus import (
+    NO_PRIVATE_ROOMS,
+    NOTHING_MATCHES_BODY,
+    NOTHING_MATCHES_QUERY,
+    SCHEMA,
+    Connection,
+    corpus,
+    count_where,
+    graph_settings,
+    not_matching,
+    outbound_connections,
+    stand_in_encoder,
+)
+
+#: Fixtures, named here because pytest finds them by name rather than by use.
+__all__ = ["corpus", "outbound_connections", "stand_in_encoder"]
+
+pytestmark = pytest.mark.integration
+
+ASKED = {"neighbourhoods": [NO_PRIVATE_ROOMS], "room_types": ["Private room"]}
+ANYWHERE = {"room_types": ["Private room"]}
+REWORDED = "calm room"
+CLOSING = "Harbour has no private rooms, so I looked everywhere else."
+
+
+def the_model(request: LlmRequest) -> FakeTurn:
+    """Parse's answer, then an agent that finds what is in the way before it searches."""
+    if request.response_schema is not None:
+        return json_turn(NOTHING_MATCHES_BODY)
+    results = [
+        json.loads(block.content)
+        for message in request.messages
+        for block in message.content
+        if isinstance(block, ToolResultBlock)
+    ]
+    match len(results):
+        case 0:
+            return tool_use_turn("count_matches", ASKED)
+        case 1:
+            assert results[0]["count"] == 0
+            return tool_use_turn("count_matches", ANYWHERE)
+        case 2:
+            assert results[1]["count"] > 0
+            return tool_use_turn("field_stats", {**ANYWHERE, "field": "price"})
+        case 3:
+            return tool_use_turn("search_listings", {**ANYWHERE, "semantic_query": REWORDED})
+        case 4:
+            closest = results[3]["listings"][0]["id"]
+            return tool_use_turn("get_reviews", {"listing_id": closest})
+        case _:
+            return text_turn(CLOSING)
+
+
+@pytest.fixture(scope="module")
+def private_rooms(corpus: Connection) -> int:
+    """How many there are, by a query of the test's own."""
+    return count_where(corpus, *_is_private())
+
+
+def _is_private() -> tuple[sql.Composable, dict[str, Any]]:
+    rooms = sql.Identifier(SCHEMA, "room_types")
+    condition = sql.SQL("room_type_id = (SELECT id FROM {} WHERE name = 'Private room')")
+    return condition.format(rooms), {}
+
+
+@pytest.fixture
+def services(corpus: Connection) -> Iterator[Services]:
+    """Opened as `scout ask` opens them, for one test."""
+    settings = graph_settings()
+    # `open_services` is given a stand-in for the encoder before each test.
+    with open_services(settings, FakeBackend(router=the_model)) as opened:
+        yield opened
+
+
+def in_mode(services: Services, mode: SearchMode, *, relax: bool = True) -> Services:
+    """The same services, run another way, as the evaluation harness will."""
+    settings = services.settings.model_copy(update={"mode": mode})
+    return dataclasses.replace(services, settings=settings if relax else without_relaxing(settings))
+
+
+def trace_of(result: RunResult, services: Services) -> str:
+    """The trace on one line, for a sentence that wraps."""
+    names = LookupNames.from_grounding(services.grounding)
+    return " ".join(render_trace(result, names).split())
+
+
+def test_the_agent_finds_what_is_in_the_way_and_the_trace_shows_how(
+    corpus: Connection, services: Services, private_rooms: int
+) -> None:
+    result = run_query(NOTHING_MATCHES_QUERY, in_mode(services, "agent"))
+
+    assert (result.mode, result.stop_reason) == ("agent", "finished")
+    assert [(call.name, call.turn) for call in result.tool_calls] == [
+        ("count_matches", 1),
+        ("count_matches", 2),
+        ("field_stats", 3),
+        ("search_listings", 4),
+        ("get_reviews", 5),
+    ]
+    as_asked, anywhere = result.tool_calls[:2]
+    assert (as_asked.result, anywhere.result) == ({"count": 0}, {"count": private_rooms})
+
+    # What it found is what it searched for, and not all of what was asked.
+    found = [candidate.id for candidate in result.candidates]
+    assert found
+    assert not_matching(corpus, found, *_is_private()) == []
+    assert NO_PRIVATE_ROOMS not in {candidate.neighbourhood for candidate in result.candidates}
+    assert result.unmet_filters == ("neighbourhoods",)
+    assert result.explanation == CLOSING
+    assert [call.label for call in result.usage.calls] == ["parse", *["agent"] * 6]
+
+    shown = trace_of(result, services)
+    assert "1 count_matches as asked 0 matches" in shown
+    assert f"2 count_matches without neighbourhoods {private_rooms:,} matches" in shown
+    assert "3 field_stats price: without neighbourhoods median £" in shown
+    assert f'4 search_listings without neighbourhoods, ranked by "{REWORDED}"' in shown
+    assert "5 get_reviews listing 1 in the results 0 of 0 reviews" in shown
+    assert "Stopped: the agent decided it was done (finished)" in shown
+    assert f"Agent says: {CLOSING}" in shown
+    assert f"Not met: neighbourhoods=[{NO_PRIVATE_ROOMS}]." in shown
+    assert "7 model calls: 1 to parse ($" in shown and "6 by the agent ($" in shown
+    assert "5 tool calls" in shown and "(1 of them a search)" in shown
+
+
+def test_the_fixed_path_loosens_by_rule_and_the_trace_shows_that(
+    corpus: Connection, services: Services, private_rooms: int
+) -> None:
+    result = run_query(NOTHING_MATCHES_QUERY, in_mode(services, "fixed"))
+
+    assert (result.mode, result.stop_reason) == ("fixed", "finished")
+    assert [attempt.rows for attempt in result.attempts] == [0, MAX_SEARCH_LIMIT]
+    (step,) = result.relaxations
+    assert (step.matches_before, step.matches_after) == (0, private_rooms)
+    assert result.relaxations_searched == 1
+    found = [candidate.id for candidate in result.candidates]
+    assert not_matching(corpus, found, *_is_private()) == []
+    assert result.unmet_filters == ("neighbourhoods",)
+    assert [call.label for call in result.usage.calls] == ["parse"]
+
+    shown = trace_of(result, services)
+    assert "1 search_listings as asked 0 listings" in shown
+    assert f"loosened: dropped neighbourhoods [{NO_PRIVATE_ROOMS}] (matching listings: 0" in shown
+    assert f"5 search_listings without neighbourhoods {MAX_SEARCH_LIMIT} listings (limit)" in shown
+    assert "Stopped: the last search found enough (finished)" in shown
+    assert f"Not met: neighbourhoods=[{NO_PRIVATE_ROOMS}]." in shown
+    assert "for 1 model call, to parse" in shown
+
+
+def test_the_same_request_can_be_compared_across_modes_on_one_set_of_services(
+    services: Services,
+) -> None:
+    """How the evaluation harness will use it: one pool, one encoder, three runs."""
+    agent, fixed, control = (
+        run_query(NOTHING_MATCHES_QUERY, in_mode(services, mode, relax=relax))
+        for mode, relax in (("agent", True), ("fixed", True), ("fixed", False))
+    )
+
+    # Parsed alike, so what differs is what came after.
+    assert agent.parsed.filters == fixed.parsed.filters == control.parsed.filters
+    assert agent.candidates and fixed.candidates
+    assert control.candidates == ()
+    assert [len(run.attempts) for run in (agent, fixed, control)] == [1, 2, 1]
+    assert control.stop_reason == "search_budget"
+    assert control.usage.total_cost_usd == fixed.usage.total_cost_usd < agent.usage.total_cost_usd
+
+
+@pytest.mark.parametrize("mode", ["agent", "fixed"])
+def test_the_json_of_either_mode_has_the_documented_shape_and_redacts_the_same_way(
+    services: Services, mode: SearchMode
+) -> None:
+    result = run_query(NOTHING_MATCHES_QUERY, in_mode(services, mode))
+    document = run_to_json(result, LookupNames.from_grounding(services.grounding))
+
+    assert list(document) == list(documented_example())
+    assert list(document["attempts"][0]) == list(documented_example()["attempts"][0])
+    for call in document["tool_calls"]:
+        assert list(call) == list(documented_tool_calls()[0])
+    for step in document["relaxations"]:
+        assert list(step) == list(documented_relaxation())
+    assert bool(document["relaxations"]) is (mode == "fixed")
+    printed = json.dumps(document, ensure_ascii=False, allow_nan=False)
+    assert json.loads(printed) == document
+
+    redacted = redact_for_posting(document)
+    assert set(document) - set(redacted) == {"explanation"}
+    assert REWORDED not in json.dumps(redacted)
+    for key in ("mode", "relaxations", "stop_reason", "unmet_filters", "usage"):
+        assert redacted[key] == document[key]

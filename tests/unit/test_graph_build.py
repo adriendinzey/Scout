@@ -1,58 +1,76 @@
-"""The graph's wiring, run end to end with both nodes' dependencies faked.
+"""Both graphs' wiring, run end to end with every node's dependencies faked.
 
-Parse talks to a scripted `FakeBackend` and Retrieve to a stand-in searcher that
-returns a canned result, so the whole compiled graph runs with no network and
-no database. What is under test is the wiring: that the nodes are the ones
-named, in the order drawn; that what Parse produced is exactly what Retrieve
-searched; that every failure leaves the graph as itself rather than as a run
-with no candidates; and that one compiled graph serves many runs without one
-run's records leaking into the next.
+Parse and the agent talk to a scripted `FakeBackend`, and the tools to a stand-in
+that answers from canned rows, so each compiled graph runs whole with no network
+and no database. What is under test is the wiring: that the nodes are the ones
+named, joined as drawn; that what Parse produced is exactly what gets searched;
+that every failure leaves the graph as itself rather than as a run with no
+candidates; that a graph which does not end is an error; and that the pictures in
+the README are the graphs that run.
+
+What each mode does with a request is `test_agent_loop.py`'s and
+`test_fixed_mode.py`'s.
 """
 
 from __future__ import annotations
 
 import ast
+import dataclasses
+import re
+from collections.abc import Sequence
 from pathlib import Path
-from types import MappingProxyType
-from typing import Any
+from typing import Any, get_args
 
 import psycopg
 import pytest
 
-from scout.config import Settings
+from scout.config import SearchMode, Settings
 from scout.data.embed import EmbeddingError
 from scout.graph import build
-from scout.graph.build import PARSE, RETRIEVE, build_graph, open_services, run_query
+from scout.graph.build import (
+    AGENT,
+    CHECK,
+    PARSE,
+    RETRIEVE,
+    build_graph,
+    mermaid,
+    open_services,
+    recursion_limit,
+    run_query,
+)
+from scout.graph.fixed import without_relaxing
 from scout.graph.parse import MAX_ATTEMPTS, Grounding, GroundingError, ParseError
-from scout.graph.state import RunResult, Services
+from scout.graph.state import RunawayGraphError, RunResult, Services
 from scout.llm.backend import LlmApiError, LlmRefusalError
-from scout.llm.fake_backend import FakeBackend, error_turn, json_turn, refusal_turn
+from scout.llm.fake_backend import (
+    FakeBackend,
+    FakeTurn,
+    error_turn,
+    json_turn,
+    refusal_turn,
+    text_turn,
+    tool_use_turn,
+)
 from scout.llm.pricing import Usage
 from scout.llm.usage import UsageAccumulator
 from scout.retrieval.filters import Filters
-from scout.retrieval.search import (
-    Attempt,
-    BranchRun,
-    Candidate,
-    RetrievalError,
-    SearchResult,
-)
+from scout.retrieval.search import Candidate, RetrievalError, SearchResult
+from scout.tools import TOOLS
+from tests.unit.tool_fakes import VOCABULARY, FakeListings, candidate
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+README = REPO_ROOT / "README.md"
 #: Every directory of Python the repository ships or runs: the package, its
 #: tests, and the operator scripts and evaluation harness as they grow.
 SCANNED = ("src", "tests", "scripts", "eval")
 
-HACKNEY, ISLINGTON = 7, 9
-ENTIRE_HOME = 1
-GROUNDING = Grounding(
-    city="London",
-    neighbourhoods={"Hackney": HACKNEY, "Islington": ISLINGTON},
-    room_types={"Entire home/apt": ENTIRE_HOME},
-    property_types={"Entire rental unit": 4},
-    amenities=frozenset({"Dedicated workspace"}),
+MODES: tuple[SearchMode, ...] = get_args(SearchMode)
+GROUNDING = VOCABULARY
+SETTINGS = Settings(  # type: ignore[call-arg]
+    _env_file=None,
+    **{name: field.default for name, field in Settings.model_fields.items() if name.islower()}
+    | {"model_parse": "claude-haiku-5-5", "model_agent": "claude-haiku-5-5"},
 )
-SETTINGS = Settings(_env_file=None, model_parse="claude-haiku-5-5")  # type: ignore[call-arg]
 
 QUERY = "quiet flat for two in Hackney or Islington under 150 a night"
 PARSE_BODY = {
@@ -62,204 +80,366 @@ PARSE_BODY = {
     "semantic_query": "quiet flat",
     "unsupported_constraints": [],
 }
-PARSED_FILTERS = Filters(neighbourhood_ids=(HACKNEY, ISLINGTON), max_price=150, min_accommodates=2)
+PARSED_FILTERS = Filters(neighbourhood_ids=(1, 2), max_price=150, min_accommodates=2)
+#: Those filters as the agent passes them on.
+ASKED = {"neighbourhoods": ["Hackney", "Islington"], "max_price": 150, "min_accommodates": 2}
+CLOSING = "I searched for a quiet flat and changed nothing."
 
 
-def candidate(listing_id: int, distance: float) -> Candidate:
-    return Candidate(
-        id=listing_id,
-        source_listing_id=10_000 + listing_id,
-        name=f"Listing {listing_id}",
-        distance=distance,
-        neighbourhood="Hackney",
-        room_type="Entire home/apt",
-        property_type="Entire rental unit",
-        latitude=51.5,
-        longitude=-0.1,
-        price_gbp=120.0,
-        accommodates=2,
-        bedrooms=1,
-        beds=1,
-        bathrooms=1.0,
-        minimum_nights=1,
-        rating=4.8,
-        location_score=4.9,
-        number_of_reviews=12,
-        instant_bookable=None,
-        host_is_superhost=False,
+class InTurn(FakeListings):
+    """Answers each search with the next canned list, and keeps to the last one after that."""
+
+    def __init__(self, *found: Sequence[Candidate], **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.found = found
+
+    def search(self, *args: Any, **kwargs: Any) -> SearchResult:
+        self.search_candidates = tuple(self.found[min(len(self.searches), len(self.found) - 1)])
+        return super().search(*args, **kwargs)
+
+
+def rows(number: int, start: int = 1) -> list[Candidate]:
+    return [candidate(i, 0.1 * i) for i in range(start, start + number)]
+
+
+def parse_turn() -> FakeTurn:
+    return json_turn(PARSE_BODY, usage=Usage(input_tokens=900, output_tokens=60))
+
+
+def agent_turns() -> tuple[FakeTurn, ...]:
+    """The shortest agent run that finds anything: one search, and a closing word."""
+    return (
+        tool_use_turn("search_listings", {**ASKED, "semantic_query": "quiet flat"}),
+        text_turn(CLOSING),
     )
 
 
-def search_result(filters: Filters, semantic_query: str, rows: int) -> SearchResult:
-    candidates = tuple(candidate(i, 0.1 * i) for i in range(1, rows + 1))
-    attempt = Attempt(
-        filters=filters,
-        semantic_query=semantic_query,
-        limit=100,
-        ef_search=100,
-        branches=(
-            BranchRun(
-                branch=MappingProxyType({"neighbourhood_ids": HACKNEY}), rows=rows, latency_ms=5.0
-            ),
-            BranchRun(
-                branch=MappingProxyType({"neighbourhood_ids": ISLINGTON}), rows=0, latency_ms=4.0
-            ),
-        ),
-        requested_branches=2,
-        fanout_capped=False,
-        post_filter_columns=(),
-        null_excluding_columns=("price_gbp",),
-        rows=rows,
-        cold=False,
-        embed_ms=3.0,
-        latency_ms=12.0,
+def turns_for(mode: SearchMode) -> tuple[FakeTurn, ...]:
+    """Every model turn a run in ``mode`` takes on a request that finds enough at once."""
+    return (parse_turn(), *(agent_turns() if mode == "agent" else ()))
+
+
+def services(
+    backend: FakeBackend, listings: FakeListings, mode: SearchMode = "agent", **settings: Any
+) -> Services:
+    return Services(
+        settings=SETTINGS.model_copy(update={"mode": mode, **settings}),
+        backend=backend,
+        grounding=GROUNDING,
+        retriever=listings,
     )
-    return SearchResult(candidates=candidates, attempt=attempt)
 
 
-class StubSearcher:
-    """Returns a canned result for whatever it is asked, and remembers what that was."""
-
-    def __init__(self, rows: int = 3, error: Exception | None = None) -> None:
-        self.rows = rows
-        self.error = error
-        self.calls: list[tuple[Filters, str]] = []
-
-    def search(self, filters: Filters, semantic_query: str) -> SearchResult:
-        self.calls.append((filters, semantic_query))
-        if self.error is not None:
-            raise self.error
-        return search_result(filters, semantic_query, self.rows)
+def run(
+    mode: SearchMode,
+    backend: FakeBackend | None = None,
+    listings: FakeListings | None = None,
+    query: str = QUERY,
+    **settings: Any,
+) -> RunResult:
+    backend = backend if backend is not None else FakeBackend(turns_for(mode))
+    listings = listings if listings is not None else FakeListings(search_candidates=rows(5))
+    return run_query(query, services(backend, listings, mode, **settings))
 
 
-def services(backend: FakeBackend, searcher: StubSearcher) -> Services:
-    return Services(settings=SETTINGS, backend=backend, grounding=GROUNDING, retriever=searcher)
+# --- The shapes ---------------------------------------------------------------
 
 
-def run(backend: FakeBackend, searcher: StubSearcher, query: str = QUERY) -> RunResult:
-    return run_query(build_graph(), query, services(backend, searcher))
+def edges(mode: SearchMode) -> set[tuple[str, str, str | None]]:
+    """Each edge of a mode's graph, with the answer that takes it if it is a choice."""
+    drawn = build_graph(mode).get_graph()
+    return {(e.source, e.target, str(e.data) if e.conditional else None) for e in drawn.edges}
 
 
-# --- The shape ----------------------------------------------------------------
-
-
-def test_the_graph_is_parse_then_retrieve_and_nothing_else() -> None:
-    drawn = build_graph().get_graph()
-
-    assert set(drawn.nodes) == {"__start__", PARSE, RETRIEVE, "__end__"}
-    assert {(edge.source, edge.target) for edge in drawn.edges} == {
-        ("__start__", PARSE),
-        (PARSE, RETRIEVE),
-        (RETRIEVE, "__end__"),
+def test_the_agent_graph_is_parse_then_the_agent_and_nothing_else() -> None:
+    assert edges("agent") == {
+        ("__start__", PARSE, None),
+        (PARSE, AGENT, None),
+        (AGENT, "__end__", None),
     }
-    # Plain edges: nothing routes conditionally until the modes land.
-    assert not any(edge.conditional for edge in drawn.edges)
 
 
-def test_node_names_are_the_ones_the_trace_and_store_will_use() -> None:
-    assert (PARSE, RETRIEVE) == ("parse", "retrieve")
+def test_the_fixed_graph_searches_checks_and_goes_round_again_or_ends() -> None:
+    assert edges("fixed") == {
+        ("__start__", PARSE, None),
+        (PARSE, RETRIEVE, None),
+        (RETRIEVE, CHECK, None),
+        (CHECK, RETRIEVE, "relax"),
+        (CHECK, "__end__", "answer"),
+    }
+
+
+def test_node_names_are_the_ones_the_diagram_and_the_store_will_use() -> None:
+    assert (PARSE, AGENT, RETRIEVE, CHECK) == ("parse", "agent", "retrieve", "check")
+
+
+# --- The pictures of them ------------------------------------------------------
+
+
+def readme_diagram(mode: SearchMode) -> str:
+    """The diagram under the marker naming the command that prints it."""
+    marker = f"<!-- Printed by `scout graph --mermaid --mode {mode}`. Do not edit by hand. -->"
+    block = re.search(
+        rf"{re.escape(marker)}\n+```mermaid\n(.*?)\n```", README.read_text("utf-8"), re.DOTALL
+    )
+    assert block, f"README.md has no diagram under: {marker}"
+    return block.group(1)
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_the_readme_s_diagram_is_the_graph_that_runs(mode: SearchMode) -> None:
+    assert readme_diagram(mode) == mermaid(mode), (
+        f"the graph has changed: paste the output of `scout graph --mermaid --mode {mode}` "
+        f"into README.md"
+    )
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_diagram_names_every_node_of_its_graph(mode: SearchMode) -> None:
+    drawn = mermaid(mode)
+
+    assert drawn.startswith("graph TD;")
+    for node in build_graph(mode).get_graph().nodes:
+        assert node in drawn
+
+
+def test_the_sketch_of_the_agent_s_loop_names_every_tool() -> None:
+    """It is drawn by hand, because the loop is code inside one node and not edges."""
+    sketch = README.read_text("utf-8").split("flowchart LR", 1)[1].split("```", 1)[0]
+
+    for tool in TOOLS:
+        assert tool.name in sketch
 
 
 # --- A run ---------------------------------------------------------------------
 
 
-def test_retrieve_searches_exactly_what_parse_produced() -> None:
-    backend = FakeBackend([json_turn(PARSE_BODY)])
-    searcher = StubSearcher()
+@pytest.mark.parametrize("mode", MODES)
+def test_the_first_search_is_for_exactly_what_parse_produced(mode: SearchMode) -> None:
+    backend = FakeBackend(turns_for(mode))
+    listings = FakeListings(search_candidates=rows(5))
 
-    result = run(backend, searcher)
+    result = run(mode, backend, listings)
 
-    assert searcher.calls == [(PARSED_FILTERS, "quiet flat")]
+    ((filters, semantic_query, _),) = listings.searches
+    assert (filters, semantic_query) == (PARSED_FILTERS, "quiet flat")
     assert result.parsed.filters == PARSED_FILTERS
     assert result.parsed.semantic_query == "quiet flat"
     assert backend.pending == 0
 
 
-def test_a_run_records_the_candidates_the_attempt_and_what_it_cost() -> None:
-    backend = FakeBackend([json_turn(PARSE_BODY, usage=Usage(input_tokens=900, output_tokens=60))])
+def test_an_agent_run_is_recorded_whole() -> None:
+    result = run("agent")
 
-    result = run(backend, StubSearcher(rows=3))
-
-    assert result.query == QUERY
-    assert [c.id for c in result.candidates] == [1, 2, 3]
-    assert len(result.attempts) == 1
-    assert result.attempts[0].filters == PARSED_FILTERS
-    assert result.attempts[0].rows == 3
-    assert [call.label for call in result.usage.calls] == ["parse"]
-    assert result.usage.total_usage == Usage(input_tokens=900, output_tokens=60)
+    assert (result.query, result.mode, result.stop_reason) == (QUERY, "agent", "finished")
+    assert [c.id for c in result.candidates] == [1, 2, 3, 4, 5]
+    assert [attempt.rows for attempt in result.attempts] == [5]
+    assert [call.name for call in result.tool_calls] == ["search_listings"]
+    assert result.explanation == CLOSING
+    assert result.unmet_filters == result.relaxations == ()
+    assert [call.label for call in result.usage.calls] == ["parse", "agent", "agent"]
+    assert result.usage.calls[0].usage == Usage(input_tokens=900, output_tokens=60)
     assert result.usage.total_cost_usd > 0
     assert 0 <= result.parse_ms <= result.elapsed_ms
 
 
-def test_the_loop_fields_exist_and_are_empty_until_a_loop_writes_them() -> None:
-    result = run(FakeBackend([json_turn(PARSE_BODY)]), StubSearcher())
+def test_a_fixed_run_is_recorded_whole_and_calls_the_model_only_to_parse() -> None:
+    # Two listings, then five once the first filter in line has been loosened.
+    listings = InTurn(rows(2), rows(5, start=3), reads=[[(2,)], [(5,)], [(3,)]])
 
-    assert result.tool_calls == ()
-    assert result.stop_reason is None
+    result = run("fixed", FakeBackend([parse_turn()]), listings)
+
+    assert (result.query, result.mode, result.stop_reason) == (QUERY, "fixed", "finished")
+    assert [c.id for c in result.candidates] == [1, 2, 3, 4, 5, 6, 7]
+    assert [attempt.rows for attempt in result.attempts] == [2, 5]
+    assert [call.name for call in result.tool_calls] == [
+        "search_listings",
+        "count_matches",
+        "count_matches",
+        "count_matches",
+        "search_listings",
+    ]
+    (step,) = result.relaxations
+    assert result.attempts[1].filters == step.filters
+    assert result.relaxations_searched == 1
+    assert result.unmet_filters == ("max_price",)
+    assert result.explanation is not None and "raised max_price" in result.explanation
+    assert [call.label for call in result.usage.calls] == ["parse"]
 
 
-def test_no_candidates_is_a_completed_run_not_an_error() -> None:
-    result = run(FakeBackend([json_turn(PARSE_BODY)]), StubSearcher(rows=0))
+def test_no_relax_is_one_search_and_nothing_loosened() -> None:
+    """The control: what `scout ask` did before either mode existed."""
+    shared = services(FakeBackend([parse_turn()]), FakeListings(), "fixed")
+    control = dataclasses.replace(shared, settings=without_relaxing(shared.settings))
+
+    result = run_query(QUERY, control)
+
+    assert [call.name for call in result.tool_calls] == ["search_listings"]
+    assert result.relaxations == ()
+    assert result.stop_reason == "search_budget"
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_every_search_among_the_tool_calls_has_its_attempt(mode: SearchMode) -> None:
+    """The trace shows each search's record beside its call, pairing them in order."""
+    backend = FakeBackend(
+        [
+            parse_turn(),
+            tool_use_turn("search_listings", {"semantic_query": "a", "neighbourhoods": ["Oz"]}),
+            tool_use_turn("search_listings", {**ASKED, "semantic_query": "a"}),
+            tool_use_turn("search_listings", {**ASKED, "semantic_query": "a"}),
+            tool_use_turn("search_listings", {**ASKED, "semantic_query": "b"}),
+            text_turn(CLOSING),
+        ][: None if mode == "agent" else 1]
+    )
+    counts: list[Any] = [[(1,)] for _ in range(20)]
+
+    result = run(mode, backend, FakeListings(search_candidates=rows(1), reads=counts))
+
+    ran = [
+        call
+        for call in result.tool_calls
+        if call.name == "search_listings" and call.error is None and not call.repeated
+    ]
+    assert [call.result and call.result["returned"] for call in ran] == [
+        attempt.rows for attempt in result.attempts
+    ]
+    assert [call.arguments and call.arguments["semantic_query"] for call in ran] == [
+        attempt.semantic_query for attempt in result.attempts
+    ]
+    assert len(ran) > 1
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_no_candidates_is_a_completed_run_not_an_error(mode: SearchMode) -> None:
+    counts: list[Any] = [[(0,)] for _ in range(20)]
+
+    result = run(mode, listings=FakeListings(reads=counts))
 
     assert result.candidates == ()
-    assert len(result.attempts) == 1
-    assert result.attempts[0].rows == 0
+    assert result.attempts and all(attempt.rows == 0 for attempt in result.attempts)
+    assert result.unmet_filters[:2] == ("neighbourhoods", "max_price")
 
 
-def test_a_retried_parse_reaches_retrieve_with_the_corrected_filters() -> None:
+def test_a_retried_parse_is_searched_with_the_corrected_filters() -> None:
     backend = FakeBackend(
         [json_turn({**PARSE_BODY, "min_rating": 7}), json_turn({**PARSE_BODY, "min_rating": 4.5})]
     )
-    searcher = StubSearcher()
+    listings = FakeListings(search_candidates=rows(5))
 
-    result = run(backend, searcher)
+    result = run("fixed", backend, listings)
 
-    assert searcher.calls[0][0].min_rating == 4.5
+    assert listings.searches[0][0].min_rating == 4.5
     assert len(result.parsed.attempts) == 2
     assert [call.label for call in result.usage.calls] == ["parse", "parse"]
 
 
-def test_one_compiled_graph_serves_many_runs_without_sharing_their_records() -> None:
-    graph = build_graph()
-    backend = FakeBackend([json_turn(PARSE_BODY), json_turn(PARSE_BODY)])
-    shared = services(backend, StubSearcher())
+def test_one_set_of_services_serves_every_mode_without_runs_sharing_their_records() -> None:
+    """How the evaluation harness runs: each query in both modes, on one pool."""
+    backend = FakeBackend([*turns_for("agent"), *turns_for("fixed"), *turns_for("agent")])
+    shared = services(backend, FakeListings(search_candidates=rows(5)))
+    fixed = dataclasses.replace(
+        shared, settings=shared.settings.model_copy(update={"mode": "fixed"})
+    )
 
-    first = run_query(graph, QUERY, shared)
-    second = run_query(graph, "another query", shared)
+    first = run_query(QUERY, shared)
+    second = run_query("another query", fixed)
+    third = run_query(QUERY, shared)
 
-    # `attempts` accumulates within a run; it must not carry over between them.
-    assert len(first.attempts) == len(second.attempts) == 1
-    # Each run is priced into its own accumulator: a shared one would report,
-    # and later hold to the per-query ceiling, every query before it as well.
-    assert first.usage is not second.usage
-    assert first.usage.call_count == second.usage.call_count == 1
+    assert [result.mode for result in (first, second, third)] == ["agent", "fixed", "agent"]
     assert second.query == "another query"
+    assert backend.pending == 0
+    # Lists accumulate within a run, and must not carry over between runs.
+    for result in (first, second, third):
+        assert len(result.attempts) == len(result.tool_calls) == 1
+    # Each run is priced into its own accumulator: a shared one would report,
+    # and hold to the per-query ceiling, every query before it as well.
+    assert [result.usage.call_count for result in (first, second, third)] == [3, 1, 3]
 
 
 def test_a_caller_may_hold_the_accumulator_but_only_a_fresh_one() -> None:
     usage = UsageAccumulator()
-    backend = FakeBackend([json_turn(PARSE_BODY)])
+    listings = FakeListings(search_candidates=rows(5))
 
-    result = run_query(build_graph(), QUERY, services(backend, StubSearcher()), usage=usage)
+    result = run_query(QUERY, services(FakeBackend([parse_turn()]), listings, "fixed"), usage=usage)
 
     assert result.usage is usage
     with pytest.raises(ValueError, match="fresh usage accumulator"):
-        run_query(build_graph(), QUERY, services(FakeBackend(), StubSearcher()), usage=usage)
+        run_query(QUERY, services(FakeBackend(), listings), usage=usage)
+
+
+# --- A run that does not end ------------------------------------------------------
+
+
+@pytest.mark.parametrize("relaxations", [0, 1, 3, 40])
+def test_the_step_limit_is_exactly_what_the_longest_fixed_run_needs(
+    monkeypatch: pytest.MonkeyPatch, relaxations: int
+) -> None:
+    """Price and minimum nights take turns rising, so only the setting ends this run."""
+    endless = {"max_price": 40, "max_minimum_nights": 1}
+    body = {"semantic_query": "a flat", "unsupported_constraints": [], **endless}
+
+    def longest_run() -> RunResult:
+        counts: list[Any] = [[(0,)] for _ in range(3 * relaxations + 3)]
+        return run(
+            "fixed",
+            FakeBackend([json_turn(body)]),
+            FakeListings(reads=counts),
+            max_relaxations=relaxations,
+        )
+
+    result = longest_run()
+    assert len(result.attempts) == relaxations + 1
+    assert result.stop_reason == "search_budget"
+
+    exact = recursion_limit(
+        SETTINGS.model_copy(update={"mode": "fixed", "max_relaxations": relaxations})
+    )
+    monkeypatch.setattr(build, "recursion_limit", lambda settings: exact - 1)
+    with pytest.raises(RunawayGraphError):
+        longest_run()
+
+
+def test_the_step_limit_is_exactly_what_an_agent_run_needs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The agent's calls are inside one node, so however many it makes, the steps are the same."""
+    assert run("agent").stop_reason == "finished"
+
+    exact = recursion_limit(SETTINGS)
+    assert recursion_limit(SETTINGS.model_copy(update={"max_tool_calls": 500})) == exact
+    monkeypatch.setattr(build, "recursion_limit", lambda settings: exact - 1)
+    with pytest.raises(RunawayGraphError):
+        run("agent")
+
+
+def test_a_graph_that_never_ends_is_an_error_and_not_a_short_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """As it would be if an edge were wired wrongly: round again, whatever `check` decided."""
+    monkeypatch.setattr(build, "next_step", lambda state: "relax")
+    monkeypatch.setattr(build, "_compiled", build_graph)
+    listings = FakeListings(search_candidates=rows(5))
+
+    with pytest.raises(RunawayGraphError, match="the fixed graph was still going after 9 steps"):
+        run("fixed", FakeBackend([parse_turn()]), listings)
+    # One search past what its settings allow, not the thousands LangGraph would by default.
+    assert len(listings.searches) == SETTINGS.max_relaxations + 2
 
 
 # --- Failures leave the graph as themselves ------------------------------------
 
 
-def test_a_parse_that_never_validates_raises_and_nothing_is_searched() -> None:
+@pytest.mark.parametrize("mode", MODES)
+def test_a_parse_that_never_validates_raises_and_nothing_is_searched(mode: SearchMode) -> None:
     invalid = {**PARSE_BODY, "min_rating": 7}
     backend = FakeBackend([json_turn(invalid) for _ in range(MAX_ATTEMPTS)])
-    searcher = StubSearcher()
+    listings = FakeListings()
 
     with pytest.raises(ParseError):
-        run(backend, searcher)
-    assert searcher.calls == []
+        run(mode, backend, listings)
+    assert not listings.touched
 
 
+@pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize(
     "turn",
     [
@@ -268,26 +448,43 @@ def test_a_parse_that_never_validates_raises_and_nothing_is_searched() -> None:
     ],
     ids=["api-error", "refusal"],
 )
-def test_a_failed_model_call_raises_and_nothing_is_searched(turn: Any) -> None:
-    searcher = StubSearcher()
+def test_a_failed_parse_call_raises_and_nothing_is_searched(
+    turn: FakeTurn, mode: SearchMode
+) -> None:
+    listings = FakeListings()
 
     with pytest.raises((LlmApiError, LlmRefusalError)):
-        run(FakeBackend([turn]), searcher)
-    assert searcher.calls == []
+        run(mode, FakeBackend([turn]), listings)
+    assert not listings.touched
 
 
-def test_a_search_that_cannot_run_raises_rather_than_returning_no_candidates() -> None:
-    searcher = StubSearcher(error=RetrievalError("the search failed before the first branch"))
+def test_a_failed_agent_call_raises_with_what_was_spent_still_on_the_meter() -> None:
+    usage = UsageAccumulator()
+    backend = FakeBackend([parse_turn(), error_turn(LlmApiError("overloaded", retryable=True))])
+
+    with pytest.raises(LlmApiError, match="overloaded"):
+        run_query(QUERY, services(backend, FakeListings()), usage=usage)
+    assert [call.label for call in usage.calls] == ["parse"]
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_search_that_cannot_run_raises_rather_than_returning_no_candidates(
+    mode: SearchMode,
+) -> None:
+    listings = FakeListings(
+        search_error=RetrievalError("the search failed before the first branch")
+    )
 
     with pytest.raises(RetrievalError, match="before the first branch"):
-        run(FakeBackend([json_turn(PARSE_BODY)]), searcher)
+        run(mode, listings=listings)
 
 
-def test_a_blank_query_is_refused_before_any_call() -> None:
+@pytest.mark.parametrize("mode", MODES)
+def test_a_blank_query_is_refused_before_any_call(mode: SearchMode) -> None:
     backend = FakeBackend()
 
     with pytest.raises(ValueError, match="empty"):
-        run(backend, StubSearcher(), query="   ")
+        run(mode, backend, query="   ")
     assert backend.calls == []
 
 
@@ -301,7 +498,7 @@ class Recorder:
         self.fail_at = fail_at
         self.close_error: Exception | None = None
         self.steps: list[str] = []
-        self.searcher = StubSearcher()
+        self.searcher = FakeListings(search_candidates=rows(5))
 
     def step(self, name: str, error: Exception) -> None:
         self.steps.append(name)
@@ -325,7 +522,7 @@ class Recorder:
         self.step("encoder", EmbeddingError("the embed extra is not installed"))
         return object()
 
-    def from_pool(self, pool: object, encoder: object, *, settings: Settings) -> StubSearcher:
+    def from_pool(self, pool: object, encoder: object, *, settings: Settings) -> FakeListings:
         self.step("index", RetrievalError("the Brindle index is missing"))
         return self.searcher
 
@@ -374,12 +571,12 @@ def test_a_pool_that_fails_to_close_does_not_replace_a_finished_run(
     recorder: Recorder, caplog: pytest.LogCaptureFixture
 ) -> None:
     recorder.close_error = psycopg.OperationalError("server closed the connection")
-    backend = FakeBackend([json_turn(PARSE_BODY)])
+    backend = FakeBackend(turns_for("agent"))
 
     with open_services(SETTINGS, backend) as opened:
-        result = run_query(build_graph(), QUERY, opened)
+        result = run_query(QUERY, opened)
 
-    assert len(result.candidates) == 3
+    assert len(result.candidates) == 5
     assert "closing the connection pool failed: server closed the connection" in caplog.text
 
 
@@ -391,7 +588,7 @@ def test_a_pool_that_fails_to_close_does_not_replace_the_runs_own_failure(
     backend = FakeBackend([invalid for _ in range(MAX_ATTEMPTS)])
 
     with pytest.raises(ParseError), open_services(SETTINGS, backend) as opened:
-        run_query(build_graph(), QUERY, opened)
+        run_query(QUERY, opened)
     assert recorder.steps[-1] == "pool closed"
 
 

@@ -1,12 +1,22 @@
-"""The graph, wired by hand: ``START -> parse -> retrieve -> END``.
+"""The two graphs, wired by hand. Parse runs first in both, and nothing else is shared.
+
+::
+
+    agent:  START -> parse -> agent -> END
+
+    fixed:  START -> parse -> retrieve -> check --answer-> END
+                                 ^          |
+                                 +--relax---+
 
 Every node and edge is named here and nowhere else. No prebuilt agent helper is
 used, and none may be: the control flow is the part of this project worth
-reading, and a prebuilt agent hides exactly that. The compiled graph is what a
-diagram is generated from, so this file and the picture cannot disagree.
+reading, and a prebuilt agent hides exactly that. The README's diagrams are
+printed from the compiled graphs by :func:`mermaid`, and a test fails when they
+go stale, so this file and the pictures cannot disagree.
 
-``retrieve -> END`` is the seam. The agent loop and the fixed baseline replace
-that one edge with their own shapes; Parse runs first in both.
+The agent graph draws no loop because its loop is not made of edges. The whole
+tool-use conversation is one node, :func:`scout.graph.agent.agent_node`, written
+out there as a ``for``. The fixed path's loop is the ``relax`` edge.
 
 Construction is kept apart from presentation. :func:`run_query` is the whole
 interface a caller needs -- the CLI and the evaluation harness both drive the
@@ -19,41 +29,41 @@ import logging
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Final, TypedDict
+from functools import cache
+from typing import Any, Final, TypedDict
 
 import psycopg
+from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.runtime import Runtime
 
-from scout.config import Settings
+from scout.config import SearchMode, Settings
 from scout.data.embed import load_encoder
+from scout.graph.agent import agent_node
+from scout.graph.fixed import FixedState, check_node, next_step, search_node
 from scout.graph.parse import ParseResult, grounding_for, parse_query
-from scout.graph.retrieve import retrieve
-from scout.graph.state import RunContext, RunResult, ScoutState, Services
+from scout.graph.state import RunawayGraphError, RunContext, RunResult, ScoutState, Services
 from scout.llm.backend import LlmBackend
 from scout.llm.usage import UsageAccumulator
 from scout.retrieval.pool import open_pool
-from scout.retrieval.search import Attempt, Candidate, Retriever
+from scout.retrieval.search import Retriever
 
 logger = logging.getLogger(__name__)
 
-#: Node names. They appear in the trace, the diagram and the run store, so they
-#: are spelled once.
+#: Node names. They appear in the diagram and the run store, so they are spelled once.
 PARSE: Final = "parse"
+AGENT: Final = "agent"
 RETRIEVE: Final = "retrieve"
+CHECK: Final = "check"
 
-ScoutGraph = CompiledStateGraph[ScoutState, RunContext, ScoutState, ScoutState]
+# Any: the two modes carry different state, `ScoutState` and `FixedState`.
+ScoutGraph = CompiledStateGraph[Any, RunContext, Any, Any]
 
 
 class _ParseUpdate(TypedDict):
     parsed: ParseResult
     parse_ms: float
-
-
-class _RetrieveUpdate(TypedDict):
-    candidates: tuple[Candidate, ...]
-    attempts: list[Attempt]
 
 
 def parse_node(state: ScoutState, runtime: Runtime[RunContext]) -> _ParseUpdate:
@@ -75,36 +85,80 @@ def parse_node(state: ScoutState, runtime: Runtime[RunContext]) -> _ParseUpdate:
     return {"parsed": parsed, "parse_ms": _elapsed_ms(started)}
 
 
-def retrieve_node(state: ScoutState, runtime: Runtime[RunContext]) -> _RetrieveUpdate:
-    """One filtered search for what Parse understood, recorded as an attempt.
-
-    Zero candidates is an ordinary outcome and returns normally; a search that
-    could not run raises.
-    """
-    result = retrieve(state["parsed"], retriever=runtime.context.services.retriever)
-    return {"candidates": result.candidates, "attempts": [result.attempt]}
+def build_graph(mode: SearchMode) -> ScoutGraph:
+    """The compiled graph for ``mode``. Stateless: one serves any number of runs."""
+    return _agent_graph() if mode == "agent" else _fixed_graph()
 
 
-def build_graph() -> ScoutGraph:
-    """The compiled two-node graph. Stateless: build it once and run it many times."""
+# TODO: an Answer node, which ranks what a run found and cites it. It goes at the
+# end of both graphs, so that the two modes are compared on the same answer: after
+# `agent` in one, and at the end of the "answer" edge in the other.
+
+
+def _agent_graph() -> ScoutGraph:
+    """The model decides. Its loop, and every limit on it, is inside ``agent``."""
     graph = StateGraph(ScoutState, context_schema=RunContext)
     graph.add_node(PARSE, parse_node)
-    graph.add_node(RETRIEVE, retrieve_node)
+    graph.add_node(AGENT, agent_node)
     graph.add_edge(START, PARSE)
-    graph.add_edge(PARSE, RETRIEVE)
-    # TODO: replace this edge with the agent loop and the fixed path, chosen by mode.
-    graph.add_edge(RETRIEVE, END)
+    graph.add_edge(PARSE, AGENT)
+    graph.add_edge(AGENT, END)
     return graph.compile()
 
 
+def _fixed_graph() -> ScoutGraph:
+    """Rules decide. ``check`` ends the run, or loosens a filter and searches again."""
+    graph = StateGraph(FixedState, context_schema=RunContext)
+    graph.add_node(PARSE, parse_node)
+    graph.add_node(RETRIEVE, search_node)
+    graph.add_node(CHECK, check_node)
+    graph.add_edge(START, PARSE)
+    graph.add_edge(PARSE, RETRIEVE)
+    graph.add_edge(RETRIEVE, CHECK)
+    graph.add_conditional_edges(CHECK, next_step, {"relax": RETRIEVE, "answer": END})
+    return graph.compile()
+
+
+_compiled = cache(build_graph)
+
+
+def recursion_limit(settings: Settings) -> int:
+    """The most steps a run on ``settings`` can take, as LangGraph counts them.
+
+    One for each node a run visits, and one more, which LangGraph wants in hand to
+    see that the run is over. Exactly that and no slack, so a loop that runs on by
+    a single step is an error. LangGraph's own default is 10,007, which would let a
+    fixed path that never ended run thousands of searches before anyone heard.
+
+    The agent's tool calls are not steps, since they all happen inside one node.
+    `scout.graph.limits` is what bounds those.
+    """
+    if settings.mode == "agent":
+        visited = 2  # parse, agent
+    else:
+        searches = settings.max_relaxations + 1
+        visited = 1 + 2 * searches  # parse, then retrieve and check for each search
+    return visited + 1
+
+
+def mermaid(mode: SearchMode) -> str:
+    """The compiled graph for ``mode`` as a Mermaid diagram.
+
+    Read off the graph itself, so it needs no database, no key and no model.
+    LangGraph's own colours are left out. They are light boxes with no colour set
+    for the text, which GitHub's dark theme draws light on light.
+    """
+    return build_graph(mode).get_graph().draw_mermaid(with_styles=False).strip()
+
+
 def run_query(
-    graph: ScoutGraph,
-    query: str,
-    services: Services,
-    *,
-    usage: UsageAccumulator | None = None,
+    query: str, services: Services, *, usage: UsageAccumulator | None = None
 ) -> RunResult:
-    """Run one query through ``graph``, priced into its own usage accumulator.
+    """Run one query as ``services.settings`` say to, priced into its own accumulator.
+
+    The mode comes from the settings, so the configuration a run is recorded with
+    is always the one that ran: ``settings.mode`` picks the graph, and
+    `scout.graph.fixed.without_relaxing` settings are the ``--no-relax`` control.
 
     Pass ``usage`` to keep hold of what a run spent even when it fails -- a
     parse rejected twice has still been billed twice. It must be fresh: one
@@ -113,22 +167,39 @@ def run_query(
     Raises whatever a node raised, unchanged: ``ValueError`` for a blank query,
     ``ParseError``, an ``LlmError``, ``UnknownModelError`` for a model with no
     rate, or ``RetrievalError``. None of them is turned into a result with no
-    candidates.
+    candidates. A limit that ends the search is not a failure: it is the result's
+    ``stop_reason``.
+
+    Raises:
+        RunawayGraphError: if the graph did not end when it should have.
     """
     if usage is None:
         usage = UsageAccumulator()
     elif usage.call_count:
         raise ValueError("a run needs a fresh usage accumulator; this one has calls recorded")
+    mode = services.settings.mode
+    graph = _compiled(mode)
+    steps = recursion_limit(services.settings)
     started = time.perf_counter()
     context = RunContext(services=services, usage=usage, started=started)
-    final = graph.invoke({"query": query}, context=context)
+    try:
+        final = graph.invoke({"query": query}, context=context, config={"recursion_limit": steps})
+    except GraphRecursionError as exc:
+        raise RunawayGraphError(
+            f"the {mode} graph was still going after {steps - 1} steps, the most these settings "
+            f"can need, so it was stopped. This is a bug in Scout, and there is no result"
+        ) from exc
     return RunResult(
         query=query,
+        mode=mode,
         parsed=final["parsed"],
         candidates=final["candidates"],
         attempts=tuple(final["attempts"]),
         tool_calls=tuple(final["tool_calls"]),
-        stop_reason=final.get("stop_reason"),
+        relaxations=tuple(final.get("relaxations", ())),
+        stop_reason=final["stop_reason"],
+        explanation=final["explanation"],
+        unmet_filters=final["unmet_filters"],
         usage=usage,
         parse_ms=final["parse_ms"],
         elapsed_ms=_elapsed_ms(started),

@@ -237,6 +237,25 @@ def run(
     return final  # type: ignore[return-value]
 
 
+def recorded(final: FixedState) -> RunResult:
+    """The state as `run_query` hands it on."""
+    return RunResult(
+        query="anything",
+        mode="fixed",
+        parsed=final["parsed"],
+        candidates=final["candidates"],
+        attempts=tuple(final["attempts"]),
+        tool_calls=tuple(final["tool_calls"]),
+        relaxations=tuple(final["relaxations"]),
+        stop_reason=final["stop_reason"] or "error",
+        explanation=final["explanation"],
+        unmet_filters=final["unmet_filters"],
+        usage=UsageAccumulator(),
+        parse_ms=final["parse_ms"],
+        elapsed_ms=2.0,
+    )
+
+
 def listings_up_to(prices: Sequence[float]) -> Callable[[Filters], list[Candidate]]:
     """A corpus where only the price ceiling matters."""
     stock = [candidate(i, 0.01 * i, price_gbp=price) for i, price in enumerate(prices, start=1)]
@@ -571,6 +590,13 @@ def test_a_relaxation_there_was_no_time_to_search_with_is_not_claimed() -> None:
     )
     assert final["unmet_filters"] == ()
 
+    result = recorded(final)
+    assert result.relaxations_searched == 0
+    assert [step["searched"] for step in run_to_json(result, NAMES)["relaxations"]] == [False]
+    trace = " ".join(render_trace(result, NAMES).split())
+    assert "loosened:" not in trace
+    assert "time ran out before a search used it: raised max_price from £100 to £115" in trace
+
 
 @pytest.mark.parametrize(
     ("parse_s", "searched", "counted"),
@@ -754,17 +780,7 @@ def test_the_trace_and_the_json_take_a_fixed_run_as_they_are() -> None:
         Filters(max_price=100, amenities=(WORKSPACE,)),
         Corpus(listings_up_to([95.0, 105.0, 110.0, 112.0, 114.0])),
     )
-    result = RunResult(
-        query="a desk under £100",
-        parsed=final["parsed"],
-        candidates=final["candidates"],
-        attempts=tuple(final["attempts"]),
-        tool_calls=tuple(final["tool_calls"]),
-        stop_reason=final["stop_reason"],
-        usage=UsageAccumulator(),
-        parse_ms=final["parse_ms"],
-        elapsed_ms=2.0,
-    )
+    result = recorded(final)
 
     document = json.loads(json.dumps(run_to_json(result, NAMES)))
     assert document["stop_reason"] == "finished"
@@ -778,7 +794,8 @@ def test_the_trace_and_the_json_take_a_fixed_run_as_they_are() -> None:
     ):
         call["arguments"].pop("semantic_query", None)
         assert kept == call
-    assert "searched max_price=£115" in render_trace(result, NAMES)
+    assert redact_for_posting(document)["relaxations"] == document["relaxations"]
+    assert "search_listings  max_price £100 → £115" in render_trace(result, NAMES)
 
 
 # --- A failure is never a thin result ----------------------------------------------------------

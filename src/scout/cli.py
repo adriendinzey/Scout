@@ -23,9 +23,10 @@ from typing import Annotated
 import psycopg
 import typer
 from psycopg.rows import TupleRow
+from pydantic import ValidationError
 
 from scout import __version__
-from scout.config import Settings, get_settings
+from scout.config import SearchMode, Settings, get_settings
 from scout.data.amenities import (
     AmenityError,
     backfill_amenity_columns,
@@ -44,9 +45,16 @@ from scout.data.embed import (
 from scout.data.index import IndexBuildError, build_indexes, format_bytes
 from scout.data.load import LoadError, load_data
 from scout.data.migrate import MigrationError, run_migrations
-from scout.graph.parse import GroundingError, ParseError
-from scout.graph.state import RunResult
-from scout.graph.trace import LookupNames, redact_for_posting, render_trace, run_to_json
+from scout.graph.limits import Limits, max_turns
+from scout.graph.parse import MAX_ATTEMPTS, GroundingError, ParseError
+from scout.graph.state import RunawayGraphError, RunResult
+from scout.graph.trace import (
+    LookupNames,
+    describe_spend,
+    redact_for_posting,
+    render_trace,
+    run_to_json,
+)
 from scout.llm import LlmError, UsageAccumulator, build_backend
 from scout.llm.pricing import UnknownModelError, rate_for
 from scout.retrieval.search import RetrievalError
@@ -143,9 +151,10 @@ def _check_database(settings: Settings) -> bool:
 # Exit codes for `scout ask`, so a script wrapping it can tell the cases apart.
 # 0 is a run that completed -- including one that returned nothing, which is a
 # result. 1 is a run that could not complete. 2 is the command asked for
-# something it cannot do: a blank query, or a mode or flag whose milestone has
-# not landed. 130 is an interrupt, and 141 a reader that closed the pipe before
-# the output was written, as a process killed by SIGPIPE would report.
+# something it cannot do: a blank query, a mode that does not exist, flags or
+# settings that contradict each other, or a flag whose milestone has not landed.
+# 130 is an interrupt, and 141 a reader that closed the pipe before the output was
+# written, as a process killed by SIGPIPE would report.
 _EXIT_FAILED = 1
 _EXIT_USAGE = 2
 _EXIT_INTERRUPTED = 130
@@ -232,18 +241,74 @@ def _spent(usage: UsageAccumulator, *, interrupted: bool = False) -> str | None:
     An interrupt can land while a call is in flight -- billed by the API, never
     recorded here -- so then the figure is a floor, and says so.
     """
-    calls = usage.call_count
     if interrupted:
-        recorded = f"${usage.total_cost_usd:.4f} on {calls} call{'' if calls == 1 else 's'}"
         return (
-            f"spent at least {recorded} to Claude; a call in flight when interrupted "
+            f"spent at least {describe_spend(usage)}; a call in flight when interrupted "
             f"may also have been billed"
         )
-    if not calls:
+    if not usage.call_count:
         return None
+    return f"spent before failing: {describe_spend(usage)}"
+
+
+def _load_settings(*, redact: bool = False) -> Settings:
+    """The settings, or a usage error naming each one that cannot be used.
+
+    A mode that does not exist is refused here when it comes from `SCOUT_MODE`,
+    as the parser refuses one from `--mode`, and names the ones that do.
+    """
+    try:
+        return get_settings()
+    except ValidationError as exc:
+        problems = "; ".join(
+            f"{_variable(error['loc'])}: {error['msg']}"
+            for error in exc.errors(include_url=False, include_input=False)
+        )
+        raise _fail(
+            _reason("the settings cannot be used", exc, detail=problems, redact=redact),
+            code=_EXIT_USAGE,
+        ) from exc
+
+
+def _variable(loc: tuple[int | str, ...]) -> str:
+    """The environment variable behind a setting. One with an alias is reported by it."""
+    name = str(loc[0]) if loc else "settings"
+    return f"SCOUT_{name.upper()}" if name in Settings.model_fields else name
+
+
+def _choose_mode(settings: Settings, mode: SearchMode | None, *, no_relax: bool) -> Settings:
+    """The settings the run will use: the configured ones, as the flags change them.
+
+    Refused rather than ignored: the agent has no rules to turn off, so
+    `--no-relax` on an agent run would print a run that is not the one asked for.
+    """
+    chosen = settings if mode is None else settings.model_copy(update={"mode": mode})
+    if not no_relax:
+        return chosen
+    if chosen.mode == "agent":
+        source = "SCOUT_MODE, whose default is agent" if mode is None else "--mode"
+        raise _fail(
+            f"--no-relax is for fixed mode only, and this run is in agent mode (from {source}): "
+            f"the agent decides for itself whether to change a filter",
+            hint="add --mode fixed for one search with nothing loosened, or drop --no-relax",
+            code=_EXIT_USAGE,
+        )
+    # Imported here because it brings LangGraph with it: see `_ask`.
+    from scout.graph.fixed import without_relaxing
+
+    return without_relaxing(chosen)
+
+
+def _most_calls(settings: Settings) -> str:
+    """The most one query can call Claude in this mode, as a warning before the first."""
+    parse = f"one paid call to Claude to parse it ({MAX_ATTEMPTS} if the first answer is rejected)"
+    if settings.mode == "fixed":
+        return f"each query makes {parse}"
+    turns = max_turns(Limits.from_settings(settings))
     return (
-        f"spent ${usage.total_cost_usd:.4f} on {calls} call{'' if calls == 1 else 's'} "
-        f"to Claude before failing"
+        f"each query makes {parse}, and then up to {turns} more as the agent searches. The agent "
+        f"stops once the query has cost ${settings.max_query_cost_usd:.2f} "
+        f"(SCOUT_MAX_QUERY_COST_USD)"
     )
 
 
@@ -252,7 +317,8 @@ def _refuse_an_unusable_backend(settings: Settings) -> None:
 
     The fake answers only what a test scripted, so a real query would fail at
     Parse after the encoder had loaded, for nothing. A model with no rate
-    would be billed and then fail to be priced, on every query.
+    would be billed and then fail to be priced, on every query. The agent's is
+    checked only when the agent will run.
     """
     if settings.llm_backend == "fake":
         raise _fail(
@@ -260,7 +326,7 @@ def _refuse_an_unusable_backend(settings: Settings) -> None:
             "which only answers calls a test has scripted",
             hint=(
                 "set SCOUT_LLM_BACKEND=anthropic and ANTHROPIC_API_KEY to run a real query; "
-                "each query makes one paid Parse call"
+                f"{_most_calls(settings)}"
             ),
         )
     if settings.anthropic_api_key is None:
@@ -268,14 +334,18 @@ def _refuse_an_unusable_backend(settings: Settings) -> None:
             "ANTHROPIC_API_KEY is not set, and scout ask needs it to parse the query",
             hint="set it in the environment or in .env; it is never committed",
         )
-    try:
-        rate_for(settings.model_parse)
-    except UnknownModelError as exc:
-        raise _fail(
-            f"SCOUT_MODEL_PARSE={settings.model_parse} has no published rate, so its calls "
-            f"would be billed and then could not be priced",
-            hint="use a model in RATES (src/scout/llm/pricing.py), or add its rate there",
-        ) from exc
+    models = {"SCOUT_MODEL_PARSE": settings.model_parse}
+    if settings.mode == "agent":
+        models["SCOUT_MODEL_AGENT"] = settings.model_agent
+    for variable, model in models.items():
+        try:
+            rate_for(model)
+        except UnknownModelError as exc:
+            raise _fail(
+                f"{variable}={model} has no published rate, so its calls "
+                f"would be billed and then could not be priced",
+                hint="use a model in RATES (src/scout/llm/pricing.py), or add its rate there",
+            ) from exc
 
 
 def _write_utf8() -> None:
@@ -313,12 +383,12 @@ def _emit(text: str) -> None:
 def ask(
     query: Annotated[str, typer.Argument(help="What you are looking for, in plain English.")],
     mode: Annotated[
-        str | None,
+        SearchMode | None,
         typer.Option(
             "--mode",
             help=(
-                "agent: Claude chooses which tool to call. fixed: the hardcoded path. "
-                "Lands in M3; until then a query is parsed and searched once."
+                "agent: Claude chooses each step. fixed: hardcoded rules do, as the "
+                "baseline the agent is compared with. Default: SCOUT_MODE, or agent."
             ),
         ),
     ] = None,
@@ -330,9 +400,10 @@ def ask(
         typer.Option(
             "--redact",
             help=(
-                "Leave out listing names and listing ids, for pasting into a public "
-                "issue or PR. Works with or without --json. Errors then show only "
-                "the step and the error's type, and log output is withheld."
+                "Leave out listing names, listing ids and what the agent wrote after "
+                "reading them, for pasting into a public issue or PR. Works with or "
+                "without --json. Errors then show only the step and the error's type, "
+                "and log output is withheld."
             ),
         ),
     ] = False,
@@ -343,17 +414,26 @@ def ask(
     no_relax: Annotated[
         bool,
         typer.Option(
-            "--no-relax", help="Fixed mode only: search once, never relax. For comparison."
+            "--no-relax", help="Fixed mode only: search once and loosen nothing, for comparison."
         ),
     ] = False,
 ) -> None:
     """Search listings with a natural-language request.
 
-    Parses the request into filters and a semantic query with one call to
-    Claude, runs one filtered search on the Brindle index, and prints the
-    candidates and the trace. Exits 0 when the run completes, including when
-    nothing came back; 1 when it could not; 2 for a blank query or a mode or flag
-    that is not implemented yet; 130 when interrupted while the run is loading or
+    Claude turns the request into filters. Then an agent searches with them:
+    Claude chooses each step, and limits in the code decide how many it gets.
+    Prints every step, why the run stopped, what it cost, and the listings found.
+    With --mode fixed, hardcoded rules choose the steps instead.
+
+    Every query is paid for. Parsing makes one call to Claude, or two if the first
+    answer is rejected. By default the agent then makes up to 11 more, and stops
+    once the query has cost $0.10 (SCOUT_MAX_QUERY_COST_USD). Fixed mode makes
+    none after parsing.
+
+    Exits 0 when the run completes, including when a limit ended it or nothing
+    came back; 1 when it could not; 2 for a blank query, a mode that does not
+    exist, --no-relax in agent mode, settings that cannot be used, or a flag that
+    is not implemented yet; 130 when interrupted while the run is loading or
     running; 141 when the reader closes the pipe early.
     """
     # Under --redact the whole command is guarded, setup and output included:
@@ -403,7 +483,7 @@ def _ask(
     query: str,
     *,
     progress: _Progress,
-    mode: str | None,
+    mode: SearchMode | None,
     json_output: bool,
     redact: bool,
     trace: bool,
@@ -412,27 +492,19 @@ def _ask(
     """The body of `scout ask`, apart from the guard --redact puts around it."""
     # Refused before anything loads: silently ignoring a flag would print a
     # run that is not the one asked for.
-    if mode is not None:
-        raise NotImplementedYetError("--mode", "M3")
-    if no_relax:
-        raise NotImplementedYetError("--no-relax", "M3")
     if trace:
         raise NotImplementedYetError("--trace", "M3.5")
     if not query.strip():
         raise _fail("the query is empty; say what you are looking for", code=_EXIT_USAGE)
 
-    settings = get_settings()
-    if settings.mode != "agent":
-        # The configured default, not a flag, but asking for it is just as
-        # explicit -- and `scout doctor` reports it as the mode in force.
-        raise NotImplementedYetError(f"SCOUT_MODE={settings.mode}", "M3")
+    settings = _choose_mode(_load_settings(redact=redact), mode, no_relax=no_relax)
     progress.step = "checking the configuration"
     _refuse_an_unusable_backend(settings)
     backend = build_backend(settings)
 
     # Imported here rather than at the top: LangGraph costs most of a second to
     # import, and `scout doctor` or `scout version` should not pay for it.
-    from scout.graph.build import build_graph, open_services, run_query
+    from scout.graph.build import open_services, run_query
 
     progress.step = "running the query"
     usage = progress.usage
@@ -442,7 +514,7 @@ def _ask(
     try:
         with open_services(settings, backend) as services:
             startup_ms = (time.perf_counter() - started) * 1000.0
-            result = run_query(build_graph(), query, services, usage=usage)
+            result = run_query(query, services, usage=usage)
     except UnknownModelError as exc:
         # A KeyError, so it gets its own clause. The configured model was
         # checked before the call; this is the API naming one the table lacks.
@@ -487,6 +559,11 @@ def _ask(
                 ),
             ) from exc
         raise _fail(_reason("search failed", exc, redact=redact), hint=_spent(usage)) from exc
+    except RunawayGraphError as exc:
+        raise _fail(
+            _reason("the run did not end when it should have", exc, redact=redact),
+            hint=_spent(usage),
+        ) from exc
     except psycopg.Error as exc:
         # Every query inside reports its own failure and the pool's close never
         # raises, so this is the pool failing to open.
@@ -515,6 +592,26 @@ def _ask(
         _emit(json.dumps(document, indent=2, ensure_ascii=False))
     else:
         _emit(render_trace(result, names, startup_ms=startup_ms, redact=redact))
+
+
+@app.command()
+def graph(
+    mermaid: Annotated[
+        bool, typer.Option("--mermaid", help="Print it as a Mermaid diagram, for a Markdown file.")
+    ] = False,
+    mode: Annotated[
+        SearchMode, typer.Option("--mode", help="Which mode's graph to print.")
+    ] = "agent",
+) -> None:
+    """Print the graph a query runs through, read from the compiled graph itself.
+
+    Needs no database, no key and no model.
+    """
+    if not mermaid:
+        raise _fail("say how to print the graph: --mermaid is the one format", code=_EXIT_USAGE)
+    from scout.graph.build import mermaid as draw
+
+    print(draw(mode))
 
 
 @app.command()

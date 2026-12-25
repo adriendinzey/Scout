@@ -10,14 +10,14 @@ scout ask "<query>"
 │  LangGraph StateGraph (src/scout/graph/)                              │
 │                                                                       │
 │   --mode agent  (default)                                             │
-│     parse ──▶ agent ──▶ answer                                        │
-│                ▲  │                                                   │
+│     parse ──▶ agent ──▶ end                                           │
+│                ▲  │     (this loop is inside the agent node)          │
 │                │  ▼                                                   │
 │                tools:  search_listings   count_matches   field_stats  │
 │                        get_listing       get_reviews                  │
 │                                                                       │
 │   --mode fixed  (the baseline the agent is measured against)          │
-│     parse ──▶ retrieve ──▶ check ──┬──▶ answer                        │
+│     parse ──▶ retrieve ──▶ check ──┬─ answer ──▶ end                  │
 │                  ▲                 │                                  │
 │                  └───── relax ─────┘                                  │
 └───────────────┬───────────────────────────────────────────────────────┘
@@ -25,9 +25,13 @@ scout ask "<query>"
      ┌──────────┴──────────┐
      ▼                     ▼
  Anthropic API      PostgreSQL 17
- (parse/agent/       ├── brindle  (filtered vector search)
-  answer)            └── vector   (pgvector — evaluation baseline)
+ (parse/agent)       ├── brindle  (filtered vector search)
+                     └── vector   (pgvector — evaluation baseline)
 ```
+
+There is no Answer node yet. Both graphs will end with one, so that the two modes
+are compared on the same answer. Until then a run ends with the listings it found
+and the record of how it found them (§ 7).
 
 Four layers, kept separate so each is testable on its own:
 
@@ -78,8 +82,19 @@ The loop is written out explicitly. No `create_react_agent`, no prebuilt agent
 helper, anywhere in the codebase — the control flow, the stopping conditions, and
 the trace are the part of this project worth showing, and a prebuilt agent hides
 exactly those. The same reasoning applies to the graph itself: an explicit
-`StateGraph` with named nodes and visible edges, so it can be rendered as a
-diagram generated from the compiled graph rather than drawn by hand.
+`StateGraph` for each mode (`src/scout/graph/build.py`), with named nodes and
+visible edges. `scout graph --mermaid --mode agent` or `--mode fixed` prints its
+diagram from the compiled graph, and a test fails when the README's copy is not
+that output. The agent's tool loop is not in its diagram, because it is code inside
+one node rather than edges between several.
+
+**A graph that does not end is an error.** LangGraph counts a step for each node a
+run visits, and stops at a limit of 10,007 by default. Scout sets its own: exactly
+what the mode can need, which is parse and agent, or parse and then retrieve and
+check for each search `SCOUT_MAX_RELAXATIONS` allows. So the limit moves with the
+setting, and a loop that runs one step too long raises `RunawayGraphError`. It
+never returns what it had, because a run cut short would read as a complete one.
+It bounds the graph, not the agent's tool calls, which the limits below do.
 
 ### The tools
 
@@ -327,8 +342,7 @@ hardcoded path, on result rate, precision, latency, and dollars? If it does not,
 that is a real finding and the README says so. `--no-relax` narrows it further to
 a single search, for the "does the loop help at all" control.
 
-The path is built (`src/scout/graph/fixed.py`, with its rules in
-`relaxation.py`), but `scout ask` does not run it yet.
+The path is in `src/scout/graph/fixed.py`, with its rules in `relaxation.py`.
 
 **What it may loosen.** Every filter but two, so that no filter the agent can
 loosen is out of its reach. `min_accommodates` is never loosened: no rule can name
@@ -385,7 +399,8 @@ search or count and no time is left, or when a statement is cancelled with two
 seconds or less to go. A last search that ends late but returned enough is still
 `finished`. Any other database failure raises, and is never read as a thin result. A
 relaxation chosen just before time ran out is recorded, but no search used it, so
-`attempts` is the authority on what was searched.
+`attempts` is the authority on what was searched. The trace says that such a one was
+never used, and `--json` marks it `"searched": false`.
 
 However it ends, it leaves what an agent run leaves: every listing found,
 `unmet_filters`, and an `explanation`, which here is written by code from the
@@ -513,10 +528,9 @@ evaluation measures it.
 ### The search path
 
 `scout.retrieval.search` runs a search: embed the semantic query, compose the
-branches above, run them, merge, record. The Retrieve node calls it with Parse's
-output and the `search_listings` tool calls it with the model's arguments, so it
-lives in the retrieval layer, which the tools may depend on, rather than beside
-the node, which they may not.
+branches above, run them, merge, record. Both modes reach it through the
+`search_listings` tool, so it lives in the retrieval layer, which the tools may
+depend on, rather than in the graph, which they may not.
 
 - **One long-lived pool, grown only under real concurrency.** It opens with one
   connection and grows towards `SCOUT_DB_POOL_SIZE` only while searches overlap.
@@ -912,70 +926,113 @@ unless the key is present deliberately.
 
 ### What `scout ask` prints
 
-`scout ask "<query>"` runs `parse → retrieve` (the agent loop and the fixed path
-are built, and will replace the `retrieve → END` edge) and prints the trace, then the
-candidates, closest first. The trace answers what Parse understood, what it could
-not express, what each search did, and how long it all took. It also flags
-anything that makes a result weaker than it looks: a condition checked after the
-scan, a capped fan-out, listings excluded for lacking a value, and a full
-candidate pool, which is the search's ceiling rather than a count of matches. An
-illustrative run, with invented listings:
+`scout ask "<query>"` runs one query in the configured mode and prints how it went.
+The mode is `SCOUT_MODE`, `agent` unless it is set, and `--mode agent` or
+`--mode fixed` overrides it. The trace says what Parse understood and what it could
+not express. Then it lists every tool call in order: which tool, what it changed
+from the request, what came back, and how long it took. Then come why the run
+stopped, what the agent says it did, the listings, which of the request's filters
+they may not meet, and what the run took and cost. An illustrative run, with
+invented listings and figures:
 
 ```
-Query:       quiet flat for two in Hackney or Islington under 150 a night with wifi
-Parsed:      neighbourhoods=[Hackney, Islington], room_types=[Entire home/apt], max_price=£150,
-             min_accommodates=2
-Semantic:    quiet flat
+Query:       quiet flat for two in Hackney under 90 a night, rated 4.8, with wifi
+Mode:        agent (Claude chooses each step)
+Parsed:      neighbourhoods=[Hackney], room_types=[Entire home/apt], max_price=£90,
+             min_accommodates=2, min_rating=4.8
+Ranked by:   closeness to "quiet flat"
 Unsupported: "with wifi" (Scout has no filter for wifi)
-Attempt 1:   2 branches, 100 rows, 336 ms (embedding 75 ms; cold: the first search on this
-             connection)
-               neighbourhood=Hackney: 100 rows in 241 ms
-               neighbourhood=Islington: 100 rows in 18 ms
-             excludes listings with no price_gbp
-Results:     100 listings, closest first. 100 is the most one search returns, so more may match.
-             Showing 10; --json has all.
+
+ #  Tool             Filters, compared with the request                Came back                Took
+ 1  count_matches    as asked                                          2 matches               71 ms
+ 2  field_stats      price: without max_price                          median £128, from       44 ms
+                                                                       £41 to £640
+ 3  count_matches    max_price £90 → £115                              14 matches              41 ms
+ 4  search_listings  max_price £90 → £115                              10 listings (limit)    336 ms
+                     cold: the first search on this connection, which loads the index
+                     excludes listings with no price_gbp, rating
+
+Stopped:     the agent decided it was done (finished)
+Agent says:  Only two places matched under £90, and half of the well rated flats in Hackney cost
+             more than £128, so I raised the ceiling to £115. Scout cannot filter on wifi.
+Results:     10 listings, closest first. A search stopped at its limit of 10, so more may match.
+Not met:     max_price=£90. The search loosened these, so some listings here may not meet them
 
    1   0.592  Bright flat by the park
-              £147/night · sleeps 2 · 1 bedroom · 4.90 from 62 reviews · Entire home/apt · Hackney
+              £97/night · sleeps 2 · 1 bedroom · 4.90 from 62 reviews · Entire home/apt · Hackney
    ...
 
-Took 1.2 s: parse 840 ms in 1 call, search 336 ms. 1,412 input + 96 output tokens, $0.0019
-Startup 5.8 s before that: the embedding model and the connection pool, loaded once per process.
+Took:        9.8 s: parse 1.4 s, 4 tool calls 492 ms (1 of them a search), and the rest waiting for
+             the agent to choose
+Cost:        $0.00182 for 6 model calls: 1 to parse ($0.00013), 5 by the agent ($0.00169)
+Tokens:      6,120 input, 4,300 written to the cache, 21,760 read from the cache, 1,310 output
+Startup:     5.8 s before that, loading the embedding model and connecting to the database
 ```
+
+**Filters are compared with the request, not with the step before**, so each line
+says on its own how far the search had moved from what was asked. A listing the
+agent opened is named by its place in the results, never by its id. A refused call
+says what was wrong with it, and a repeated one that nothing ran.
+
+**It says whenever a result is weaker than it looks**: a condition checked after the
+scan, a capped fan-out, listings excluded for lacking a value, a search that stopped
+at its limit, which is not a count of matches, and a search that returned fewer
+listings than a count of the same filters had found.
+
+**`Not met` is there however the run ended**, because `finished` does not mean that
+enough was found, or that nothing was given up. It is worked out by code
+(`unmet_filters`, § 2). When every filter was kept, the line says that instead.
+
+**In fixed mode** the same table shows each search, each count of a filter it could
+loosen, and between them which one it did loosen, with the counts either side. The
+closing line is written by code, so it is labelled `In short` rather than
+`Agent says`.
+
+**What Parse cost is kept apart from what the agent cost**, in calls and in dollars.
+Dollars are printed to a thousandth of a cent, because a parse read from the cache
+costs about $0.00008. An agent run that ended as `timeout` reports its cost as a
+floor, since a model call that was cut off may have been billed.
 
 The startup line is kept apart from the run's own time. A one-shot `scout ask`
 pays it on every call, and a long-lived process such as the evaluation harness
 pays it once, so folding it into the run would make neither number true. For the
-same reason, every `scout ask` search runs cold: a new process means a new
-connection, and that connection decodes the index first.
+same reason, the first search of every `scout ask` runs cold: a new process means
+a new connection, and that connection decodes the index first.
 
-`--redact` prints the same trace with each listing's name and any `near` filter's
-point left out, and makes
-`--json` leave out names and ids. A failure under `--redact` names only the step
-and the error's type, and log output is withheld. It is what gets pasted into a
-public issue or PR (`docs/DATA.md` § 4).
+`--redact` prints the same trace with each listing's name, any `near` filter's
+point, the search text the agent wrote and the closing explanation left out, and
+makes `--json` leave out the same and the ids. The explanation goes in both modes,
+though only the agent's could quote a listing, so that there is one rule. A failure
+under `--redact` names only the step and the error's type, and log output is
+withheld. It is what gets pasted into a public issue or PR (`docs/DATA.md` § 4).
 
-It exits `0` when the run completes, including when the search returned
-nothing, since an empty result is a result. It exits `1` when the run cannot
-complete: the database or the index is missing, the encoder cannot load, Parse
-fails validation twice, the call to Claude fails, or a search cannot run. The
-reason goes to stderr, together with what the run had already spent at the API,
-and stdout stays empty. It exits `2` for a blank query, or for a mode or flag
-whose milestone has not landed: `--mode`, `--trace`, `--no-relax`, or
-`SCOUT_MODE=fixed`. The default `SCOUT_MODE=agent` is accepted, but until the
-agent loop is wired in every query runs `parse → retrieve`. It exits `130` when
-interrupted while the run is loading or running. Once the graph has started, the
-spend so far is reported as a floor, since a call in flight may have been billed
-without being recorded. It exits `141` when the reader closes the
-pipe before the output is written, as `| head` does, which is the code a process
-killed by `SIGPIPE` reports.
+It exits `0` when the run completes, including when a limit ended it or the search
+returned nothing, since an empty result is a result. It exits `1` when the run
+cannot complete: the database or the index is missing, the encoder cannot load,
+Parse fails validation twice, a call to Claude fails, a search cannot run, or the
+graph does not end when it should. The reason goes to stderr, together with what
+the run had already spent at the API, and stdout stays empty. It exits `2` when it is
+asked for something it cannot do: a blank query, a mode that does not exist,
+`--no-relax` in agent mode, whichever of the flag and the setting chose it, settings
+that cannot be used, or `--trace`, whose milestone has not landed. It exits `130`
+when interrupted while the run is loading or running. Once the graph has started,
+the spend so far is reported as a floor, since a call in flight may have been billed
+without being recorded. It exits `141` when the reader closes the pipe before the
+output is written, as `| head` does, which is the code a process killed by `SIGPIPE`
+reports.
 
 A run that cannot finish is refused before anything loads or is billed. That
 covers the default `SCOUT_LLM_BACKEND=fake`, which answers only scripted calls,
-a missing `ANTHROPIC_API_KEY`, and a `SCOUT_MODEL_PARSE` with no published rate,
-whose calls would be billed and then could not be priced. Everything
-else a query needs is loaded before Parse runs, so a missing index or a missing
-embedding extra costs nothing at the API either.
+a missing `ANTHROPIC_API_KEY`, and a `SCOUT_MODEL_PARSE` or, in agent mode, a
+`SCOUT_MODEL_AGENT` with no published rate, whose calls would be billed and then
+could not be priced. Everything else a query needs is loaded before Parse runs, so
+a missing index or a missing embedding extra costs nothing at the API either.
+
+**Without the CLI**, `run_query(query, services)` in `src/scout/graph/build.py` runs
+one query and returns its `RunResult`, which is what the trace and the JSON are made
+from. The mode is `services.settings.mode`, so what a run is recorded as is always
+what ran. One set of services can run every mode: replace its settings and keep the
+pool and the encoder.
 
 #### The `--json` shape
 
@@ -1000,6 +1057,7 @@ disagree on any key.
   "scout_version": "0.0.1",
   "redacted": false,
   "query": "quiet flat for two in Hackney or Islington under 150 a night with wifi",
+  "mode": "fixed",
   "parse": {
     "filters": {
       "neighbourhoods": ["Hackney", "Islington"],
@@ -1054,17 +1112,17 @@ disagree on any key.
         "near": null
       },
       "semantic_query": "quiet flat",
-      "limit": 100,
+      "limit": 20,
       "ef_search": 100,
       "branches": [
-        {"branch": {"neighbourhood": "Hackney"}, "rows": 100, "latency_ms": 241.3},
-        {"branch": {"neighbourhood": "Islington"}, "rows": 100, "latency_ms": 18.0}
+        {"branch": {"neighbourhood": "Hackney"}, "rows": 20, "latency_ms": 241.3},
+        {"branch": {"neighbourhood": "Islington"}, "rows": 20, "latency_ms": 18.0}
       ],
       "requested_branches": 2,
       "fanout_capped": false,
       "post_filter_columns": [],
       "null_excluding_columns": ["price_gbp"],
-      "rows": 100,
+      "rows": 20,
       "cold": true,
       "embed_ms": 75.4,
       "latency_ms": 336.1
@@ -1093,7 +1151,10 @@ disagree on any key.
     }
   ],
   "tool_calls": [],
-  "stop_reason": null,
+  "relaxations": [],
+  "stop_reason": "finished",
+  "explanation": "Found 20 listings in 1 search. Every filter was held as asked.",
+  "unmet_filters": [],
   "usage": {
     "calls": [
       {
@@ -1116,8 +1177,12 @@ disagree on any key.
 }
 ```
 
+The example leaves `tool_calls` and `relaxations` empty to stay readable. Every real
+run has at least one tool call. Their shapes follow below.
+
 | Key | Meaning |
 |---|---|
+| `mode` | `agent` or `fixed`: which graph ran |
 | `parse.ungrounded` | Names the model emitted that the vocabulary does not hold. Each one is also listed in `unsupported_constraints`, and none reaches SQL |
 | `parse.responses` | Every Parse call in order, with the model's raw output. The accepted call comes last, and a rejected one carries the `error` that was fed back to the model |
 | `attempts[].branches` | One entry per statement that ran. `branch` is the disjunction value the statement pinned, and is `{}` when there was nothing to fan out or the fan-out was capped |
@@ -1127,8 +1192,12 @@ disagree on any key.
 | `attempts[].cold` | This attempt's first scan decoded the index on its connection. Compare latencies only between attempts that agree |
 | `candidates` | Every distinct listing the run's searches returned, each once, with nothing cut. A listing found twice is kept as the later search returned it. When every search used the same text they are closest first. Otherwise the latest search's come first, in its order, then those only an earlier search found, most recent first |
 | `candidates[].distance` | Cosine distance to the text of the search that found the listing, where smaller is closer. Compare two only when their searches used the same `semantic_query`. `null` in any other candidate field means the source did not publish the value |
-| `tool_calls`, `stop_reason` | `[]` and `null` in every run today, because `scout ask` runs neither search mode yet. The element shape is below |
-| `redacted` | `false` here. With `--redact`, `true`, and the document is built from the allowlist `POSTABLE` in `src/scout/graph/trace.py`. Each candidate keeps only its rank (its position), distance and the fields a filter tests. Each tool call keeps its tool name, the arguments named in the filter vocabulary with their values as they ran, the numbers that came back, and the kind of any mistake. Coordinates and every attempt's and tool call's search text are left out (Parse's is kept as `parse.semantic_query`), as is any key, at any depth, that the allowlist does not name. A list item it cannot keep stays as `null`, so positions hold. It keeps the same `schema_version` and is that shape *minus* what was left out, so a consumer checks `redacted` before relying on a field |
+| `tool_calls` | Every call either mode made, in order. Each `search_listings` that ran, one neither refused nor repeated, is one entry of `attempts`, in the same order |
+| `relaxations` | What fixed mode loosened, in order. `[]` in agent mode, whose changes are in the filters of its calls |
+| `stop_reason` | Why the run ended: `finished`, `tool_budget`, `search_budget`, `cost_ceiling`, `timeout` or `error` (§ 2). `finished` does not mean that enough was found |
+| `explanation` | The run's closing words. In agent mode the agent's own, and `null` when a limit or an error ended the run first. In fixed mode written by code, and always there. Left out by `--redact` in both |
+| `unmet_filters` | The request's filters, by name, that some candidate may not meet, whatever the `stop_reason`. All of them when there are no candidates |
+| `redacted` | `false` here. With `--redact`, `true`, and the document is built from the allowlist `POSTABLE` in `src/scout/graph/trace.py`. Each candidate keeps only its rank (its position), distance and the fields a filter tests. Each tool call keeps its tool name, the arguments named in the filter vocabulary with their values as they ran, the numbers that came back, and the kind of any mistake. Coordinates, `explanation` and every attempt's and tool call's search text are left out (Parse's is kept as `parse.semantic_query`), as is any key, at any depth, that the allowlist does not name. A list item it cannot keep stays as `null`, so positions hold. It keeps the same `schema_version` and is that shape *minus* what was left out, so a consumer checks `redacted` before relying on a field |
 | `usage` | Every priced call, then the totals. All counts come from the API response, never from an estimate, and `output_tokens` includes any thinking. A call's `model` is the one the API says served it. For an alias such as `claude-haiku-4-5` that is the dated snapshot. `claude-haiku-5-5` has no dated snapshot. The figures in the example show the shape of a call that read Parse's prefix from the cache, priced at Haiku 5.5's rates. They are not a recorded run. Costs are printed as Python floats, so small ones appear in exponent form |
 
 ##### One tool call
@@ -1169,3 +1238,26 @@ Here is a count that ran, then a search that was refused:
 | `latency_ms` | `0` for a repeated call, which ran nothing |
 | `repeated` | `true` when an identical earlier call answered this one, so nothing ran |
 | `turn` | Which of the agent's model turns asked for the call, from 1. `null` for a call no model asked for |
+
+##### One relaxation
+
+Only fixed mode has these:
+
+```json
+[
+  {
+    "reason": "raised max_price from £150 to £172.5 (matching listings: 2 before, 9 after)",
+    "filters": {"max_price": 172.5, "...": "every other filter, as in an attempt"},
+    "matches_before": 2,
+    "matches_after": 9,
+    "searched": true
+  }
+]
+```
+
+| Key | Meaning |
+|---|---|
+| `reason` | What was loosened, from what and to what, written by code. It reads as done even when it was not: see `searched` |
+| `filters` | The whole filter set afterwards |
+| `matches_before`, `matches_after` | Exact counts either side of the change, not what a search returned |
+| `searched` | Whether a search went on to use it. `false` only for the last one, when time ran out first |

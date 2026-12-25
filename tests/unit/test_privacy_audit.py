@@ -33,13 +33,15 @@ import re
 import shutil
 import subprocess
 from collections.abc import Iterator, Mapping
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from types import MappingProxyType
+from typing import get_args
 
 import pytest
 
-from scout.config import get_settings
+from scout.config import SearchMode, get_settings
 from scout.data.document import NAME_PLACEHOLDER, ListingText, ReviewText, build_doc_text
 
 # Private on purpose, and imported anyway: these two tuples *are* the set of
@@ -50,10 +52,13 @@ from scout.data.load import _LISTING_COLUMNS, _REVIEW_COLUMNS
 from scout.data.parsers import DROPPED_PERSONAL_COLUMNS
 from scout.graph.agent import run_agent
 from scout.graph.parse import ParseAttempt, ParseResult, UngroundedValue, UnsupportedConstraint
+from scout.graph.relaxation import AppliedRelaxation, MoveBound
 from scout.graph.state import RunResult, Services, ToolCall, ToolRefusal
 from scout.graph.trace import (
     POSTABLE,
+    REDACTED_EXPLANATION,
     REDACTED_NAME,
+    REDACTED_SEARCH,
     Each,
     LookupNames,
     filters_to_json,
@@ -616,7 +621,10 @@ class TestRedactionForPostingFailsClosed:
             # and whether there was a `near` at all are kept.
             "attempts[].filters.near.latitude",
             "attempts[].filters.near.longitude",
+            "relaxations[].filters.near.latitude",
+            "relaxations[].filters.near.longitude",
             # The agent's own words, written after it has read titles.
+            "explanation",
             "attempts[].semantic_query",
             "tool_calls[].arguments.semantic_query",
             "tool_calls[].arguments.near.latitude",
@@ -639,16 +647,23 @@ class TestRedactionForPostingFailsClosed:
 
         assert redacted["redacted"] is True
         assert redacted["query"] == document["query"]
+        assert redacted["mode"] == document["mode"]
+        assert redacted["stop_reason"] == document["stop_reason"]
+        assert redacted["unmet_filters"] == document["unmet_filters"] == ["max_price"]
         assert redacted["usage"] == document["usage"]
         assert redacted["parse"]["responses"] == document["parse"]["responses"]
         assert redacted["attempts"][0]["branches"] == document["attempts"][0]["branches"]
         assert redacted["candidates"][0]["price_gbp"] == document["candidates"][0]["price_gbp"]
-        ran, refused = document["tool_calls"]
+        ran, refused, searched = document["tool_calls"]
         # Everything but the arguments that name a listing, and a refusal whole.
         assert redacted["tool_calls"] == [
             ran | {"arguments": {"max_price": 150, "near": {"radius_km": 1}}},
             refused,
+            searched | {"arguments": {"max_price": 150}},
         ]
+        (step,) = document["relaxations"]
+        near = {"near": {"radius_km": 0.5}}
+        assert redacted["relaxations"] == [step | {"filters": step["filters"] | near}]
         assert redacted["attempts"][0]["filters"]["near"] == {"radius_km": 0.5}
         assert redacted["parse"]["filters"]["near"] is None
 
@@ -674,7 +689,7 @@ class TestRedactionForPostingFailsClosed:
         assert str(AIRBNB_ID) not in posted
         assert "answer" not in redacted
         # An item of the wrong shape keeps its place as a null, so positions hold.
-        assert redacted["tool_calls"][2] is None
+        assert redacted["tool_calls"][3] is None
         assert redacted["parse"]["responses"][-1] is None
         assert "max_price" not in redacted["attempts"][0]["filters"]
         # A list leaf is kept only if every item is flat.
@@ -697,6 +712,7 @@ class TestRedactionForPostingFailsClosed:
             "source_listing_id",
             "listing_id",
             "description",
+            "explanation",
             "latitude",
             "longitude",
         ):
@@ -771,7 +787,8 @@ class TestRedactionForPostingFailsClosed:
                 tool_use_turn(
                     "search_listings", {"semantic_query": "cosy flat", "neighbourhoods": [title]}
                 ),
-                text_turn("I searched for a cosy flat and changed nothing."),
+                # The one place the agent can still say what it read.
+                text_turn(f"{title} suits, and I changed nothing."),
             ]
         )
         parsed = ParseResult(
@@ -811,17 +828,22 @@ class TestRedactionForPostingFailsClosed:
         document = run_to_json(
             RunResult(
                 query="cosy flat",
+                mode="agent",
                 parsed=parsed,
                 candidates=update["candidates"],
                 attempts=tuple(update["attempts"]),
                 tool_calls=tuple(update["tool_calls"]),
+                relaxations=(),
                 stop_reason=update["stop_reason"],
+                explanation=update["explanation"],
+                unmet_filters=update["unmet_filters"],
                 usage=usage,
                 parse_ms=0.0,
                 elapsed_ms=0.0,
             ),
             NO_NAMES,
         )
+        assert document["explanation"] == f"{title} suits, and I changed nothing."
         assert HOST_NAME not in json.dumps(document["tool_calls"])
         assert str(AIRBNB_ID) not in json.dumps(document["tool_calls"])
         posted = json.dumps(redact_for_posting(document))
@@ -838,29 +860,36 @@ class TestRedactionForPostingFailsClosed:
         assert isinstance(arguments.spec, Mapping)
         assert filters <= set(arguments.spec["arguments"])  # type: ignore[arg-type]
 
-    def test_a_redacted_trace_names_and_identifies_no_listing(self) -> None:
+    @pytest.mark.parametrize("mode", get_args(SearchMode))
+    def test_a_redacted_trace_names_and_identifies_no_listing(self, mode: SearchMode) -> None:
         """The human trace is drawn by code, not built from the allowlist.
 
         So it cannot fail closed by construction. This is its tripwire: the
-        run carries a tool call by listing id and an attempt, and a section
-        added to the trace that prints either without honouring `redact` --
-        the agent loop's tool calls, say -- fails here.
+        run carries a tool call by listing id, a search in the agent's own words
+        and an explanation that names a host, and a section of the trace that
+        prints any of them without honouring `redact` fails here.
         """
-        text = render_trace(_hostile_run(), NO_NAMES, redact=True)
+        run = replace(_hostile_run(), mode=mode)
+        text = render_trace(run, NO_NAMES, redact=True)
 
         assert HOST_NAME not in text
         assert str(AIRBNB_ID) not in text
         assert str(SCOUT_ID) not in text
         assert "51.5432" not in text  # the attempt's point
         assert "51.6789" not in text  # the tool call's point
-        assert "near=(point removed) within 0.5 km" in " ".join(text.split())
-        assert REDACTED_NAME in text
-        assert HOST_NAME in render_trace(_hostile_run(), NO_NAMES)
+        assert "plus near (point removed) within 0.5 km" in " ".join(text.split())
+        for stand_in in (REDACTED_NAME, REDACTED_SEARCH, REDACTED_EXPLANATION):
+            assert stand_in in text
+        # And everything it withheld is in the trace that is not redacted.
+        assert " ".join(render_trace(run, NO_NAMES).split()).count(HOST_NAME) == 3
 
 
 HOST_NAME = "Sarah"
-AIRBNB_ID = 987654321
-SCOUT_ID = 4711
+#: Both are looked for in output that also holds timings, so both have more digits
+#: than any timing can print. A float shows at most 17, and a short id would turn up
+#: in one by chance every few hundred runs.
+AIRBNB_ID = 9876543210987654321
+SCOUT_ID = 1234567891234567891
 NO_NAMES = LookupNames(by_field={})
 
 
@@ -986,15 +1015,36 @@ def _hostile_run() -> RunResult:
         repeated=False,
         turn=2,
     )
+    # The call behind the attempt, which is where the trace shows what was searched.
+    searched = ToolCall(
+        name="search_listings",
+        arguments={"max_price": 150, "semantic_query": attempt.semantic_query},
+        result={"returned": 1, "limit": 100},
+        error=None,
+        latency_ms=6.0,
+        repeated=False,
+        turn=3,
+    )
+    step = AppliedRelaxation(
+        relaxation=MoveBound(field="max_price"),
+        filters=around_the_listing,
+        matches_before=0,
+        matches_after=1,
+        reason="raised max_price from £100 to £150 (matching listings: 0 before, 1 after)",
+    )
     usage = UsageAccumulator()
     usage.record_usage("parse", "claude-haiku-4-5", Usage(input_tokens=10, output_tokens=5))
     return RunResult(
         query="cosy flat",
+        mode="agent",
         parsed=parsed,
         candidates=(listing,),
         attempts=(attempt,),
-        tool_calls=(lookup, refused),
-        stop_reason=None,
+        tool_calls=(lookup, refused, searched),
+        relaxations=(step,),
+        stop_reason="finished",
+        explanation=f"{HOST_NAME}'s cosy flat is the best of them.",
+        unmet_filters=("max_price",),
         usage=usage,
         parse_ms=0.0,
         elapsed_ms=0.0,

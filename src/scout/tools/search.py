@@ -1,8 +1,8 @@
 """`search_listings`: the one tool that runs a filtered vector search.
 
 It adds no retrieval logic of its own. Embedding, fan-out over disjunctions,
-`ef_search`, the merge and the attempt record are `Retriever.search`'s, which
-the Retrieve node runs too, so a search costs and means the same whichever mode
+`ef_search`, the merge and the attempt record are `Retriever.search`'s. Both
+modes search through this tool, so a search costs and means the same whichever
 asked for it. What this module owns is the boundary: the arguments the model may
 send, and a result small enough that four of them do not crowd the context, yet
 honest about the one thing a short result cannot say -- how many listings match.
