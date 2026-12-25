@@ -28,6 +28,9 @@
 #   - The length of a stay is max_minimum_nights: the most nights a listing may insist on.
 #   - An entire place, a private room, a shared room and a hotel room are room types, even
 #     though London also has a few property types called "Entire place" and "Private room".
+#   - "Flat", "apartment" and "house" ask for an entire place (the owner's decision,
+#     2026-12-25), unless the query asks for a room in one. They set no property type:
+#     London lists its flats under several, so which kind it is, is left to ranking.
 #   - A property type is set only when the query names that kind of building. A room type
 #     is not added on top of it: of the 180 boutique hotel rooms in London, 162 are
 #     published as "Private room", so adding "Hotel room" would lose nine in ten.
@@ -50,16 +53,17 @@ filters = { neighbourhoods = ["Lambeth"], max_price = 160, min_accommodates = 3 
 
 [[query]]
 slug = "wandsworth-two-bathrooms"
-text = "A modern, spotless entire place in Wandsworth with at least two bedrooms and two bathrooms, up to £275 a night"
+text = "A modern, spotless flat in Wandsworth with at least two bedrooms and two bathrooms, up to £275 a night"
 kinds = ["conjunction", "character_with_filters"]
-semantic_query = "modern, spotless entire place in Wandsworth"
+semantic_query = "modern, spotless flat in Wandsworth"
 filters = { neighbourhoods = ["Wandsworth"], room_types = ["Entire home/apt"], max_price = 275, min_bedrooms = 2, min_bathrooms = 2 }
 
+# The flat is where the room is. Only the room is asked for.
 [[query]]
 slug = "newham-solo-room"
-text = "Simple, no-frills private room in Newham for one person, no more than £60 a night"
+text = "Private room in someone's flat in Newham, simple and no-frills, for one person, no more than £60 a night"
 kinds = ["conjunction", "character_with_filters"]
-semantic_query = "simple, no-frills private room in Newham"
+semantic_query = "simple, no-frills private room in a flat in Newham"
 filters = { neighbourhoods = ["Newham"], room_types = ["Private room"], max_price = 60, min_accommodates = 1 }
 
 [[query]]
@@ -71,9 +75,9 @@ filters = { neighbourhoods = ["Camden"], max_price = 450, min_accommodates = 6, 
 
 [[query]]
 slug = "kensington-price-window"
-text = "Between £150 and £250 a night in Kensington and Chelsea, an elegant, old-fashioned entire place that sleeps four"
+text = "Between £150 and £250 a night in Kensington and Chelsea, an elegant, old-fashioned apartment that sleeps four"
 kinds = ["conjunction", "character_with_filters"]
-semantic_query = "elegant, old-fashioned entire place in Kensington and Chelsea"
+semantic_query = "elegant, old-fashioned apartment in Kensington and Chelsea"
 filters = { neighbourhoods = ["Kensington and Chelsea"], room_types = ["Entire home/apt"], min_price = 150, max_price = 250, min_accommodates = 4 }
 
 [[query]]
@@ -99,9 +103,9 @@ filters = { property_types = ["Room in boutique hotel"], max_price = 250, min_ac
 
 [[query]]
 slug = "harrow-three-generations"
-text = "Two grandparents, two parents and three kids: one entire place in Harrow with at least four bedrooms"
+text = "Two grandparents, two parents and three kids: one house in Harrow with at least four bedrooms"
 kinds = ["conjunction"]
-semantic_query = "family place in Harrow for grandparents, parents and kids"
+semantic_query = "family house in Harrow for grandparents, parents and kids"
 filters = { neighbourhoods = ["Harrow"], room_types = ["Entire home/apt"], min_accommodates = 7, min_bedrooms = 4 }
 
 # --- Any of several places or types: the index cannot take OR, so these fan out ------------
@@ -115,9 +119,9 @@ filters = { neighbourhoods = ["Southwark", "Lambeth"], max_price = 140, min_acco
 
 [[query]]
 slug = "north-london-family"
-text = "Entire place on a quiet street in Haringey, Barnet or Enfield for a family of four, max £180 a night"
+text = "House on a quiet street in Haringey, Barnet or Enfield for a family of four, max £180 a night"
 kinds = ["disjunction", "character_with_filters"]
-semantic_query = "family place on a quiet street in Haringey, Barnet or Enfield"
+semantic_query = "family house on a quiet street in Haringey, Barnet or Enfield"
 filters = { neighbourhoods = ["Haringey", "Barnet", "Enfield"], room_types = ["Entire home/apt"], max_price = 180, min_accommodates = 4 }
 
 [[query]]
@@ -536,16 +540,16 @@ filters = { neighbourhoods = ["Tower Hamlets"], max_price = 200, min_accommodate
 
 [[query]]
 slug = "islington-late-arrival"
-text = "Calm, uncluttered entire place in Islington with self check-in, a dishwasher and a bathtub"
+text = "Calm, uncluttered flat in Islington with self check-in, a dishwasher and a bathtub"
 kinds = ["amenities", "character_with_filters"]
-semantic_query = "calm, uncluttered entire place in Islington with self check-in, a dishwasher and a bathtub"
+semantic_query = "calm, uncluttered flat in Islington with self check-in, a dishwasher and a bathtub"
 filters = { neighbourhoods = ["Islington"], room_types = ["Entire home/apt"], amenities = ["Self check-in", "Dishwasher", "Bathtub"] }
 
 [[query]]
 slug = "ealing-cot-and-dryer"
-text = "Entire place in Ealing. We need a cot for our son, and a dryer"
+text = "Flat in Ealing. We need a cot for our son, and a dryer"
 kinds = ["amenities"]
-semantic_query = "entire place in Ealing with a cot and a dryer"
+semantic_query = "flat in Ealing with a cot and a dryer"
 filters = { neighbourhoods = ["Ealing"], room_types = ["Entire home/apt"], amenities = ["Crib", "Dryer"] }
 
 [[query]]
@@ -599,10 +603,10 @@ filters = { neighbourhoods = ["Brent"], room_types = ["Private room"], max_price
 # In British listings "2 bed" counts bedrooms.
 [[query]]
 slug = "westminister-two-bed"
-text = "2 bed westminister max 250pn 4 ppl"
+text = "2 bed flat westminister max 250pn 4 ppl"
 kinds = ["informal"]
-semantic_query = "place to stay in Westminster"
-filters = { neighbourhoods = ["Westminster"], max_price = 250, min_accommodates = 4, min_bedrooms = 2 }
+semantic_query = "flat in Westminster"
+filters = { neighbourhoods = ["Westminster"], room_types = ["Entire home/apt"], max_price = 250, min_accommodates = 4, min_bedrooms = 2 }
 
 [[query]]
 slug = "hackney-stag-do"

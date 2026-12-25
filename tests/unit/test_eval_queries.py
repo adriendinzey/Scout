@@ -116,6 +116,18 @@ class TestTheCommittedSet:
                     query.slug
                 )
 
+    def test_a_flat_or_a_house_is_an_entire_place_unless_a_room_in_it_is_asked_for(
+        self, eval_set: tuple[EvalQuery, ...]
+    ) -> None:
+        """Decided by the owner. Real requests say "flat" far more than "entire place"."""
+        named = [q for q in eval_set if re.search(r"\b(flat|apartment|house)\b", q.text, re.I)]
+        assert len(named) >= 5
+        for query in named:
+            asks_for_a_room = "room in" in query.text
+            expected = "Private room" if asks_for_a_room else "Entire home/apt"
+            assert query.filters.room_types == (expected,), query.slug
+            assert query.filters.property_types == (), query.slug
+
     def test_every_disjunction_is_tagged(self, eval_set: tuple[EvalQuery, ...]) -> None:
         for query in eval_set:
             filters = query.filters
