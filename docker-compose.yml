@@ -28,6 +28,9 @@ services:
       # 384 dims). Keep the connection pool small; see docs/DEVELOPMENT.md.
       - -c
       - max_connections=50
+    # Every worktree runs its own database on one shared machine, so cap each one.
+    # Room for shared_buffers plus an index build at maintenance_work_mem.
+    mem_limit: 4g
     healthcheck:
       # Checks the extensions, not just the socket: the container is only
       # "healthy" once the thing Scout depends on actually loaded.
