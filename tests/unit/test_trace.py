@@ -1056,6 +1056,27 @@ def test_the_parts_of_a_bill_add_up_to_its_total(parse: int, agent: int) -> None
     assert total == Decimal(f"{spent.total_cost_usd:.5f}")
 
 
+@pytest.mark.parametrize(
+    ("parse", "agent"),
+    # Totals halfway between two units, where the same calls added up in another order
+    # land a hair to the other side and round the other way.
+    [(177, (2633, 1060)), (1083, (265, 2744, 1698)), (1194, (1470, 242, 2718, 472, 2314))],
+)
+def test_the_parts_add_up_whatever_order_the_calls_are_summed_in(
+    parse: int, agent: tuple[int, ...]
+) -> None:
+    turns = tuple(Usage(output_tokens=turn) for turn in agent)
+
+    total, *parts = (
+        Decimal(found)
+        for found in re.findall(
+            r"\$(\d\.\d{5})", describe_spend(usage(Usage(output_tokens=parse), agent=turns))
+        )
+    )
+
+    assert sum(parts) == total
+
+
 def test_a_limit_is_shown_as_it_was_set() -> None:
     shown = [dollar_limit(limit) for limit in (0.1, 5.0, 0.004, 0.0125, 0.0000001)]
 

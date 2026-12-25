@@ -29,7 +29,7 @@ import logging
 import os
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from functools import cache
 from typing import Any, Final, TypedDict
 
@@ -170,8 +170,10 @@ def _nothing_uploaded() -> Iterator[None]:
     TODO: an exporter that sends the scrubbed step summaries once they are stored.
     """
     for variable in _RETIRED_TRACING_VARIABLES:
-        # Removed for good, not put back: another thread may be starting a run.
-        os.environ.pop(variable, None)
+        # Removed for good, not put back: another thread may be starting a run. It may
+        # also be removing this one, and `os.environ.pop` looks before it deletes.
+        with suppress(KeyError):
+            del os.environ[variable]
     with tracing_context(enabled=False):
         yield
 
@@ -193,6 +195,9 @@ def run_query(
     database, and it still holds each statement to the opened ``query_timeout_s`` when a
     longer one is set. Changed here, those would be recorded and not used, so open new
     services for them.
+
+    LangGraph's own tracing is off for the run whatever the environment says, and
+    ``LANGCHAIN_TRACING`` and ``LANGCHAIN_HANDLER`` are deleted from ``os.environ``.
 
     Pass ``usage`` to keep hold of what a run spent even when it fails -- a
     parse rejected twice has still been billed twice. It must be fresh: one

@@ -32,11 +32,12 @@ import json
 import re
 import shutil
 import subprocess
+from collections import UserDict
 from collections.abc import Iterator, Mapping
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 from typing import Any, get_args
 
 import pytest
@@ -52,6 +53,7 @@ from scout.data.document import NAME_PLACEHOLDER, ListingText, ReviewText, build
 # failure -- quieter than a scan that silently stops matching anything.
 from scout.data.load import _LISTING_COLUMNS, _REVIEW_COLUMNS
 from scout.data.parsers import DROPPED_PERSONAL_COLUMNS
+from scout.graph import build
 from scout.graph.agent import run_agent
 from scout.graph.build import build_graph, run_query
 from scout.graph.parse import ParseAttempt, ParseResult, UngroundedValue, UnsupportedConstraint
@@ -1169,6 +1171,26 @@ class TestNothingIsUploadedByTheGraphLibrary:
         assert f"{HOST_NAME}'s cosy flat suits." in uploaded, "the agent's closing words"
         assert str(SCOUT_ID) in uploaded, "a listing's id"
         assert "latitude" in uploaded
+
+    def test_a_retired_handler_variable_does_not_stop_a_run(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """LangChain refuses to run with it set, so the guard removes it."""
+        monkeypatch.setenv("LANGCHAIN_HANDLER", "langchain")
+
+        assert run_query("a cosy flat", self._services("agent")).stop_reason == "finished"
+
+    def test_two_runs_may_remove_a_retired_variable_at_once(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class AnotherRunGotThereFirst(UserDict[str, str]):
+            def __delitem__(self, key: str) -> None:
+                raise KeyError(key)
+
+        environment = AnotherRunGotThereFirst({"LANGCHAIN_TRACING": "true"})
+        monkeypatch.setattr(build, "os", SimpleNamespace(environ=environment))
+
+        assert run_query("a cosy flat", self._services("agent")).stop_reason == "finished"
 
     def test_every_graph_run_goes_through_the_one_function_with_the_guard(self) -> None:
         callers = sorted(

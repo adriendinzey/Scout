@@ -325,7 +325,9 @@ itself, which would be listing titles, ids, coordinates and the agent's words, n
 of them scrubbed. It does so whenever the environment has `LANGSMITH_TRACING=true`
 (or one of that variable's older names) and a key, which somebody may have set for
 another project. So `run_query`, the only place a graph is run, turns that off
-whatever the environment says. An optional export is planned. It will send only the
+whatever the environment says. It also deletes `LANGCHAIN_TRACING` and
+`LANGCHAIN_HANDLER` from the process's environment for good, because LangChain refuses
+to run with either set and tracing off. An optional export is planned. It will send only the
 scrubbed, truncated summaries the run store holds, and only if `LANGSMITH_API_KEY`
 is set for Scout.
 

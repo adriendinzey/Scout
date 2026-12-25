@@ -676,7 +676,7 @@ def _who_called(label: str) -> str:
 def describe_spend(usage: UsageAccumulator) -> str:
     """The dollars and the model calls, split by which part of the run made them."""
     total = f"{dollars(usage.total_cost_usd)} for {_plural(usage.call_count, 'model call')}"
-    costs = _shares(usage.cost_by_label())
+    costs = _shares(usage.cost_by_label(), usage.total_cost_usd)
     if not costs:
         return total
     if len(costs) == 1:
@@ -688,16 +688,18 @@ def describe_spend(usage: UsageAccumulator) -> str:
     return f"{total}: {', '.join(shares)}"
 
 
-def _shares(costs: Mapping[str, float]) -> dict[str, float]:
-    """``costs`` rounded as :func:`dollars` prints them, so that they add up to the total.
+def _shares(costs: Mapping[str, float], total: float) -> dict[str, float]:
+    """``costs`` rounded as :func:`dollars` prints them, so that they add up to ``total``.
 
     Each is the running total so far less the one before it, both rounded. Rounded one
-    by one, the parts of a bill often miss its total by a unit.
+    by one, the parts of a bill often miss its total by a unit. The last running total
+    is ``total`` itself: added up in another order the same calls can land a hair away,
+    which is enough to round differently.
     """
     shares: dict[str, float] = {}
     so_far = printed = 0.0
-    for label, cost in costs.items():
-        so_far += cost
+    for position, (label, cost) in enumerate(costs.items(), start=1):
+        so_far = total if position == len(costs) else so_far + cost
         shares[label] = round(so_far, _DOLLAR_PLACES) - printed
         printed = round(so_far, _DOLLAR_PLACES)
     return shares
