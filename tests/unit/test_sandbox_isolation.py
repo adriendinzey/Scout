@@ -88,13 +88,24 @@ def bypasses_settings(path: Path) -> list[str]:
 
 
 def asks_settings(path: Path) -> bool:
-    """Whether the module's code, not merely its prose, refers to `get_settings`."""
+    """Whether the module's code, not merely its prose, refers to `get_settings`.
+
+    Or whether a module it imports from beside it does: three modules run queries
+    on one shared corpus, and the helper that builds it is what asks.
+    """
     return any(
         (isinstance(node, ast.Name) and node.id == "get_settings")
         or (isinstance(node, ast.Attribute) and node.attr == "get_settings")
         or (isinstance(node, ast.ImportFrom) and any(a.name == "get_settings" for a in node.names))
+        or (isinstance(node, ast.ImportFrom) and _helper_asks_settings(node.module or ""))
         for node in ast.walk(tree_of(path))
     )
+
+
+def _helper_asks_settings(module: str) -> bool:
+    package, _, name = module.rpartition(".")
+    helper = INTEGRATION_TESTS / f"{name}.py"
+    return package == "tests.integration" and helper.exists() and asks_settings(helper)
 
 
 def test_no_integration_test_resolves_its_database_around_settings() -> None:

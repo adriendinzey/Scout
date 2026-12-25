@@ -30,10 +30,9 @@ Natural language becomes validated filters, and those filters become a filtered
 vector search with a trace you can read. **In:** the LLM boundary, which holds the
 backend protocol, the Anthropic client with its cacheable prefix, the
 deterministic fake, and usage and cost accounting, together with the
-filter-to-SQL mapping, the Parse node, and the Retrieve node, over a search path
-the agent's search tool is meant to reuse, plus the hand-written graph that wires
-them together behind `scout ask`, with a readable trace and a documented `--json`
-shape, and an end-to-end test that runs the whole graph on a synthetic database
+filter-to-SQL mapping, the Parse node, and the search path both modes use, plus
+the hand-written graph behind `scout ask`, with a readable trace and a documented
+`--json` shape, and an end-to-end test that runs the whole graph on a synthetic database
 with Claude faked, and real Parse answers recorded once and replayed on every
 push. On 2026-12-03 five `scout ask` queries ran on the London index with the
 real Parse call: each returned filtered results, and a one-off check found none
@@ -42,13 +41,17 @@ filter Parse had set. That is the exit below. The milestone's review gate is not
 done yet.
 *Exit: `scout ask` returns filtered results from Brindle for a real query.*
 
-## M3: Agent tool loop ⬜ *(priority)*
+## M3: Agent tool loop 🚧 *(priority)*
 This is the agentic part. Claude is given five tools, which are search, count
 matches, field stats, listing detail and reviews, and it chooses which to call
 next, including whether to search again with different filters. The limits that
 fence it are enforced in code rather than stated in the prompt. The hardcoded
 search-then-relax path stays behind `--mode fixed` as the baseline it gets
-measured against.
+measured against. **In:** the tools, the loop and its limits, the baseline, and both
+behind `scout ask` with a trace that shows every step. On 2026-12-25 an
+over-constrained query ran in both modes on the London index with the model's
+answers written by a script. **Not in:** a run on the real model, which the exit
+below asks for.
 *Exit: an over-constrained query shows the agent checking counts, changing its
 filters for a stated reason, and ending with results. `--mode fixed` still runs.*
 

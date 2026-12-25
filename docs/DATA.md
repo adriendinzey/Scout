@@ -215,13 +215,18 @@ refused, only the kind of mistake and which fields were at fault -- never the
 rejected values, nor the error's text, which can quote them. Of what a tool
 returned, the record keeps counts and measurements only. A test in
 `tests/unit/test_privacy_audit.py` runs an agent that reads a title and then
-tries to pass it on. The agent's closing explanation is its own words too, and
-is not in the JSON or the trace today. The plain trace cannot fail closed the same
-way, because it is drawn by code rather than built from the allowlist. With
-`--redact` it leaves out listing names and a `near` filter's point, and it
-prints no ids either way. A test renders it for a run carrying a title with a
-host's name, a search around a listing's point and a tool call by listing id, so
-a section that prints any of them without honouring `--redact` fails. **Errors
+tries to pass it on. **The agent's closing explanation is its own words too**, and
+nothing checks them, so `--redact` leaves it out of the JSON and of the trace. It
+does the same in fixed mode, where code writes the explanation and it could not
+quote a listing, so that there is one rule to remember and to test. The plain trace
+cannot fail closed the same way, because it is drawn by code rather than built from
+the allowlist. With `--redact` it leaves out listing names, the search text the
+agent wrote, the explanation and a `near` filter's point, and it prints no ids
+either way: a listing the agent opened is named by its place in the results. A test
+renders it, in both modes, for a run carrying a title with a host's name, a search
+in the agent's words around a listing's point, an explanation that names the host
+and a tool call by listing id, so a section that prints any of them without
+honouring `--redact` fails. **Errors
 and logs fail closed too.** Under `--redact`, an error on stderr names only the
 step that failed and the error's type, never its text, because the text can
 quote the query, the search text or a value the database rejected. That holds
@@ -315,8 +320,8 @@ Three paths, all deliberate:
    from.
 3. **What a person pastes into a public issue or PR.** The bug-report template
    asks for `scout ask --json`, and the PR template for verification output.
-   Both ask for it to be run with `--redact`, which leaves out listing names and
-   listing ids (§ 4). What remains can still be matched against the public
+   Both ask for it to be run with `--redact`, which leaves out listing names,
+   listing ids and what the agent wrote after reading them (§ 4). What remains can still be matched against the public
    Inside Airbnb data. It is manual, and only ever sent by the person posting
    it.
 
