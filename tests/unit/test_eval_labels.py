@@ -7,6 +7,8 @@ answer lost, or a judge who can see the ranking being scored.
 
 from __future__ import annotations
 
+import errno
+import fcntl
 import json
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -146,6 +148,16 @@ class TestALabelFile:
         ):
             pass
         with only_session(tmp_path):
+            pass
+
+    def test_a_directory_that_cannot_be_locked_is_an_error_with_a_reason(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def unsupported(*args: object) -> None:
+            raise OSError(errno.ENOLCK, "No locks available")
+
+        monkeypatch.setattr(fcntl, "flock", unsupported)
+        with pytest.raises(LabelError, match="No locks available"), only_session(tmp_path):
             pass
 
     def test_a_failed_write_leaves_the_earlier_file_whole(

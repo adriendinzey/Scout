@@ -97,7 +97,7 @@ def only_session(directory: Path) -> Iterator[None]:
 
     Raises:
         LabelError: if another session holds it, or the directory cannot be
-            created. Its parent is not: a missing ``eval/`` means the command
+            created or locked. Its parent is not: a missing ``eval/`` means the command
             was run outside the repository, where nothing ignores the files.
     """
     # Not on Windows, and only labelling needs it, so not at the top of a module
@@ -116,6 +116,9 @@ def only_session(directory: Path) -> Iterator[None]:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise LabelError(f"another labelling session is open on {directory}") from exc
+        except OSError as exc:
+            # Some network and shared mounts cannot lock at all.
+            raise LabelError(f"could not lock {directory}: {exc}") from exc
         yield
 
 
