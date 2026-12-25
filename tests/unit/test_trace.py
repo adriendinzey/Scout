@@ -32,7 +32,7 @@ from scout.graph.parse import (
     UngroundedValue,
     UnsupportedConstraint,
 )
-from scout.graph.state import RunResult, ToolCall
+from scout.graph.state import RunResult, ToolCall, ToolRefusal
 from scout.graph.trace import (
     OMITTED_CANDIDATE_FIELDS,
     SCHEMA_VERSION,
@@ -157,6 +157,30 @@ def run(**fields: Any) -> RunResult:
         elapsed_ms=1204.0,
     )
     return replace(base, **fields)
+
+
+#: One call that ran and one that was refused: between them, every key a tool
+#: call has.
+TOOL_CALLS = (
+    ToolCall(
+        name="count_matches",
+        arguments=MappingProxyType({"max_price": 185}),
+        result=MappingProxyType({"count": 57}),
+        error=None,
+        latency_ms=12.0,
+        repeated=False,
+        turn=1,
+    ),
+    ToolCall(
+        name="search_listings",
+        arguments=None,
+        result=None,
+        error=ToolRefusal(code="unknown_name", fields=("neighbourhoods",)),
+        latency_ms=0.4,
+        repeated=False,
+        turn=2,
+    ),
+)
 
 
 def lines_of(text: str) -> list[str]:
@@ -364,6 +388,28 @@ def test_a_full_candidate_pool_is_not_presented_as_a_count_of_matches() -> None:
 
     assert "100 listings, closest first. 100 is the most one search returns" in text
     assert "so more may match" in text
+
+
+def test_only_a_search_that_filled_its_limit_says_more_may_match() -> None:
+    """Candidates come from every search, so their number says nothing about one.
+    And any search that hit its ceiling leaves the list incomplete, not just the last."""
+    gathered = tuple(candidate(i, 0.5 + i / 100) for i in range(1, 26))
+
+    def results(*rows: int) -> str:
+        attempts = tuple(attempt(rows=found, limit=20) for found in rows)
+        return render_trace(run(candidates=gathered, attempts=attempts), NAMES)
+
+    assert "25 listings, closest first. Showing 10" in results(13, 12)
+    for full in (results(12, 20), results(20, 12)):
+        assert "25 listings, closest first. 20 is the most one search returns" in full
+
+
+def test_searches_for_different_things_are_not_called_closest_first() -> None:
+    text = render_trace(
+        run(attempts=(attempt(rows=3), attempt(rows=3, semantic_query="flat by a park"))), NAMES
+    )
+
+    assert line_starting(text, "Results:") == "Results:     3 listings, the latest search's first."
 
 
 def test_no_match_is_reported_as_a_result() -> None:
@@ -633,15 +679,33 @@ def test_the_loop_fields_are_present_before_any_loop_sets_them() -> None:
 
 
 def test_a_tool_call_and_a_stop_reason_serialize_when_a_loop_sets_them() -> None:
-    call = ToolCall(name="count_matches", arguments=MappingProxyType({"max_price": 185}))
-    document = run_to_json(run(tool_calls=(call,), stop_reason="tool_budget"), NAMES)
+    document = run_to_json(run(tool_calls=TOOL_CALLS, stop_reason="tool_budget"), NAMES)
 
-    assert document["tool_calls"] == [{"name": "count_matches", "arguments": {"max_price": 185}}]
+    assert document["tool_calls"] == [
+        {
+            "name": "count_matches",
+            "arguments": {"max_price": 185},
+            "result": {"count": 57},
+            "error": None,
+            "latency_ms": 12.0,
+            "repeated": False,
+            "turn": 1,
+        },
+        {
+            "name": "search_listings",
+            "arguments": None,
+            "result": None,
+            "error": {"code": "unknown_name", "fields": ["neighbourhoods"]},
+            "latency_ms": 0.4,
+            "repeated": False,
+            "turn": 2,
+        },
+    ]
     assert document["stop_reason"] == "tool_budget"
 
 
 def test_the_document_survives_a_round_trip_through_json() -> None:
-    document = run_to_json(run(), NAMES)
+    document = run_to_json(run(tool_calls=TOOL_CALLS), NAMES)
 
     assert json.loads(json.dumps(document)) == document
 
@@ -683,6 +747,26 @@ def test_the_documented_example_has_exactly_the_keys_the_code_emits() -> None:
     emitted = run_to_json(run(), NAMES)
 
     assert key_differences(documented_example(), emitted) == []
+
+
+def documented_tool_calls() -> list[dict[str, Any]]:
+    """The two calls under "One tool call" in docs/ARCHITECTURE.md."""
+    text = ARCHITECTURE.read_text(encoding="utf-8")
+    section = text[text.index("##### One tool call") :]
+    block = re.search(r"```json\n(.*?)\n```", section, re.DOTALL)
+    assert block, "docs/ARCHITECTURE.md has no JSON example of a tool call"
+    calls: list[dict[str, Any]] = json.loads(block.group(1))
+    return calls
+
+
+def test_the_documented_tool_calls_have_exactly_the_keys_the_code_emits() -> None:
+    ran, refused = documented_tool_calls()
+    emitted_ran, emitted_refused = run_to_json(run(tool_calls=TOOL_CALLS), NAMES)["tool_calls"]
+
+    assert list(ran) == list(emitted_ran)
+    assert key_differences(refused, emitted_refused) == []
+    # Which is null is what tells the two apart.
+    assert (ran["error"], refused["arguments"], refused["result"]) == (None, None, None)
 
 
 def test_the_key_comparison_catches_a_drift() -> None:

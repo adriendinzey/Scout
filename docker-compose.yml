@@ -24,10 +24,14 @@ services:
       - shared_buffers=1GB
       - -c
       - work_mem=64MB
-      # Every backend decodes its own copy of the Brindle index (~1.9 KB/node at
-      # 384 dims). Keep the connection pool small; see docs/DEVELOPMENT.md.
+      # Every backend that searches decodes its own copy of the Brindle index,
+      # 198 MiB for London. Keep the connection pool small; see
+      # docs/DEVELOPMENT.md § 5.
       - -c
       - max_connections=50
+    # Every worktree runs its own database on one shared machine, so cap each one.
+    # Room for shared_buffers plus an index build at maintenance_work_mem.
+    mem_limit: 4g
     healthcheck:
       # Checks the extensions, not just the socket: the container is only
       # "healthy" once the thing Scout depends on actually loaded.

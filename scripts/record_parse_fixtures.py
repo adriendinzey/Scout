@@ -7,7 +7,7 @@ schema, its effort level, its output budget or the parse model has changed and
     SCOUT_LLM_BACKEND=anthropic uv run python scripts/record_parse_fixtures.py
 
 ``ANTHROPIC_API_KEY`` comes from the environment or ``.env``. A full run is
-about fifteen calls on the default parse model; the script refuses to start if
+about two dozen calls on the default parse model; the script refuses to start if
 the worst case would pass ``SCOUT_MAX_RUN_COST_USD``, and prints what it spent.
 
 Before it records anything it makes two checks:
@@ -21,14 +21,14 @@ Before it records anything it makes two checks:
 
 Then every query is parsed by the real Parse node, every call it makes is
 captured, and the answers are compared with the expectations written in the
-test. Each answer is written to a staging directory as it arrives, and the
-recordings are replaced only once every query has one, all at once, as one
-directory. A run that stops -- an API error that outlasts one more try, a
-refusal, an answer from another model, spend past the ceiling -- leaves the
-recordings untouched and keeps what it paid for in the staging directory,
-whose path it prints. A query the model parses wrongly is still recorded, and
-named, because a wrong answer is a finding for the test to keep reporting, not
-something to re-roll until it passes.
+test. The queries the prompt was not adjusted for are counted apart. Each answer
+is written to a staging directory as it arrives, and the recordings are replaced
+only once every query has one, all at once, as one directory. A run that stops
+-- an API error that outlasts one more try, a refusal, an answer from another
+model, spend past the ceiling -- leaves the recordings untouched and keeps what
+it paid for in the staging directory, whose path it prints. A query the model
+parses wrongly is still recorded, and named, because a wrong answer is a finding
+for the test to keep reporting, not something to re-roll until it passes.
 
 Nothing here reads the database: the vocabulary is the fixture's own.
 """
@@ -54,6 +54,7 @@ from tests.unit.test_parse_regression import (  # noqa: E402
     PREFIX_FILE,
     QUERIES,
     RECORDED,
+    UNSEEN,
     differences,
     first_request,
     recording_path,
@@ -374,6 +375,7 @@ def record_all(
     paid for in ``staging``, the unfinished query's calls included.
     """
     served: set[str] = set()
+    met: set[str] = set()
     say("recording:")
     for slug in QUERIES:
         recorder = Recorder(backend, settings.model_parse, slug, spend)
@@ -390,24 +392,30 @@ def record_all(
                 (staging / name).write_text(dump(fixture), encoding="utf-8")
 
         served.update(call.model for call in recorder.calls)
-        report(slug, outcome)
+        if report(slug, outcome):
+            met.add(slug)
         if spend.total_cost_usd > settings.max_run_cost_usd:
             raise RecordingRefusedError(
                 f"spent ${spend.total_cost_usd:.4f}, past SCOUT_MAX_RUN_COST_USD"
             )
 
+    seen = QUERIES.keys() - UNSEEN
+    say(f"met their expectation: {len(met & seen)} of {len(seen)} queries seen before")
+    say(f"met their expectation: {len(met & UNSEEN)} of {len(UNSEEN)} unseen queries")
     say(f"spent ${spend.total_cost_usd:.6f} on {spend.call_count} calls, canary included")
     return sorted(served)
 
 
-def report(slug: str, outcome: ParseResult | ParseError) -> None:
+def report(slug: str, outcome: ParseResult | ParseError) -> bool:
+    """Say how the answer compares with its expectation, and whether it met it."""
     problems = differences(EXPECTED[slug], outcome)
     if not problems:
         say(f"  {slug}: as expected")
-        return
+        return True
     say(f"  {slug}: DIFFERS FROM THE EXPECTATION")
     for problem in problems:
         say(f"    {problem}")
+    return False
 
 
 def retired_path() -> Path:

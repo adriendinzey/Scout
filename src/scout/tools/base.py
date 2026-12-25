@@ -32,7 +32,7 @@ import difflib
 import json
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Any, Final, Literal, Protocol, get_args
@@ -277,11 +277,21 @@ def filter_arguments(columns: Iterable[str], filters: Filters) -> list[str]:
 # --- Results ---------------------------------------------------------------
 
 
+#: What a record of a call keeps of its result: counts and measurements by name.
+#: Numbers only, so a listing's name or a review's text has nowhere to go. An id
+#: is a number too, and must never be put here (`docs/DATA.md` § 4).
+ResultSummary = Mapping[str, int | float | None]
+
+
 class ToolResult(Protocol):
     """What a tool returns when it runs: typed for code, compact JSON for the model."""
 
     def to_json(self) -> dict[str, Any]:
         """The result as the model reads it. Short keys, no prose beyond a note."""
+        ...
+
+    def summary(self) -> ResultSummary:
+        """The result as the run's record keeps it: numbers only, and never an id."""
         ...
 
 
@@ -357,6 +367,14 @@ class ListingSource(Protocol):
     ) -> SearchResult: ...
 
     def read_transaction(self) -> AbstractContextManager[Connection]: ...
+
+    def with_deadline(self, remaining_s: Callable[[], float]) -> ListingSource:
+        """This source for one query, its statements held to the time the query has left.
+
+        Bound to the source rather than passed to each tool, so no tool can
+        forget it.
+        """
+        ...
 
 
 @dataclass(frozen=True)
@@ -493,6 +511,27 @@ class Tool[InputT: BaseModel](ABC):
         return ToolSpec(
             name=self.name, description=self.description, input_schema=self.input_schema(vocabulary)
         )
+
+    def canonical(
+        self, arguments: Mapping[str, Any], context: ToolContext
+    ) -> dict[str, Any] | None:
+        """The arguments :meth:`call` would record for this call, without running it.
+
+        What lets a caller recognise a repeat, or a call its budget does not
+        cover, before paying for it. ``None`` for a call that will be refused
+        without reaching the database: arguments that do not fit the input
+        model, a name the vocabulary does not hold, a group size lowered.
+        :meth:`call` refuses those, and says why.
+        """
+        try:
+            validated = self.input_model.model_validate(arguments)
+        except ValidationError:
+            return None
+        if isinstance(validated, NamedFilters) and isinstance(
+            ground_filters(validated, context), ToolError
+        ):
+            return None
+        return canonical_arguments(self.normalize(validated, context))
 
     def call(self, arguments: Mapping[str, Any], context: ToolContext) -> ToolOutcome:
         """Validate ``arguments``, run, and report the outcome.
