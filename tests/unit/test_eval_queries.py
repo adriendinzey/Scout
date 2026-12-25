@@ -30,9 +30,9 @@ REGRESSION_CASES: Final = REPO_ROOT / "tests" / "fixtures" / "parse" / "cases.js
 
 DEFINED_PHRASES: Final = {"well reviewed", "highly rated"}
 
-#: Words whose mapping to a filter the prompt gives away: "has a lift" asks for
-#: an elevator, and "a penthouse" is in two of its examples.
-GIVEN_AWAY: Final = ("lift", "penthouse")
+#: Words whose mapping to a filter the prompt gives away in an example too short
+#: to look for whole: "has a lift" asks for an elevator.
+GIVEN_AWAY: Final = ("lift",)
 
 QUANTITY: Final = re.compile(
     r"\d|\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve"

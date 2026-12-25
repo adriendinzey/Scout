@@ -16,7 +16,8 @@
 #   may_be_unsupported  asks a parse may report or not. Either is right.
 #
 # Conventions the expected filters follow
-#   - Prices are pounds per night. A total for a stay is divided by its nights. A price
+#   - Prices are pounds per night. A price given with a length of stay is for the whole
+#     stay, so it is divided by its nights, unless the query says it is per night. A price
 #     in another currency keeps its number, and the currency is unsupported.
 #   - "Well reviewed" and "highly rated" are a rating of 4.5. No other vague word sets a
 #     bound.
@@ -31,6 +32,7 @@
 #   - A preference ("if possible") sets no filter. As a filter it would hide every place
 #     that merely lacks it.
 #   - An exclusion ("not", "except", "no pets") sets no filter and is reported.
+#   - Who is coming, or why, asks for no amenity. A pet does: the place has to accept it.
 #   - Character and setting are never unsupported. They are what ranking is for.
 
 # --- Several conditions, all of them filters ----------------------------------------------
@@ -175,12 +177,12 @@ filters = { neighbourhoods = ["Islington"], max_price = 170, min_accommodates = 
 unsupported = ["12 March"]
 
 [[query]]
-slug = "walk-to-kings-cross"
-text = "Private room within ten minutes' walk of King's Cross station, under £90 a night"
+slug = "walk-to-paddington"
+text = "Private room within ten minutes' walk of Paddington station, under £90 a night"
 kinds = ["unsupported"]
-semantic_query = "private room a short walk from King's Cross station"
+semantic_query = "private room a short walk from Paddington station"
 filters = { room_types = ["Private room"], max_price = 90 }
-unsupported = ["King's Cross station"]
+unsupported = ["Paddington station"]
 
 [[query]]
 slug = "notting-hill-private-entrance"
@@ -497,11 +499,12 @@ text = "Minimalist Scandinavian design, calm, lots of pale wood"
 kinds = ["character"]
 semantic_query = "minimalist Scandinavian design, calm, lots of pale wood"
 
+# Studying is a purpose. It does not ask for a dedicated workspace.
 [[query]]
-slug = "writer-over-rooftops"
-text = "I'm finishing a novel: somewhere silent with a view over the rooftops"
+slug = "revision-over-rooftops"
+text = "I'm revising for my finals: somewhere silent with a view over the rooftops"
 kinds = ["character"]
-semantic_query = "silent place to write with a view over the rooftops"
+semantic_query = "silent place to study with a view over the rooftops"
 
 # A dog-friendly area is a setting. It does not ask for a place that allows pets.
 [[query]]
@@ -534,10 +537,10 @@ semantic_query = "entire place in Islington with self check-in, a dishwasher and
 filters = { neighbourhoods = ["Islington"], room_types = ["Entire home/apt"], amenities = ["Self check-in", "Dishwasher", "Bathtub"] }
 
 [[query]]
-slug = "ealing-with-a-baby"
-text = "Travelling with a baby, so we need a cot and a bathtub. Entire place in Ealing"
+slug = "ealing-cot-and-bathtub"
+text = "Entire place in Ealing. We need a cot for our son, and a bathtub"
 kinds = ["amenities"]
-semantic_query = "entire place in Ealing for a baby, with a cot and a bathtub"
+semantic_query = "entire place in Ealing with a cot and a bathtub"
 filters = { neighbourhoods = ["Ealing"], room_types = ["Entire home/apt"], amenities = ["Crib", "Bathtub"] }
 
 [[query]]
@@ -556,9 +559,10 @@ kinds = ["stay_or_currency"]
 semantic_query = "entire place to stay"
 filters = { room_types = ["Entire home/apt"], max_price = 200, min_accommodates = 4, max_minimum_nights = 5 }
 
+# Nothing says "total": a price beside a length of stay is one.
 [[query]]
-slug = "camden-week-total"
-text = "A week in Camden for two, total budget £840"
+slug = "camden-week"
+text = "A week in Camden for two, under £840"
 kinds = ["stay_or_currency"]
 semantic_query = "place to stay in Camden"
 filters = { neighbourhoods = ["Camden"], max_price = 120, min_accommodates = 2, max_minimum_nights = 7 }
