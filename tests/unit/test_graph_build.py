@@ -41,6 +41,7 @@ from scout.graph.build import (
 from scout.graph.fixed import without_relaxing
 from scout.graph.parse import MAX_ATTEMPTS, Grounding, GroundingError, ParseError
 from scout.graph.state import RunawayGraphError, RunResult, Services
+from scout.graph.trace import LookupNames, render_trace
 from scout.llm.backend import LlmApiError, LlmRefusalError
 from scout.llm.fake_backend import (
     FakeBackend,
@@ -265,6 +266,21 @@ def test_a_fixed_run_is_recorded_whole_and_calls_the_model_only_to_parse() -> No
     assert result.unmet_filters == ("max_price",)
     assert result.explanation is not None and "raised max_price" in result.explanation
     assert [call.label for call in result.usage.calls] == ["parse"]
+
+
+@pytest.mark.parametrize(("threshold", "searches"), [(2, 1), (3, 2)])
+def test_what_counts_as_enough_is_the_setting_the_run_was_given(
+    threshold: int, searches: int
+) -> None:
+    """Two listings are enough or thin by the setting, and the run says which it was."""
+    listings = InTurn(rows(2), rows(5, start=3), reads=[[(2,)], [(5,)], [(3,)]])
+
+    result = run("fixed", FakeBackend([parse_turn()]), listings, thin_result_threshold=threshold)
+
+    assert len(result.attempts) == searches
+    assert result.thin_threshold == threshold
+    names = LookupNames.from_grounding(GROUNDING)
+    assert f"found enough, meaning {threshold} or more (finished)" in render_trace(result, names)
 
 
 def test_no_relax_is_one_search_and_nothing_loosened() -> None:

@@ -1,4 +1,4 @@
-"""The `--json` shape as `docs/ARCHITECTURE.md` documents it, and how a run is held to it.
+"""The trace and the `--json` shape as `docs/ARCHITECTURE.md` shows them.
 
 Not a test module. The unit tests compare it with a run built by hand, and the
 integration tests with real ones.
@@ -30,6 +30,15 @@ def documented_relaxation() -> dict[str, Any]:
     """The one under "One relaxation"."""
     (step,) = _example_under("##### One relaxation")
     return dict(step)
+
+
+def documented_trace() -> str:
+    """The first plain block under "What `scout ask` prints"."""
+    text = ARCHITECTURE.read_text(encoding="utf-8")
+    section = text[text.index("### What `scout ask` prints") :]
+    block = re.search(r"\n```\n(.*?)\n```", section, re.DOTALL)
+    assert block, "docs/ARCHITECTURE.md shows no trace"
+    return block.group(1)
 
 
 def _example_under(heading: str) -> Any:

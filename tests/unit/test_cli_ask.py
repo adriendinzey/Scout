@@ -38,7 +38,13 @@ from scout.graph.parse import MAX_ATTEMPTS, GroundingError
 from scout.graph.state import Services
 from scout.graph.trace import REDACTED_EXPLANATION, SCHEMA_VERSION
 from scout.llm import build_backend as real_build_backend
-from scout.llm.backend import LlmApiError, LlmBackend, LlmRequest, LlmResponse
+from scout.llm.backend import (
+    LlmApiError,
+    LlmBackend,
+    LlmRequest,
+    LlmResponse,
+    LlmTimeoutError,
+)
 from scout.llm.fake_backend import (
     FakeBackend,
     FakeTurn,
@@ -72,6 +78,8 @@ AGENT_RUN: tuple[FakeTurn, ...] = (
     ),
     text_turn(CLOSING),
 )
+
+TIMED_OUT = error_turn(LlmTimeoutError("no answer in 30 s"))
 
 runner = CliRunner()
 
@@ -422,6 +430,16 @@ def test_whoever_turns_the_real_backend_on_is_told_what_a_query_can_cost(
     assert not unsaid or unsaid not in told.splitlines()[-1]
 
 
+def test_a_limit_under_a_cent_is_not_shown_as_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = Settings(_env_file=None, llm_backend="fake", max_query_cost_usd=0.004)  # type: ignore[call-arg]
+    install(monkeypatch, settings=fake)
+
+    assert "once the query has cost $0.004 (SCOUT_MAX_QUERY_COST_USD)" in ask(QUERY).stderr
+
+    monkeypatch.setattr(cli, "_check_database", lambda settings: True)
+    assert "4 searches, $0.004, 60s" in runner.invoke(cli.app, ["doctor"]).stdout
+
+
 def test_the_help_states_the_limits_the_settings_default_to() -> None:
     """The help is written by hand, so nothing but this ties its numbers to the code."""
     told = " ".join(ask("--help").stdout.split())
@@ -551,6 +569,26 @@ def test_a_search_failure_reports_what_parse_and_the_agent_had_spent(
         r"1 to parse \(\$0\.\d{5}\), 1 by the agent \(\$0\.\d{5}\)",
         result.stderr,
     )
+
+
+@pytest.mark.parametrize(
+    ("turns", "spent"),
+    [
+        ((TIMED_OUT,), "spent at least $0.00000 for 0 model calls"),
+        ((AGENT_RUN[0], TIMED_OUT), "spent at least $0.00002 for 1 model call, to parse"),
+    ],
+    ids=["in Parse", "in the agent"],
+)
+def test_a_call_that_timed_out_makes_the_spend_a_floor(
+    monkeypatch: pytest.MonkeyPatch, turns: tuple[FakeTurn, ...], spent: str
+) -> None:
+    """The API may have answered, and billed, after Scout stopped listening."""
+    install(monkeypatch, turns=turns)
+
+    result = ask(QUERY)
+
+    assert result.exit_code == 1
+    assert f"{spent}; the call that timed out may also have been billed" in result.stderr
 
 
 def test_a_call_that_was_never_billed_reports_no_spend(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -916,6 +954,21 @@ def test_a_failure_after_a_paid_run_still_says_what_it_cost(
 
     assert result.exit_code == 1
     assert "spent before failing: $0." in result.stderr
+
+
+@pytest.mark.parametrize("flags", [(), ("--json",)], ids=["trace", "json"])
+def test_a_paid_run_that_cannot_be_printed_says_what_it_cost_and_still_shows_the_error(
+    monkeypatch: pytest.MonkeyPatch, flags: tuple[str, ...]
+) -> None:
+    install(monkeypatch)
+    monkeypatch.setattr(cli, "run_to_json" if flags else "render_trace", _raise_planted)
+
+    result = ask(QUERY, *flags)
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, ValueError)
+    assert "failed while printing the output; spent before failing: $0." in result.stderr
+    assert "for 3 model calls" in result.stderr
 
 
 class _Haunted:

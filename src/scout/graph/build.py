@@ -181,9 +181,18 @@ def run_query(
 ) -> RunResult:
     """Run one query as ``services.settings`` say to, priced into its own accumulator.
 
-    The mode comes from the settings, so the configuration a run is recorded with
-    is always the one that ran: ``settings.mode`` picks the graph, and
-    `scout.graph.fixed.without_relaxing` settings are the ``--no-relax`` control.
+    ``settings.mode`` picks the graph, so a run cannot be recorded as the other mode,
+    and `scout.graph.fixed.without_relaxing` settings are the ``--no-relax`` control.
+
+    **Not every setting can be changed by replacing ``services.settings``.** These take
+    effect for the next run: ``mode``, ``model_parse``, ``model_agent``,
+    ``max_tool_calls``, ``max_searches``, ``max_query_cost_usd``, ``max_relaxations``,
+    ``thin_result_threshold``, ``candidate_pool`` up to the opened ``ef_search``, and a
+    shorter ``query_timeout_s``. The retriever keeps the others as it was opened with
+    them: ``ef_search``, ``disjunction_fanout_cap``, the embedding model and the
+    database, and it still holds each statement to the opened ``query_timeout_s`` when a
+    longer one is set. Changed here, those would be recorded and not used, so open new
+    services for them.
 
     Pass ``usage`` to keep hold of what a run spent even when it fails -- a
     parse rejected twice has still been billed twice. It must be fresh: one

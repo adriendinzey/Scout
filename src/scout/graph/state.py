@@ -227,7 +227,9 @@ class Services:
 
     ``settings`` decide how a query runs, its mode included. To run the same
     services in another mode, replace them: ``dataclasses.replace(services,
-    settings=...)`` shares the pool, the encoder and the vocabulary.
+    settings=...)`` shares the pool, the encoder and the vocabulary. The retriever
+    keeps the settings it was opened with, so what decides how a search runs cannot be
+    changed that way: :func:`scout.graph.build.run_query` lists which can.
     """
 
     settings: Settings

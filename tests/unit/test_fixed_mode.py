@@ -286,8 +286,9 @@ def test_a_search_that_finds_enough_ends_the_run() -> None:
     assert final["relaxations"] == []
     assert final["explanation"] == "Found 5 listings in 1 search. Every filter was held as asked."
     assert final["unmet_filters"] == ()
-    assert "Stopped:     the last search found enough (finished)" in render_trace(
-        recorded(final), NAMES
+    assert (
+        "Stopped:     the last search found enough, meaning 5 or more (finished)"
+        in render_trace(recorded(final), NAMES)
     )
 
 

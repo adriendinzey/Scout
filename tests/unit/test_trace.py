@@ -16,7 +16,9 @@ apart without a failing test.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import replace
+from decimal import Decimal
 from types import MappingProxyType
 from typing import Any, get_args
 
@@ -43,6 +45,7 @@ from scout.graph.trace import (
     LookupNames,
     describe_filters,
     describe_spend,
+    dollar_limit,
     filters_to_json,
     render_trace,
     run_to_json,
@@ -51,12 +54,14 @@ from scout.graph.trace import (
 from scout.llm.pricing import Usage
 from scout.llm.usage import UsageAccumulator
 from scout.retrieval.filters import Filters, NearFilter
+from scout.retrieval.query import _NULLABLE_COLUMNS
 from scout.retrieval.search import Attempt, BranchRun, Candidate
 from scout.tools import ToolErrorCode
 from tests.documented_shape import (
     documented_example,
     documented_relaxation,
     documented_tool_calls,
+    documented_trace,
     key_differences,
 )
 
@@ -315,7 +320,7 @@ def test_the_trace_says_what_was_asked_parsed_and_could_not_be_expressed() -> No
         "max_price=£150,"
     )
     assert "             min_accommodates=2" in lines_of(text)
-    assert line_starting(text, "Ranked by:") == 'Ranked by:   closeness to "quiet flat"'
+    assert line_starting(text, "Search text:") == 'Search text: "quiet flat"'
     assert line_starting(text, "Unsupported:") == (
         'Unsupported: "with wifi" (Scout has no filter for wifi)'
     )
@@ -381,7 +386,7 @@ def test_every_tool_call_is_a_step_with_what_changed_what_came_back_and_how_long
                 "field_stats",
                 {**tool_arguments(FILTERS.model_copy(update={"max_price": None}), NAMES)}
                 | {"field": "price"},
-                {"matches": 412, "non_null": 400, "min": 38.0, "median": 180.0, "max": 1833.0},
+                {"matches": 400, "non_null": 400, "min": 38.0, "median": 180.0, "max": 1833.0},
                 latency_ms=44.0,
             ),
             search_call(raised),
@@ -389,15 +394,15 @@ def test_every_tool_call_is_a_step_with_what_changed_what_came_back_and_how_long
     )
 
     assert steps(result) == [
-        " 1  count_matches    as asked                                          3 matches"
-        "               12 ms",
-        " 2  count_matches    max_price £150 → £172.5                           9 matches"
-        "               12 ms",
-        " 3  field_stats      price: without max_price                          median £180, from"
-        "       44 ms",
-        "                                                                       £38 to £1,833",
-        " 4  search_listings  max_price £150 → £172.5                           11 listings"
-        "             63 ms",
+        " 1  count_matches    as asked                                         3 matches"
+        "                12 ms",
+        " 2  count_matches    max_price £150 → £172.5                          9 matches"
+        "                12 ms",
+        " 3  field_stats      price: without max_price                         median £180, from"
+        " £38    44 ms",
+        "                                                                      to £1,833",
+        " 4  search_listings  max_price £150 → £172.5                          11 listings"
+        "              63 ms",
     ]
 
 
@@ -461,6 +466,22 @@ def test_new_search_words_are_shown_and_withheld_from_a_redacted_trace() -> None
     assert f"as asked, ranked by {REDACTED_SEARCH}" in posted
 
 
+def test_a_repeated_search_does_not_take_the_next_one_s_record() -> None:
+    """It ran nothing, so it has no attempt, and the search after it still has its own."""
+    first, second = attempt(branches=()), attempt(filters=LOOSER, branches=(), cold=True)
+    again = replace(search_call(first), latency_ms=0.0, repeated=True)
+    result = run(
+        attempts=(first, second), tool_calls=(search_call(first), again, search_call(second))
+    )
+
+    one, repeat, two = (line for line in steps(result) if "search_listings" in line)
+    assert "as asked" in one and "as asked" in repeat
+    assert "max_price £150 → £172.5" in two
+    listed = steps(result)
+    assert "cold:" in "".join(listed[listed.index(two) :])
+    assert "cold:" not in "".join(listed[: listed.index(two)])
+
+
 def test_an_opened_listing_is_named_by_its_place_in_the_results_never_by_id() -> None:
     result = run(
         candidates=(candidate(880011, 0.5), candidate(880022, 0.6)),
@@ -474,8 +495,9 @@ def test_an_opened_listing_is_named_by_its_place_in_the_results_never_by_id() ->
 
     opened, read, unknown = steps(result)
     assert "listing 2 in the results" in opened and "its details" in opened
-    assert "listing 1 in the results" in read and "3 of 5 reviews" in read
-    assert "a listing not in the results" in unknown and "0 of 0 reviews" in unknown
+    # Not its review count, which the listing itself shows: Scout stores only a few.
+    assert "listing 1 in the results" in read and "3 of 5 stored reviews" in read
+    assert "a listing not in the results" in unknown and "0 of 0 stored reviews" in unknown
     assert "880022" not in render_trace(result, NAMES)
     assert "990099" not in render_trace(result, NAMES)
 
@@ -506,12 +528,30 @@ def test_every_kind_of_refusal_has_words_for_it() -> None:
         assert "refused" in row
 
 
-def test_statistics_over_no_values_are_not_shown_as_zeros() -> None:
-    nothing = {"matches": 4, "non_null": 0, "min": None, "median": None, "max": None}
-    result = run(attempts=(), tool_calls=(tool_call("field_stats", {"field": "rating"}, nothing),))
+@pytest.mark.parametrize(
+    ("matches", "said"), [(4, "none of 4 state it"), (0, "no listing matches")]
+)
+def test_statistics_over_no_values_are_not_shown_as_zeros(matches: int, said: str) -> None:
+    nothing = {"matches": matches, "non_null": 0, "min": None, "median": None, "max": None}
+    arguments = {**tool_arguments(FILTERS, NAMES), "field": "price"}
+    result = run(attempts=(), tool_calls=(tool_call("field_stats", arguments, nothing),))
 
-    assert "no values" in steps(result)[0]
-    assert "£" not in steps(result)[0].split("Came")[0][70:]
+    (row,) = steps(result)
+    assert said in row
+    assert "£" not in row[70:]
+
+
+@pytest.mark.parametrize(
+    ("stated", "covers"), [(37, ", over 37 of 41 listings"), (41, "")], ids=["some", "all"]
+)
+def test_a_median_says_how_many_listings_it_covers_when_some_do_not_state_the_value(
+    stated: int, covers: str
+) -> None:
+    ratings = {"matches": 41, "non_null": stated, "min": 3.5, "median": 4.8, "max": 5}
+    result = run(attempts=(), tool_calls=(tool_call("field_stats", {"field": "rating"}, ratings),))
+
+    came_back = flat(" ".join(line[70:92] for line in steps(result)))
+    assert came_back == f"median 4.8, from 3.5 to 5{covers}"
 
 
 def test_a_statistic_that_is_not_a_price_has_no_pound_sign() -> None:
@@ -599,10 +639,21 @@ def test_every_way_a_result_is_weaker_than_it_looks_is_stated() -> None:
     text = flat(render_trace(run(attempts=(weakened,)), NAMES))
 
     assert "fan-out capped: 6 branches were needed" in text
-    assert "checked after the scan: neighbourhood_id, room_type_id" in text
+    assert "checked after the scan: neighbourhoods and room_types" in text
     assert "Only the 100 closest listings were checked" in text
     assert "a short result does not mean fewer listings match" in text
-    assert "excludes listings with no bedrooms, price_gbp" in text
+    assert "leaves out listings that do not state their bedrooms or price" in text
+
+
+def test_every_value_a_listing_may_not_state_has_a_plain_name() -> None:
+    """ "No bedrooms" reads as a studio, and `price_gbp` as nothing a guest would say."""
+    columns = tuple(sorted(_NULLABLE_COLUMNS))
+    text = flat("\n".join(steps(run(attempts=(attempt(null_excluding_columns=columns),)))))
+
+    said = text.split("do not state their ")[1]
+    assert said.count(",") == len(columns) - 2
+    assert said.endswith("rating"), said
+    assert "_" not in said
 
 
 def test_a_clean_search_states_no_caveats() -> None:
@@ -729,17 +780,31 @@ def test_why_the_agent_stopped_is_said_in_words_beside_the_reason_s_name(
                 "stop_reason": "finished",
                 "attempts": (attempt(filters=Filters(min_accommodates=2), rows=20, limit=20),),
             },
-            "the last search found enough",
+            "the last search found enough, meaning 5 or more (finished)",
         ),
         (
             {"stop_reason": "finished", "attempts": (attempt(rows=4),)},
-            "too few were found, and nothing was left that the rules may loosen",
+            "the last search found fewer than 5, and nothing was left that the rules may loosen",
+        ),
+        (
+            # Enough is what this run was configured to call it.
+            {"stop_reason": "finished", "attempts": (attempt(rows=8),), "thin_threshold": 8},
+            "the last search found enough, meaning 8 or more (finished)",
+        ),
+        (
+            # A search that filled its limit is enough, however few that is.
+            {"stop_reason": "finished", "attempts": (attempt(rows=3, limit=3),)},
+            "the last search found enough, meaning 3 or more (finished)",
         ),
         (
             {"stop_reason": "search_budget", "relaxations": (RAISED,)},
-            "too few were found, and the rules had loosened filters 1 time, the most they may",
+            "the last search found fewer than 5, and the rules had loosened filters 1 time, the "
+            "most they may",
         ),
-        ({"stop_reason": "search_budget"}, "too few were found, and loosening filters was turned"),
+        (
+            {"stop_reason": "search_budget"},
+            "the search found fewer than 5, and loosening filters was turned off",
+        ),
         ({"stop_reason": "timeout"}, "the time allowed for one query ran out"),
     ],
 )
@@ -831,6 +896,7 @@ def test_candidates_are_listed_closest_first_with_the_fields_a_filter_tests() ->
     assert "£1,267/night" in text
     assert "unrated, 3 reviews" in text
     assert line_starting(text, "Results:") == "Results:     3 listings, closest first."
+    assert listed[first - 1] == "   #  Distance (lower is closer)"
 
 
 def test_only_the_first_few_candidates_are_printed() -> None:
@@ -864,13 +930,14 @@ def test_only_a_search_that_filled_its_limit_says_more_may_match() -> None:
         assert "20 listings (limit)" in full
 
 
-def test_searches_for_different_things_are_not_called_closest_first() -> None:
-    text = render_trace(
-        run(attempts=(attempt(rows=3), attempt(rows=3, semantic_query="flat by a park"))), NAMES
-    )
+@pytest.mark.parametrize("last", [3, 0], ids=["the last search found some", "it found none"])
+def test_searches_for_different_things_are_not_called_closest_first(last: int) -> None:
+    """Nor said to start with the last search's, which may have found nothing."""
+    attempts = (attempt(rows=3), attempt(rows=last, semantic_query="flat by a park"))
+    text = render_trace(run(attempts=attempts), NAMES)
 
     assert line_starting(text, "Results:") == (
-        "Results:     3 listings, the last search's first, then what only an earlier one found."
+        "Results:     3 listings, the most recently found first."
     )
 
 
@@ -969,6 +1036,30 @@ def test_what_parse_cost_is_split_from_what_the_agent_cost() -> None:
     assert line_starting(text, "Cost:") == (
         "Cost:        $0.00087 for 3 model calls: 1 to parse ($0.00008), 2 by the agent ($0.00079)"
     )
+
+
+@pytest.mark.parametrize(
+    ("parse", "agent"),
+    # Tokens of output at $0.50 a million: each pair rounds, one by one, to a sum a
+    # unit away from its total.
+    [(168, 1008), (248, 2248), (172, 988), (1, 9)],
+)
+def test_the_parts_of_a_bill_add_up_to_its_total(parse: int, agent: int) -> None:
+    spent = usage(Usage(output_tokens=parse), agent=(Usage(output_tokens=agent),))
+
+    total, *parts = (
+        Decimal(found) for found in re.findall(r"\$(\d\.\d{5})", describe_spend(spent))
+    )
+
+    assert len(parts) == 2
+    assert sum(parts) == total
+    assert total == Decimal(f"{spent.total_cost_usd:.5f}")
+
+
+def test_a_limit_is_shown_as_it_was_set() -> None:
+    shown = [dollar_limit(limit) for limit in (0.1, 5.0, 0.004, 0.0125, 0.0000001)]
+
+    assert shown == ["$0.10", "$5.00", "$0.004", "$0.0125", "$0.0000001"]
 
 
 def test_a_run_with_one_kind_of_call_does_not_repeat_the_total() -> None:
@@ -1289,6 +1380,86 @@ def test_the_key_comparison_catches_a_drift() -> None:
 
     assert any(d.startswith("$.parse.filters:") for d in differences)
     assert any(d.startswith("$.attempts[0].branches[0]:") for d in differences)
+
+
+def documented_run() -> RunResult:
+    """The invented run whose trace `docs/ARCHITECTURE.md` shows."""
+    asked = Filters(
+        neighbourhood_ids=(HACKNEY,),
+        room_type_ids=(ENTIRE_HOME,),
+        max_price=90,
+        min_accommodates=2,
+        min_rating=4.8,
+    )
+    raised = asked.model_copy(update={"max_price": 115.0})
+    search = attempt(
+        filters=raised,
+        branches=(),
+        limit=5,
+        rows=5,
+        cold=True,
+        latency_ms=335.0,
+        null_excluding_columns=("price_gbp", "rating"),
+    )
+    without_price = tool_arguments(asked.model_copy(update={"max_price": None}), NAMES)
+    prices = {"matches": 412, "non_null": 396, "min": 41.0, "median": 128.0, "max": 640.0}
+    found = (
+        ("Bright flat by the park", 0.592, 97.0, 4.9, 62),
+        ("Top floor flat with a view", 0.604, 112.0, 4.86, 41),
+        ("Garden flat on a quiet street", 0.611, 88.0, 4.95, 19),
+        ("Small flat near the canal", 0.623, 104.0, 4.81, 133),
+        ("Converted workshop, one bedroom", 0.64, 115.0, 5.0, 4),
+    )
+    return RunResult(
+        query="quiet flat for two in Hackney under 90 a night, rated 4.8, with wifi",
+        mode="agent",
+        parsed=parsed(filters=asked, ungrounded=()),
+        candidates=tuple(
+            candidate(
+                number,
+                distance,
+                name=name,
+                price_gbp=price,
+                rating=rating,
+                number_of_reviews=reviews,
+            )
+            for number, (name, distance, price, rating, reviews) in enumerate(found, start=1)
+        ),
+        attempts=(search,),
+        tool_calls=(
+            tool_call("count_matches", tool_arguments(asked, NAMES), {"count": 2}, latency_ms=71.0),
+            tool_call("field_stats", {**without_price, "field": "price"}, prices, latency_ms=44.0),
+            tool_call(
+                "count_matches", tool_arguments(raised, NAMES), {"count": 14}, latency_ms=41.0
+            ),
+            search_call(search),
+        ),
+        relaxations=(),
+        stop_reason="finished",
+        explanation=(
+            "Only two places matched under £90, and half of the well rated flats in Hackney cost "
+            "more than £128, so I raised the ceiling to £115. Scout cannot filter on wifi."
+        ),
+        unmet_filters=("max_price",),
+        thin_threshold=5,
+        usage=usage(
+            Usage(input_tokens=30, output_tokens=162, cache_read_tokens=4600),
+            agent=(
+                Usage(input_tokens=420, output_tokens=310, cache_write_tokens=4300),
+                Usage(input_tokens=790, output_tokens=240, cache_read_tokens=4300),
+                Usage(input_tokens=1130, output_tokens=180, cache_read_tokens=4300),
+                Usage(input_tokens=1380, output_tokens=210, cache_read_tokens=4300),
+                Usage(input_tokens=2370, output_tokens=208, cache_read_tokens=4300),
+            ),
+        ),
+        parse_ms=1400.0,
+        elapsed_ms=9800.0,
+    )
+
+
+def test_the_documented_trace_is_what_the_code_prints() -> None:
+    """Drawn by hand, it kept old wording, and a cost its own tokens did not add up to."""
+    assert documented_trace() == render_trace(documented_run(), NAMES, startup_ms=5800.0)
 
 
 def test_the_documented_example_states_the_current_schema_version() -> None:

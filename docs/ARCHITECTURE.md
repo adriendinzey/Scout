@@ -956,34 +956,46 @@ Query:       quiet flat for two in Hackney under 90 a night, rated 4.8, with wif
 Mode:        agent (Claude chooses each step)
 Parsed:      neighbourhoods=[Hackney], room_types=[Entire home/apt], max_price=£90,
              min_accommodates=2, min_rating=4.8
-Ranked by:   closeness to "quiet flat"
+Search text: "quiet flat"
 Unsupported: "with wifi" (Scout has no filter for wifi)
 
- #  Tool             Filters, compared with the request                Came back                Took
- 1  count_matches    as asked                                          2 matches               71 ms
- 2  field_stats      price: without max_price                          median £128, from       44 ms
-                                                                       £41 to £640
- 3  count_matches    max_price £90 → £115                              14 matches              41 ms
- 4  search_listings  max_price £90 → £115                              10 listings (limit)    336 ms
+ #  Tool             Filters, compared with the request               Came back                 Took
+ 1  count_matches    as asked                                         2 matches                71 ms
+ 2  field_stats      price: without max_price                         median £128, from £41    44 ms
+                                                                      to £640, over 396 of
+                                                                      412 listings
+ 3  count_matches    max_price £90 → £115                             14 matches               41 ms
+ 4  search_listings  max_price £90 → £115                             5 listings (limit)      336 ms
                      cold: the first search on this connection, which loads the index
-                     excludes listings with no price_gbp, rating
+                     leaves out listings that do not state their price or rating
 
 Stopped:     the agent decided it was done (finished)
 Agent says:  Only two places matched under £90, and half of the well rated flats in Hackney cost
              more than £128, so I raised the ceiling to £115. Scout cannot filter on wifi.
-Results:     10 listings, closest first. A search stopped at its limit of 10, so more may match.
+Results:     5 listings, closest first. A search stopped at its limit of 5, so more may match.
 Not met:     max_price=£90. The search loosened these, so some listings here may not meet them
 
+   #  Distance (lower is closer)
    1   0.592  Bright flat by the park
               £97/night · sleeps 2 · 1 bedroom · 4.90 from 62 reviews · Entire home/apt · Hackney
-   ...
+   2   0.604  Top floor flat with a view
+              £112/night · sleeps 2 · 1 bedroom · 4.86 from 41 reviews · Entire home/apt · Hackney
+   3   0.611  Garden flat on a quiet street
+              £88/night · sleeps 2 · 1 bedroom · 4.95 from 19 reviews · Entire home/apt · Hackney
+   4   0.623  Small flat near the canal
+              £104/night · sleeps 2 · 1 bedroom · 4.81 from 133 reviews · Entire home/apt · Hackney
+   5   0.640  Converted workshop, one bedroom
+              £115/night · sleeps 2 · 1 bedroom · 5.00 from 4 reviews · Entire home/apt · Hackney
 
 Took:        9.8 s: parse 1.4 s, 4 tool calls 492 ms (1 of them a search), and the rest waiting for
              the agent to choose
-Cost:        $0.00182 for 6 model calls: 1 to parse ($0.00013), 5 by the agent ($0.00169)
-Tokens:      6,120 input, 4,300 written to the cache, 21,760 read from the cache, 1,310 output
+Cost:        $0.00202 for 6 model calls: 1 to parse ($0.00013), 5 by the agent ($0.00189)
+Tokens:      6,120 input, 4,300 written to the cache, 21,800 read from the cache, 1,310 output
 Startup:     5.8 s before that, loading the embedding model and connecting to the database
 ```
+
+A test renders that run and compares it with the text above. `Search text` is what
+Parse wrote. The agent may rank by words of its own, and a step that does says which.
 
 **Filters are compared with the request, not with the step before**, so each line
 says on its own how far the search had moved from what was asked. A listing the
@@ -991,7 +1003,8 @@ agent opened is named by its place in the results, never by its id. A refused ca
 says what was wrong with it, and a repeated one that nothing ran.
 
 **It says whenever a result is weaker than it looks**: a condition checked after the
-scan, a capped fan-out, listings excluded for lacking a value, a search that stopped
+scan, a capped fan-out, listings left out because they do not state a value a filter
+needs, a median taken over only the listings that state theirs, a search that stopped
 at its limit, which is not a count of matches, and a search that returned fewer
 listings than a count of the same filters had found.
 
@@ -1006,7 +1019,7 @@ closing line is written by code, so it is labelled `In short` rather than
 
 **What Parse cost is kept apart from what the agent cost**, in calls and in dollars.
 Dollars are printed to a thousandth of a cent, because a parse read from the cache
-costs about $0.00008. An agent run that ended as `timeout` reports its cost as a
+costs about $0.00008, and the parts are rounded so that they add up to the total. An agent run that ended as `timeout` reports its cost as a
 floor, since a model call that was cut off may have been billed. A tool call that
 was cut off leaves no record, so a run that timed out says that one may be missing
 from the table, and that some of its time may have gone there.
@@ -1029,7 +1042,9 @@ returned nothing, since an empty result is a result. It exits `1` when the run
 cannot complete: the database or the index is missing, the encoder cannot load,
 Parse fails validation twice, a call to Claude fails, a search cannot run, or the
 graph does not end when it should. The reason goes to stderr, together with what
-the run had already spent at the API, and stdout stays empty. It exits `2` when it is
+the run had already spent at the API, and stdout stays empty. That holds when a run
+finished and only printing it failed. After a call that timed out the spend is
+reported as a floor, since it may have been billed. It exits `2` when it is
 asked for something it cannot do: a blank query, a mode that does not exist,
 `--no-relax` in agent mode, whichever of the flag and the setting chose it, settings
 that cannot be used, or `--trace`, whose milestone has not landed. It exits `130`
@@ -1050,7 +1065,9 @@ a missing index or a missing embedding extra costs nothing at the API either.
 one query and returns its `RunResult`, which is what the trace and the JSON are made
 from. The mode is `services.settings.mode`, so what a run is recorded as is always
 what ran. One set of services can run every mode: replace its settings and keep the
-pool and the encoder.
+pool and the encoder. Settings that decide how a search runs, such as
+`SCOUT_EF_SEARCH`, are fixed when the services open, and the function's docstring
+lists which can change between runs.
 
 #### The `--json` shape
 
@@ -1195,8 +1212,9 @@ disagree on any key.
 }
 ```
 
-The example leaves `tool_calls` and `relaxations` empty to stay readable. Every real
-run has at least one tool call. Their shapes follow below.
+The example leaves `tool_calls` and `relaxations` empty to stay readable. Their
+shapes follow below. A real run nearly always has tool calls. One can end without any,
+if the agent finishes without calling a tool or a limit ends the run first.
 
 | Key | Meaning |
 |---|---|

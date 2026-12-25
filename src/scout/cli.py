@@ -52,11 +52,12 @@ from scout.graph.state import RunawayGraphError, RunResult
 from scout.graph.trace import (
     LookupNames,
     describe_spend,
+    dollar_limit,
     redact_for_posting,
     render_trace,
     run_to_json,
 )
-from scout.llm import LlmError, UsageAccumulator, build_backend
+from scout.llm import LlmError, LlmTimeoutError, UsageAccumulator, build_backend
 from scout.llm.pricing import UnknownModelError, rate_for
 from scout.retrieval.search import RetrievalError
 
@@ -108,7 +109,7 @@ def doctor() -> None:
     print(f"  mode           : {settings.mode}")
     print(
         f"  agent limits   : {settings.max_tool_calls} tool calls, "
-        f"{settings.max_searches} searches, ${settings.max_query_cost_usd:.2f}, "
+        f"{settings.max_searches} searches, {dollar_limit(settings.max_query_cost_usd)}, "
         f"{settings.query_timeout_s:.0f}s"
     )
 
@@ -237,17 +238,15 @@ def _type_only_unraisable(unraisable: sys.UnraisableHookArgs) -> None:
     sys.stderr.write(f"{unraisable.exc_type.__name__} ignored (details withheld under --redact)\n")
 
 
-def _spent(usage: UsageAccumulator, *, interrupted: bool = False) -> str | None:
+def _spent(usage: UsageAccumulator, *, unanswered: str | None = None) -> str | None:
     """What a failed run had already been billed, so a failure is not mistaken for free.
 
-    An interrupt can land while a call is in flight -- billed by the API, never
-    recorded here -- so then the figure is a floor, and says so.
+    ``unanswered`` names a call that was sent and never came back to be priced: one in
+    flight at an interrupt, or one that timed out. The API may have billed it, so the
+    figure is then a floor, and says so.
     """
-    if interrupted:
-        return (
-            f"spent at least {describe_spend(usage)}; a call in flight when interrupted "
-            f"may also have been billed"
-        )
+    if unanswered is not None:
+        return f"spent at least {describe_spend(usage)}; {unanswered} may also have been billed"
     if not usage.call_count:
         return None
     return f"spent before failing: {describe_spend(usage)}"
@@ -309,7 +308,7 @@ def _most_calls(settings: Settings) -> str:
     turns = max_turns(Limits.from_settings(settings))
     return (
         f"each query makes {parse}, and then up to {turns} more as the agent searches. The agent "
-        f"stops once the query has cost ${settings.max_query_cost_usd:.2f} "
+        f"stops once the query has cost {dollar_limit(settings.max_query_cost_usd)} "
         f"(SCOUT_MAX_QUERY_COST_USD)"
     )
 
@@ -458,10 +457,14 @@ def ask(
         except Exception as exc:
             # An error no handler expected is a bug, and its text could quote
             # anything. Without --redact it propagates untouched, traceback and
-            # all. With it, it still ends the command non-zero, but only its type
-            # and the step it happened in are printed: --redact promises output
-            # that can be posted, failures nobody anticipated included.
+            # all, after what the run had cost: the run may have finished and been
+            # paid for, and printing it is what failed. With --redact, it still ends
+            # the command non-zero, but only its type and the step it happened in are
+            # printed: --redact promises output that can be posted, failures nobody
+            # anticipated included.
             if not redact:
+                if (spent := _spent(progress.usage)) is not None:
+                    typer.secho(f"failed while {progress.step}; {spent}", err=True)
                 raise
             raise _fail(
                 _reason(f"scout ask failed unexpectedly while {progress.step}", exc, redact=True),
@@ -549,8 +552,10 @@ def _ask(
     except ParseError as exc:
         raise _fail(_reason("parse failed", exc, redact=redact), hint=_spent(usage)) from exc
     except LlmError as exc:
+        unanswered = "the call that timed out" if isinstance(exc, LlmTimeoutError) else None
         raise _fail(
-            _reason("the call to Claude failed", exc, redact=redact), hint=_spent(usage)
+            _reason("the call to Claude failed", exc, redact=redact),
+            hint=_spent(usage, unanswered=unanswered),
         ) from exc
     except RetrievalError as exc:
         if usage.call_count == 0:
@@ -583,7 +588,8 @@ def _ask(
                 # Still loading: the graph had not started, so no request was sent.
                 typer.secho("nothing was sent to Claude", err=True)
             else:
-                typer.secho(_spent(usage, interrupted=True) or "", err=True)
+                floor = _spent(usage, unanswered="a call in flight when interrupted")
+                typer.secho(floor or "", err=True)
             raise typer.Exit(code=_EXIT_INTERRUPTED) from exc
         # The run had finished and been paid for; only the clean-up was cut short.
         typer.secho("interrupted while closing the connection pool; the run had finished", err=True)

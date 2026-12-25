@@ -29,6 +29,7 @@ import unicodedata
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any, Final, Literal
 
 from scout import __version__
@@ -40,6 +41,7 @@ from scout.retrieval.filters import Filters
 from scout.retrieval.search import Attempt, BranchRun, Candidate
 from scout.retrieval.vocabulary import NamedFilters
 from scout.tools import ToolErrorCode
+from scout.tools.base import filter_arguments
 
 #: Bumped whenever a key is removed, renamed, or changes meaning. Adding a key
 #: is not a breaking change and does not bump it.
@@ -65,6 +67,7 @@ REDACTED_EXPLANATION: Final = "(explanation removed)"
 REDACTED_SEARCH: Final = "(search text removed)"
 
 _LABEL_WIDTH: Final = 13
+_DOLLAR_PLACES: Final = 5
 _PRICE_FIELDS: Final = frozenset({"min_price", "max_price"})
 
 
@@ -153,7 +156,8 @@ def render_trace(
         *_labelled("Query:", run.query),
         *_labelled("Mode:", _WHO_CHOOSES[run.mode]),
         *_labelled("Parsed:", describe_filters(parsed.filters, names, redact=redact)),
-        *_labelled("Ranked by:", f'closeness to "{parsed.semantic_query}"'),
+        # What Parse wrote. A step that ranked by other words says so itself.
+        *_labelled("Search text:", f'"{parsed.semantic_query}"'),
     ]
     for position, item in enumerate(parsed.unsupported_constraints):
         label = "Unsupported:" if position == 0 else ""
@@ -217,7 +221,7 @@ def _constrained(filters: Filters, names: LookupNames, *, redact: bool) -> dict[
 
 _NUMBER_WIDTH: Final = 2
 _TOOL_WIDTH: Final = 15
-_RESULT_WIDTH: Final = 20
+_RESULT_WIDTH: Final = 21
 _TIME_WIDTH: Final = 7
 _GAP: Final = "  "
 _WHAT_WIDTH: Final = (
@@ -234,6 +238,19 @@ _REFUSED: Final[Mapping[ToolErrorCode, str]] = {
     "guest_floor": "room for fewer guests than the request",
     "not_found": "a listing that does not exist",
     "unknown_tool": "a tool that is not offered",
+}
+
+
+#: What a listing may not state, by its column, as "their ..." reads.
+_UNSTATED: Final[Mapping[str, str]] = {
+    "price_gbp": "price",
+    "bedrooms": "bedrooms",
+    "beds": "beds",
+    "bathrooms": "bathrooms",
+    "rating": "rating",
+    "location_score": "location score",
+    "instant_bookable": "instant booking",
+    "host_is_superhost": "superhost status",
 }
 
 
@@ -330,7 +347,7 @@ def _changes(asked: Mapping[str, Any], used: Mapping[str, Any]) -> str:
         else:
             changed.append(f"{name} {_cell(name, before)} → {_cell(name, after)}")
     if given_up:
-        changed.append(f"without {_and(given_up)}")
+        changed.append(f"without {_join(given_up, 'and')}")
     return ", ".join(changed) if changed else "as asked"
 
 
@@ -340,9 +357,9 @@ def _in_order(value: Any) -> Any:
     return sorted(value) if isinstance(value, list) else value
 
 
-def _and(parts: list[str]) -> str:
+def _join(parts: list[str], word: str) -> str:
     *most, last = parts
-    return f"{', '.join(most)} and {last}" if most else last
+    return f"{', '.join(most)} {word} {last}" if most else last
 
 
 def _cell(name: str, value: object) -> str:
@@ -366,19 +383,22 @@ def _came_back(call: ToolCall) -> str:
         case "count_matches":
             return _plural(int(result["count"] or 0), "match", "matches")
         case "field_stats":
+            stated, matches = int(result["non_null"] or 0), int(result["matches"] or 0)
             if result["median"] is None:
-                return "no values"
+                return f"none of {matches:,} state it" if matches else "no listing matches"
             # As exact as the agent was given it, so a bound it chose can be recognised.
             unit = "£" if (call.arguments or {}).get("field") == "price" else ""
             low, middle, high = (
                 f"{unit}{value or 0:,.15g}"
                 for value in (result["min"], result["median"], result["max"])
             )
-            return f"median {middle}, from {low} to {high}"
+            covers = f", over {stated:,} of {matches:,} listings" if stated < matches else ""
+            return f"median {middle}, from {low} to {high}{covers}"
         case "get_listing":
             return "its details"
         case "get_reviews":
-            return f"{result['returned']} of {_plural(int(result['stored'] or 0), 'review')}"
+            # Scout stores a few of a listing's reviews, so this is not its review count.
+            return f"{result['returned']} of {_plural(int(result['stored'] or 0), 'stored review')}"
         case _:
             return "done"
 
@@ -401,13 +421,16 @@ def _caveats(attempt: Attempt, names: LookupNames) -> list[str]:
             f"statement ran with the alternatives checked after the scan"
         )
     if attempt.post_filter_columns:
+        columns = attempt.post_filter_columns
+        filters = filter_arguments(columns, attempt.filters) or list(columns)
         notes.append(
-            f"checked after the scan: {', '.join(attempt.post_filter_columns)}. Only the "
+            f"checked after the scan: {_join(filters, 'and')}. Only the "
             f"{attempt.ef_search} closest listings were checked, so a short result does "
             f"not mean fewer listings match"
         )
     if attempt.null_excluding_columns:
-        notes.append(f"excludes listings with no {', '.join(attempt.null_excluding_columns)}")
+        unstated = [_UNSTATED.get(column, column) for column in attempt.null_excluding_columns]
+        notes.append(f"leaves out listings that do not state their {_join(unstated, 'or')}")
     return notes
 
 
@@ -485,14 +508,19 @@ def _note(text: str) -> list[str]:
 def _why_it_stopped(run: RunResult) -> str:
     """The stop reason in plain words, and what was used up where that is why."""
     agent = run.mode == "agent"
+    # What the fixed path needed from its last search, as `is_thin` reckons it.
+    enough = min(run.thin_threshold, run.attempts[-1].limit) if run.attempts else 0
     match run.stop_reason:
         case "finished" if agent:
             return "the agent decided it was done"
         case "finished":
             # The rules finish for one of two reasons, and look for enough first.
             if is_thin(run.attempts[-1], run.thin_threshold):
-                return "too few were found, and nothing was left that the rules may loosen"
-            return "the last search found enough"
+                return (
+                    f"the last search found fewer than {enough}, and nothing was left that the "
+                    f"rules may loosen"
+                )
+            return f"the last search found enough, meaning {enough} or more"
         case "tool_budget":
             used = _plural(len(run.tool_calls), "tool call")
             return f"the agent had used all {used} it may make"
@@ -502,10 +530,11 @@ def _why_it_stopped(run: RunResult) -> str:
         case "search_budget" if run.relaxations:
             used = _plural(len(run.relaxations), "time")
             return (
-                f"too few were found, and the rules had loosened filters {used}, the most they may"
+                f"the last search found fewer than {enough}, and the rules had loosened filters "
+                f"{used}, the most they may"
             )
         case "search_budget":
-            return "too few were found, and loosening filters was turned off"
+            return f"the search found fewer than {enough}, and loosening filters was turned off"
         case "cost_ceiling":
             return "the query had reached the most it may cost"
         case "timeout":
@@ -520,6 +549,7 @@ _RANK_WIDTH: Final = 4
 _DISTANCE_WIDTH: Final = 6
 _NAME_COLUMN: Final = _RANK_WIDTH + 2 + _DISTANCE_WIDTH + 2
 _NO_BREAK: Final = "\u00a0"
+_LISTING_HEADER: Final = f"{'#':>{_RANK_WIDTH}}  Distance (lower is closer)"
 
 
 def _render_results(run: RunResult, names: LookupNames, *, redact: bool) -> list[str]:
@@ -540,11 +570,7 @@ def _render_results(run: RunResult, names: LookupNames, *, redact: bool) -> list
         # the traversal a few matches short, so zero rows is not proof of none.
         return [*_labelled("Results:", f"none: no search returned a listing{caveat}"), *unmet]
 
-    order = (
-        "closest first"
-        if searched_one_text(attempts)
-        else "the last search's first, then what only an earlier one found"
-    )
+    order = "closest first" if searched_one_text(attempts) else "the most recently found first"
     summary = f"{_plural(len(candidates), 'listing')}, {order}."
     # Each search's own count, because the candidates may come from several. One
     # that filled its limit hit its ceiling, which is not a count of matches.
@@ -556,7 +582,7 @@ def _render_results(run: RunResult, names: LookupNames, *, redact: bool) -> list
     if len(candidates) > SHOWN_CANDIDATES:
         everything = "--json --redact" if redact else "--json"
         summary += f" Showing {SHOWN_CANDIDATES}; {everything} has all."
-    lines = [*_labelled("Results:", summary), *unmet, ""]
+    lines = [*_labelled("Results:", summary), *unmet, "", _LISTING_HEADER]
     for rank, candidate in enumerate(candidates[:SHOWN_CANDIDATES], start=1):
         lines += _render_candidate(rank, candidate, redact=redact)
     return lines
@@ -650,7 +676,7 @@ def _who_called(label: str) -> str:
 def describe_spend(usage: UsageAccumulator) -> str:
     """The dollars and the model calls, split by which part of the run made them."""
     total = f"{dollars(usage.total_cost_usd)} for {_plural(usage.call_count, 'model call')}"
-    costs = usage.cost_by_label()
+    costs = _shares(usage.cost_by_label())
     if not costs:
         return total
     if len(costs) == 1:
@@ -662,9 +688,30 @@ def describe_spend(usage: UsageAccumulator) -> str:
     return f"{total}: {', '.join(shares)}"
 
 
+def _shares(costs: Mapping[str, float]) -> dict[str, float]:
+    """``costs`` rounded as :func:`dollars` prints them, so that they add up to the total.
+
+    Each is the running total so far less the one before it, both rounded. Rounded one
+    by one, the parts of a bill often miss its total by a unit.
+    """
+    shares: dict[str, float] = {}
+    so_far = printed = 0.0
+    for label, cost in costs.items():
+        so_far += cost
+        shares[label] = round(so_far, _DOLLAR_PLACES) - printed
+        printed = round(so_far, _DOLLAR_PLACES)
+    return shares
+
+
 def dollars(amount: float) -> str:
     """To a thousandth of a cent. A parse read from the cache costs about $0.00008."""
-    return f"${amount:.5f}"
+    return f"${amount:.{_DOLLAR_PLACES}f}"
+
+
+def dollar_limit(amount: float) -> str:
+    """A limit as it was set, to the cent or as much further as it goes: $0.10, $0.004."""
+    whole, _, cents = format(Decimal(repr(amount)), "f").partition(".")
+    return f"${whole}.{cents:0<2}"
 
 
 # --- Formatting helpers ------------------------------------------------------
