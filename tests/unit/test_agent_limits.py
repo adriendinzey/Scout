@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import get_args
 
+import psycopg
 import pytest
 
 from scout.config import Settings
@@ -21,10 +22,14 @@ from scout.graph.limits import (
     Spent,
     call_key,
     max_turns,
+    out_of_time,
+    ran_out_the_clock,
     stop_before_call,
     stop_before_turn,
+    time_is_about_up,
 )
 from scout.graph.state import RunStopReason
+from scout.retrieval.search import RetrievalError
 
 LIMITS = Limits(tool_calls=10, searches=4, cost_usd=0.10, elapsed_s=60.0)
 NOTHING = Spent(tool_calls=0, searches=0, cost_usd=0.0, elapsed_s=0.0)
@@ -50,6 +55,41 @@ def test_the_limits_are_the_configured_ones() -> None:
 
 def test_every_limit_is_a_way_a_run_can_end() -> None:
     assert set(get_args(LimitReached)) == set(get_args(RunStopReason)) - {"finished", "error"}
+
+
+# --- The clock, which both search modes run on --------------------------------------
+
+
+@pytest.mark.parametrize(("remaining_s", "over"), [(0.001, False), (0.0, True), (-5.0, True)])
+def test_nothing_starts_once_the_time_is_gone(remaining_s: float, over: bool) -> None:
+    assert out_of_time(remaining_s) is over
+
+
+@pytest.mark.parametrize(
+    ("remaining_s", "about_up"), [(30.0, False), (2.1, False), (2.0, True), (-0.3, True)]
+)
+def test_the_time_is_about_up_two_seconds_early(remaining_s: float, about_up: bool) -> None:
+    """Postgres times a statement on a clock that can jump ahead of ours."""
+    assert time_is_about_up(remaining_s) is about_up
+
+
+@pytest.mark.parametrize(
+    ("cause", "remaining_s", "ran_out"),
+    [
+        (psycopg.errors.QueryCanceled(), 0.1, True),
+        (psycopg.errors.QueryCanceled(), 30.0, False),
+        (psycopg.OperationalError(), 0.1, False),
+        (None, 0.1, False),
+    ],
+    ids=["cancelled at the end", "cancelled with time to spare", "gone at the end", "no cause"],
+)
+def test_only_a_statement_cancelled_at_the_end_is_the_clock(
+    cause: Exception | None, remaining_s: float, ran_out: bool
+) -> None:
+    failure = RetrievalError("count_matches could not count listings")
+    failure.__cause__ = cause
+
+    assert ran_out_the_clock(failure, remaining_s) is ran_out
 
 
 # --- Before asking the model for another turn ---------------------------------------
