@@ -92,10 +92,15 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True, slots=True)
 class AppliedRelaxation:
-    """One filter loosened, what it opened up, and the sentence that says so."""
+    """One filter the rules chose to loosen, what that opens up, and why.
+
+    Chosen, not necessarily searched with: if time ran out before the next
+    search, the last one was never used, although ``reason`` still reads as done.
+    """
 
     relaxation: Relaxation
-    #: The whole filter set afterwards, which is what the next search runs on.
+    #: The whole filter set afterwards, which the next search runs on if there
+    #: is time for one.
     filters: Filters
     #: Exact counts, before and after. Not what a search returned.
     matches_before: int

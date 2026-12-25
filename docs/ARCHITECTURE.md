@@ -380,11 +380,12 @@ mean enough was found.
 
 It runs on the agent's clock, by the same functions in `limits.py`. That clock
 starts before Parse, is asked before every search and every count, and is set as
-the limit on each database statement. A run records `timeout` when no time is left,
-or when a statement is cancelled with two seconds or less to go. Any other database
-failure raises, and is never read as a thin result. A relaxation chosen just before
-time ran out is recorded, but no search used it, so `attempts` is the authority on
-what was searched.
+the limit on each database statement. A run records `timeout` when it needs another
+search or count and no time is left, or when a statement is cancelled with two
+seconds or less to go. A last search that ends late but returned enough is still
+`finished`. Any other database failure raises, and is never read as a thin result. A
+relaxation chosen just before time ran out is recorded, but no search used it, so
+`attempts` is the authority on what was searched.
 
 However it ends, it leaves what an agent run leaves: every listing found,
 `unmet_filters`, and an `explanation`, which here is written by code from the
