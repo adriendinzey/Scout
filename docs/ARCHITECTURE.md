@@ -495,7 +495,8 @@ the schema.
 | PostgreSQL allows ≤ 32 key columns per index | The vector plus every filter column must fit in 32. The amenity boolean budget is what is left over |
 | A ranked scan returns at most `brindle.ef_search` rows | `SET brindle.ef_search` ≥ the candidate pool. Config rejects a pool larger than `ef_search` at startup rather than letting `LIMIT` silently under-return |
 | A NULL vector is skipped by ranked scans | Every indexed listing must have an embedding. The index build asserts this |
-| Each connection decodes its own copy of the index | **~1.9 KB/node at 384 dims** (measured: 887 B/node at 128 dims, of which 512 B is the vector). London ≈ 172 MB **per backend**. Pool size is a memory multiplier — default 4 |
+| Each connection decodes its own copy of the index | Measured on London: **198 MiB per connection**, 2,201 bytes per listing. Brindle decodes each of the 29 filter columns too, at 16 bytes per listing. Pool size is a memory multiplier — default 4 (`docs/DEVELOPMENT.md` § 5) |
+| A decoded copy larger than `brindle.cache_max_mb` (256 MB) is not kept | London counts as 204 MiB, so it fits. At about 116,000 listings it would not, and every search would be a cold one |
 | A new connection pays a one-time decode cost | Use a long-lived pool. Report **cold and warm latency separately**, never just warm |
 | Storage is a whole-index blob; every write rewrites it | Load all rows, *then* `CREATE INDEX`. Never insert row-by-row into an indexed table |
 | Build is single-threaded | Index builds take minutes. Record the time in the eval report |
