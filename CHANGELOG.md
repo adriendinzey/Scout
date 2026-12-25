@@ -7,6 +7,18 @@ Notable changes to Scout. Format loosely follows
 
 ### Added
 
+- The eval set: 75 queries in `eval/queries/queries.toml`, each with the filters it
+  should parse to, the asks that must be reported as unsupported, and a reference
+  phrase to rank by. Claude drafted them, and no person has reviewed them yet. `scout eval check` compares the set with the loaded database
+  and fails on a name it does not hold.
+- `scout eval label`, which shows the nearest listings that match a query's expected
+  filters, found by exact search, and records whether each is a good answer. The
+  judge sees neither rank nor distance. Every answer is saved as it is given, "not
+  relevant" is recorded as well as "relevant", and a label file is refused once the
+  query's wording or the snapshot has changed.
+- `Retriever.search_exact`: the true nearest listings for a filter set, by reading
+  every row. It raises rather than answer from an index, and is the reference recall
+  will be measured against.
 - Project skeleton: `uv` project targeting Python 3.12, ruff, mypy (strict on
   `src/`), and pytest with unit/integration separation.
 - Docker Compose PostgreSQL 17 image carrying **Brindle** (pinned to

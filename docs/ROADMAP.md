@@ -65,11 +65,13 @@ not be satisfied.
 *Exit: answers cite only fetched listings and reviews, and contain no personal
 names.*
 
-## M5: Evaluation ⬜
+## M5: Evaluation 🚧
 The numbers. Parse accuracy, retrieval quality against pgvector and exact search,
 how the agent actually behaves, including tool calls per query and how runs end,
 and whether letting the model choose tools beats the hardcoded path on quality,
-latency and dollars.
+latency and dollars. **In:** the 75 queries with their expected filters, exact
+search as the reference, and `scout eval check` and `scout eval label`. **Not in:**
+any relevance label, any metric, and the report.
 *Exit: one command produces the full report from a single run, in both modes.*
 
 ## M6: Stretch ⬜
