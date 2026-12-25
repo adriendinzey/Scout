@@ -34,8 +34,6 @@ from scout.llm.fake_backend import FakeBackend, json_turn
 from scout.llm.usage import UsageAccumulator
 from scout.retrieval.filters import Filters
 from scout.retrieval.vocabulary import LOOKUP_FIELDS
-from scout.retrieval.filters import Filters
-from scout.retrieval.vocabulary import LOOKUP_FIELDS
 from scout.tools.search import MAX_SEARCH_LIMIT
 from tests.integration.test_graph_end_to_end import (
     CANDIDATE_POOL,
