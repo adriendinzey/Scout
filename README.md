@@ -122,9 +122,9 @@ These steps work today:
 #    The first build compiles Brindle from source and takes a few minutes.
 docker compose up -d --wait
 
-# 2. Python environment. Adding --all-extras pulls in torch for the embedder,
-#    but the embedder is not built yet, so you do not need it here.
-uv sync
+# 2. Python environment. The extras pull in torch, which embedding (step 8) and
+#    `scout ask` need. A plain `uv sync` is enough for the other steps.
+uv sync --all-extras
 cp .env.example .env      # This ships SCOUT_LLM_BACKEND=fake and an empty key,
                           # so a fresh copy cannot spend money.
 
@@ -148,9 +148,8 @@ uv run scout data amenities --report
 #    builds every document; `scout data docs` rebuilds them on demand.
 uv run scout data show-doc 1
 
-# 8. Embed every listing. Needs the optional `embed` extra (it pulls torch):
-#    `uv sync --all-extras`. About 30 minutes on 8 CPU cores; interrupt it and
-#    run it again to resume.
+# 8. Embed every listing. Needs the extras from step 2. About 30 minutes on
+#    8 CPU cores; interrupt it and run it again to resume.
 uv run scout data embed
 
 # 9. Build the Brindle index and the pgvector baseline. About 6 minutes:
