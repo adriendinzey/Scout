@@ -23,6 +23,7 @@ import operator
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import date
 from functools import cached_property
 from typing import Annotated, Any, Literal, Required, Self, TypedDict
 
@@ -33,6 +34,7 @@ from scout.graph.relaxation import AppliedRelaxation
 from scout.llm.backend import LlmBackend, ToolDefinition
 from scout.llm.usage import UsageAccumulator
 from scout.retrieval.filters import Filters
+from scout.retrieval.ranking import RankedListing
 from scout.retrieval.search import Attempt, Candidate, SearchResult
 from scout.retrieval.vocabulary import LOOKUP_FIELDS, NamedFilters
 from scout.tools import ListingSource, ResultSummary, ToolErrorCode, ToolOutcome, tool_specs
@@ -189,6 +191,65 @@ def _at_least_as_strict(name: str, used: Filters, asked: Filters) -> bool:
     if name.startswith("max_"):
         return bool(applied <= wanted)
     return bool(applied == wanted)
+
+
+#: Why a reason the model wrote was thrown away: it cites nothing, it cites another
+#: listing's documents, it rests on or quotes words that were not sent, it names a
+#: price, it holds a link or an address, or it is about a listing nobody sent.
+ReasonDropped = Literal[
+    "uncited", "another_listing", "not_in_the_source", "price", "link", "unknown_listing"
+]
+
+#: Why an answer has none of the model's reasons. ``cost_ceiling`` and ``no_time`` are
+#: calls that were not made. The rest are calls that gave nothing that could be used.
+NoReasons = Literal[
+    "cost_ceiling", "no_time", "timed_out", "refused", "cut_short", "unreadable", "call_failed"
+]
+
+
+@dataclass(frozen=True, slots=True)
+class GuestQuote:
+    """Words from one guest review, exactly as the scrubbed review has them."""
+
+    text: str
+    written: date
+
+
+@dataclass(frozen=True, slots=True)
+class Recommendation:
+    """One listing the answer puts forward, and why."""
+
+    listing: RankedListing
+    #: What it costs, in the terms the guest asked in. Written by code.
+    price: str
+    #: The model's words, checked. ``None`` when it wrote none, or none that could stay.
+    reason: str | None
+    #: What the reason rests on: guests' words, and stored facts as they were sent.
+    quotes: tuple[GuestQuote, ...]
+    facts: tuple[str, ...]
+    #: Why there is no reason, when the model wrote one.
+    dropped: ReasonDropped | None
+    #: Whether there was any review to quote. False is worth saying.
+    has_reviews: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Answer:
+    """What a run tells the guest. Code writes all of it but the reasons.
+
+    Not safe to post: titles, guests' words and the model's are all in it
+    (`docs/DATA.md` § 4).
+    """
+
+    #: Whole sentences from the record: how the budget was read, what kind of places
+    #: were found, or that nothing was.
+    opening: tuple[str, ...]
+    #: Best first. Empty when nothing was found.
+    recommendations: tuple[Recommendation, ...]
+    #: Set when code wrote the whole answer although there were listings.
+    no_reasons: NoReasons | None = None
+    #: Every reason thrown away, those for listings not recommended included.
+    dropped: tuple[ReasonDropped, ...] = ()
 
 
 class ScoutState(TypedDict, total=False):

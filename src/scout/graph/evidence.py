@@ -21,10 +21,10 @@ from scout.retrieval.filters import Filters
 from scout.retrieval.ranking import RankedListing, rank_listings
 from scout.retrieval.search import Candidate, Measurement, RetrievalError
 from scout.tools.base import ListingSource
-from scout.tools.detail import ReviewExcerpt, fetch_reviews
+from scout.tools.detail import ReviewExcerpt, fetch_listing, fetch_reviews
 
-#: Reviews an answer may quote for one listing. Three excerpts of at most 500
-#: characters, for five listings, is around two thousand tokens.
+#: Reviews an answer may quote for one listing, each an excerpt of at most 500
+#: characters.
 REVIEWS_PER_LISTING: Final = 3
 
 
@@ -48,6 +48,9 @@ class Evidence:
     #: which is not a reason to leave the listing out, nor proof that nobody
     #: reviewed it: the candidate's `number_of_reviews` says that.
     reviews: tuple[ReviewExcerpt, ...]
+    #: Those of the amenities asked about that the listing's own list holds, by the
+    #: name that was asked. Never the host's spelling, which can be free text.
+    amenities: tuple[str, ...] = ()
 
 
 def rank_candidates(
@@ -75,19 +78,24 @@ def rank_candidates(
 
 
 def fetch_evidence(
-    listings: Iterable[RankedListing], *, source: ListingSource
+    listings: Iterable[RankedListing], *, source: ListingSource, amenities: Sequence[str] = ()
 ) -> tuple[Evidence, ...]:
     """The newest reviews of each listing, at most `REVIEWS_PER_LISTING`, in the order given.
 
     Reads each listing's reviews in turn, so pass the few an answer will
-    consider rather than a whole ranking.
+    consider rather than a whole ranking. ``amenities`` are the ones to look for in
+    each listing's own list. With none, that list is not read.
 
     Raises:
         RetrievalError: if the reviews could not be read, or a listing is no
             longer there. Never a listing shown as having no reviews.
     """
     return tuple(
-        Evidence(listing=listing, reviews=_reviews(listing.candidate.id, source))
+        Evidence(
+            listing=listing,
+            reviews=_reviews(listing.candidate.id, source),
+            amenities=_listed(listing.candidate.id, amenities, source) if amenities else (),
+        )
         for listing in listings
     )
 
@@ -95,8 +103,27 @@ def fetch_evidence(
 def _reviews(listing_id: int, source: ListingSource) -> tuple[ReviewExcerpt, ...]:
     result = fetch_reviews(listing_id, REVIEWS_PER_LISTING, source)
     if result is None:
-        raise RetrievalError(
-            f"listing {listing_id} was ranked and is no longer in the database; the data was "
-            f"reloaded under a running process, so run the query again"
-        )
+        raise _gone(listing_id)
     return result.reviews
+
+
+def _listed(listing_id: int, wanted: Sequence[str], source: ListingSource) -> tuple[str, ...]:
+    """Which of ``wanted`` the listing says it has, matched as an amenity filter matches.
+
+    "Free driveway parking on premises - 20 spaces" and "Free parking on premises" are
+    one amenity to a filter, through the column both spellings map to, so they are one
+    here.
+    """
+    detail = fetch_listing(listing_id, source)
+    if detail is None:
+        raise _gone(listing_id)
+    columns = source.lookups.indexed_amenities
+    held = {columns.get(name, name) for name in detail.amenities}
+    return tuple(name for name in wanted if columns.get(name, name) in held)
+
+
+def _gone(listing_id: int) -> RetrievalError:
+    return RetrievalError(
+        f"listing {listing_id} was ranked and is no longer in the database; the data was "
+        f"reloaded under a running process, so run the query again"
+    )

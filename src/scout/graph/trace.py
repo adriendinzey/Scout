@@ -34,8 +34,17 @@ from typing import Any, Final, Literal
 
 from scout import __version__
 from scout.config import SearchMode
-from scout.graph.parse import Grounding
-from scout.graph.state import RunResult, ToolCall, ToolRefusal, is_thin, searched_one_text
+from scout.graph.parse import ROOM_TYPE_OF_HOME, Grounding
+from scout.graph.state import (
+    Answer,
+    NoReasons,
+    Recommendation,
+    RunResult,
+    ToolCall,
+    ToolRefusal,
+    is_thin,
+    searched_one_text,
+)
 from scout.llm.usage import UsageAccumulator
 from scout.retrieval.filters import Filters
 from scout.retrieval.search import Attempt, BranchRun, Candidate
@@ -65,6 +74,10 @@ OMITTED_CANDIDATE_FIELDS: Final = frozenset({"latitude", "longitude"})
 REDACTED_NAME: Final = "(name removed)"
 REDACTED_EXPLANATION: Final = "(explanation removed)"
 REDACTED_SEARCH: Final = "(search text removed)"
+#: What it shows in place of a reason and of a guest's words. A reason is the model's,
+#: written after reading reviews, and a review is a stranger's.
+REDACTED_REASON: Final = "(reason removed)"
+REDACTED_QUOTE: Final = "(guest's words removed)"
 
 _LABEL_WIDTH: Final = 13
 _DOLLAR_PLACES: Final = 5
@@ -221,6 +234,100 @@ def _constrained(filters: Filters, names: LookupNames, *, redact: bool) -> dict[
         point = "(point removed)" if redact else f"{near.latitude:.4f},{near.longitude:.4f}"
         found["near"] = f"{point} within {_number(near.radius_km)} km"
     return found
+
+
+# --- The answer ----------------------------------------------------------------
+
+#: Why there are no reasons, as "... because" is followed.
+_NO_REASONS: Final[Mapping[NoReasons, str]] = {
+    "cost_ceiling": "the query had reached the most it may cost",
+    "no_time": "too little of the query's time was left",
+    "timed_out": "the model did not answer in time",
+    "refused": "the model declined to answer",
+    "cut_short": "the model's reply was cut short",
+    "unreadable": "the model's reply could not be read",
+    "call_failed": "the call to the model failed",
+}
+
+_RANK_INDENT: Final = " " * 5
+
+
+def render_answer(answer: Answer, *, redact: bool = False) -> str:
+    """The answer as a guest reads it.
+
+    ``redact`` leaves out listings' names, the reasons and guests' words, for the same
+    reason :func:`render_trace` does. What is left is facts any filter can test.
+    """
+    said = [*answer.opening]
+    if answer.no_reasons is not None:
+        said.append(
+            f"I could not write reasons for these, because {_NO_REASONS[answer.no_reasons]}. "
+            f"They are the best matches in the order they ranked."
+        )
+    lines = _labelled("Answer:", " ".join(said))
+    for number, item in enumerate(answer.recommendations, start=1):
+        lines += ["", *_render_recommendation(number, item, answer, redact=redact)]
+    return "\n".join(_printable(line) for line in lines)
+
+
+def _render_recommendation(
+    number: int, item: Recommendation, answer: Answer, *, redact: bool
+) -> list[str]:
+    """A listing's name, what code knows about it, and the reason with what backs it."""
+    listing = item.listing.candidate
+    name = REDACTED_NAME if redact else _fit(listing.name, WIDTH - len(_RANK_INDENT))
+    lines = [f"{number:>3}  {name}", *_joined([item.price, *_about(listing)], _RANK_INDENT)]
+    if not item.listing.meets_request:
+        lines += _indented("It does not meet every filter in your request.")
+    if item.reason is not None:
+        lines += _indented(REDACTED_REASON if redact else item.reason)
+    elif item.dropped is not None:
+        lines += _indented("No reason: the one written could not be checked against the listing.")
+    elif answer.no_reasons is None:
+        lines += _indented(
+            "No reason was written. It is first because it is a whole place that meets every "
+            "filter in your request."
+        )
+    for quote in item.quotes:
+        words = REDACTED_QUOTE if redact else f"“{quote.text}”"
+        lines += _indented(f"Guest, {quote.written:%B %Y}: {words}", more="  ")
+    if item.facts:
+        lines += _indented(f"Stored facts: {' '.join(item.facts)}", more="  ")
+    if not item.has_reviews:
+        lines += _indented("It has no guest reviews to quote.")
+    return lines
+
+
+def _about(listing: Candidate) -> list[str]:
+    """What a guest has to know before reading on, a phrase each.
+
+    A minimum stay is always given above one night, because a trip shorter than it
+    cannot be booked, and what kind of place it is comes first.
+    """
+    whole = listing.room_type == ROOM_TYPE_OF_HOME["flat_or_house"]
+    about = [
+        "whole place" if whole else f"{listing.room_type.lower()}, not the whole place",
+        listing.neighbourhood,
+        f"sleeps {listing.accommodates}",
+    ]
+    if listing.bedrooms is not None:
+        # A room's count is often the whole home's, so it is only what the listing states.
+        stated = " stated" if not whole and listing.bedrooms > 1 else ""
+        about.append(_plural(listing.bedrooms, "bedroom") + stated)
+    about.append(_rated(listing))
+    if listing.minimum_nights > 1:
+        about.append(f"minimum stay {listing.minimum_nights} nights")
+    return about
+
+
+def _indented(text: str, *, more: str = "") -> list[str]:
+    return textwrap.wrap(
+        text,
+        width=WIDTH,
+        initial_indent=_RANK_INDENT + more,
+        subsequent_indent=_RANK_INDENT + more,
+        break_on_hyphens=False,
+    )
 
 
 # --- The steps -----------------------------------------------------------------
@@ -687,26 +794,33 @@ def _render_candidate(rank: int, candidate: Candidate, *, redact: bool) -> list[
     ]
     if candidate.bedrooms is not None:
         details.append(_plural(candidate.bedrooms, "bedroom"))
+    details += [_rated(candidate), candidate.room_type, candidate.neighbourhood]
+    return [
+        head + (REDACTED_NAME if redact else _fit(candidate.name, WIDTH - _NAME_COLUMN)),
+        *_joined(details, " " * _NAME_COLUMN),
+    ]
+
+
+def _rated(candidate: Candidate) -> str:
     reviews = _plural(candidate.number_of_reviews, "review")
     if candidate.rating is not None:
-        details.append(f"{candidate.rating:.2f} from {reviews}")
-    elif candidate.number_of_reviews:
-        details.append(f"unrated, {reviews}")
-    else:
-        details.append("no reviews")
-    details += [candidate.room_type, candidate.neighbourhood]
-    # Wrapped between details, never inside one: a no-break space holds
-    # "Richmond upon Thames" together, and goes back to a space once wrapped.
+        return f"{candidate.rating:.2f} from {reviews}"
+    return f"unrated, {reviews}" if candidate.number_of_reviews else "no reviews"
+
+
+def _joined(details: list[str], indent: str) -> list[str]:
+    """``details`` on as few lines as they fit, broken between them and never inside one.
+
+    A no-break space holds "Richmond upon Thames" together, and goes back to a space
+    once wrapped.
+    """
     wrapped = textwrap.wrap(
         " · ".join(detail.replace(" ", _NO_BREAK) for detail in details),
         width=WIDTH,
-        initial_indent=" " * _NAME_COLUMN,
-        subsequent_indent=" " * _NAME_COLUMN,
+        initial_indent=indent,
+        subsequent_indent=indent,
     )
-    return [
-        head + (REDACTED_NAME if redact else _fit(candidate.name, WIDTH - _NAME_COLUMN)),
-        *(line.replace(_NO_BREAK, " ") for line in wrapped),
-    ]
+    return [line.replace(_NO_BREAK, " ") for line in wrapped]
 
 
 def _render_totals(run: RunResult) -> list[str]:
