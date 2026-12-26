@@ -183,18 +183,19 @@ def test_every_search_result_says_which_of_the_request_s_filters_it_let_go() -> 
     """On its first real run the agent searched without a filter and then denied it."""
     asked = replace(PARSED, filters=PARSED.filters.model_copy(update={"min_rating": 4.5}))
     kept, dropped = search(min_rating=4.5), search()
+    # Loosened first, so that comparing with the search before cannot pass for it.
     backend = FakeBackend(
         [
-            calls_turn(("count_matches", ASKED), ("search_listings", kept)),
-            calls_turn(("search_listings", dropped), ("search_listings", dropped)),
+            calls_turn(("count_matches", ASKED), ("search_listings", dropped)),
+            calls_turn(("search_listings", kept), ("search_listings", dropped)),
             text_turn(CLOSING),
         ]
     )
 
     run(backend, FakeListings(search_candidates=[candidate(1)], reads=counts(1)), parsed=asked)
 
-    counted, as_asked = (json.loads(block.content) for block in results_sent(backend.calls[1]))
-    loosened, repeated = (json.loads(block.content) for block in results_sent(backend.calls[2]))
+    counted, loosened = (json.loads(block.content) for block in results_sent(backend.calls[1]))
+    as_asked, repeated = (json.loads(block.content) for block in results_sent(backend.calls[2]))
     assert "loosened_from_request" not in counted
     assert as_asked["loosened_from_request"] == []
     assert loosened["loosened_from_request"] == ["min_rating"]

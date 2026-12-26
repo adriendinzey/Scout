@@ -12,7 +12,7 @@ A query looks like this:
 
 Scout turns that into structured filters plus a semantic query, and hands both to an agent with five tools over a filter-aware vector index. The agent chooses what to do next. It can count how many listings match before spending a search, look up the median price in a neighbourhood before moving a price ceiling, search, read a listing, or pull its reviews. The design constrains the agent in code rather than in the prompt, through a tool-call budget, a search budget, a cost ceiling, and a floor on group size that it cannot cross. A last step, not built yet, will write a short answer that cites the listings and guest reviews used, and states what could not be satisfied.
 
-> **Status: `scout ask` runs the agent. It has run once on the real model, its summary of that run was partly wrong, and nothing writes an answer yet.** The model parses the request, then chooses which tool to call, inside limits the code enforces, and `scout ask` prints every step, why it stopped, what it cost and the listings it found. `--mode fixed` runs the hardcoded baseline instead. The [first real run](#the-first-real-run) says what the agent got right and wrong. There is no Answer node, so a run ends with a list of listings and not with a written recommendation. The [What works today](#what-works-today) section lists everything that is built. Nothing else in this README is claimed as working, and the [Evaluation](#evaluation) section stays empty until the numbers come from a real run. Milestones are tracked in [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status: `scout ask` runs the agent. It has run twice on the real model, its summary of the first run was partly wrong, and nothing writes an answer yet.** The model parses the request, then chooses which tool to call, inside limits the code enforces, and `scout ask` prints every step, why it stopped, what it cost and the listings it found. `--mode fixed` runs the hardcoded baseline instead. The [first real runs](#the-first-real-runs) show what the agent got right and wrong. There is no Answer node, so a run ends with a list of listings and not with a written recommendation. The [What works today](#what-works-today) section lists everything that is built. Nothing else in this README is claimed as working, and the [Evaluation](#evaluation) section stays empty until the numbers come from a real run. Milestones are tracked in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ---
 
@@ -38,7 +38,7 @@ This is the state of `main` on 2026-12-26. Anything that is not ticked here is a
 | The search path both modes share. It embeds the semantic query, runs one filtered vector search per disjunction branch on a long-lived connection pool with `brindle.ef_search` set inside each search's transaction, merges by distance, and records each attempt: the filters, every branch's real row count and latency, and every condition applied after the scan. A database error raises and is never reported as no results, no single statement may outlast the query's time budget, a search refuses a table without the Brindle index (checked again on every attempt, under a lock), and each attempt records whether it ran cold. A filter bound on a `float4` column no longer drops the listings exactly on it: "rating 4.7 or above" had been missing all 577 London listings rated 4.70 | ✅ Both modes call it, through the `search_listings` tool. On the London index every filter it pushes down showed as `Index Cond`, including on a search matching 11 listings. Over three runs the first search took 227, 249 and 284 ms in the database and its warm repeat 7 ms. When the index returns fewer listings than asked for, every listing is checked, so a short result is all that match. On London the index alone found 4 of 8 on average for one strict filter, and the check found all 8 in about 60 ms ([details](docs/ARCHITECTURE.md#4-retrieval)). These are recorded runs, not the evaluation | `tests/unit/test_retrieve.py`, `test_pool.py`, `test_filters_to_sql.py`, `tests/integration/test_retrieve.py` |
 | The LangGraph wiring and `scout ask`. One explicit `StateGraph` for each mode, `START → parse → agent → END` and `START → parse → retrieve → check`, which loosens a filter and searches again or ends, with no prebuilt agent helper anywhere. `--mode` picks one, and `--no-relax` narrows fixed mode to a single search. The trace shows every tool call with what it changed from the request, what came back and how long it took, then why the run stopped in plain words, which of the request's filters the listings may not meet, and what Parse and the agent each cost. It also says when a result is weaker than it looks: listings excluded for a missing value, a search that stopped at its limit, or an index that fell short, after which every listing was checked. `--json` prints a documented, versioned shape, and `scout graph --mermaid` the diagrams below. A graph that does not end when it should is an error, never a short result. A run that cannot complete exits non-zero with the reason, and an empty result exits 0, because it is a result | ✅ On 2026-12-25 one over-constrained request ran in both modes on the London index through the unmodified command, **with every model answer written by a script**, so what it shows is the tools, the index and the trace, not the model's choices. It asked for five things that no listing meets together. The baseline took 17 tool calls and 0.9 to 1.4 s over several runs. In it, a search returned none of the 2 listings an exact count had just found, and the trace says so. The older runs with the real Parse call came before the modes: on 2026-12-03 five queries ran on the London index for $0.0011 in total, and a one-off check of the 425 candidates found none that broke the price, guest-count, bedroom or neighbourhood filter Parse had set. Each command is a new process, so its first search runs cold, and about 5 s of startup loads the embedding model first, at about 1 GB peak RSS. "Instant book" matches nothing, because the snapshot publishes no `instant_bookable` values. These are recorded runs, not the evaluation | `tests/unit/test_graph_build.py`, `test_trace.py`, `test_cli_ask.py`, `tests/integration/test_modes.py`, `test_graph_end_to_end.py` |
 | The five tools the agent chooses between: `search_listings`, `count_matches`, `field_stats`, `get_listing` and `get_reviews`. Each validates its arguments against a Pydantic model whose JSON schema is generated, not written, and takes filters by name in the vocabulary Parse uses. A mistake the model can correct, such as an invented neighbourhood, a field off `field_stats`' allowlist or a filter set that fits fewer guests than the request, comes back as a structured refusal with a closed set of codes. A database failure raises, and is never an empty result. `count_matches` counts exactly what a search with the same filters would rank, review text goes through the same scrubber as the embedding, and a listing's host-written description is not shown | ✅ Both modes call them. On the London index, for four filter sets including a disjunction past the fan-out cap, `count_matches` returned exactly the number of listings the search's own statements match when run with no limit (955, 41,975, 15,076 and 3,376). Over two runs, the first count took 71 and 813 ms, and every later one 40 to 45 ms. The index alone returned 15 of the 20 rows that capped search asked for while 15,076 match, which is why a search that comes back short now checks every listing. The five tool definitions come to about 12,300 characters. These are recorded runs, not the evaluation | `tests/unit/test_tool_inputs.py`, `test_tool_schemas.py`, `test_tool_results.py`, `tests/integration/test_tools.py` |
-| The agent loop and the limits it runs inside. A hand-written tool-use conversation in which the model picks the next tool, and pure functions decide what it may do: 10 tool calls, 4 searches, a cost ceiling and a wall clock that both include Parse, and no identical call run twice. Whichever way a run ends, it hands on every listing found, the reason it stopped, and which of the request's filters those listings may not meet. A failing database or API raises instead, unless it looks like the clock running out | ✅ Tested with a scripted model, and against a real database made of synthetic rows. Each limit was removed in turn and a test failed each time. `scout ask` runs it by default. It has run [once on the real model](#the-first-real-run), and stopped by itself inside every limit | `tests/unit/test_agent_limits.py`, `test_agent_loop.py`, `tests/integration/test_tools.py` |
+| The agent loop and the limits it runs inside. A hand-written tool-use conversation in which the model picks the next tool, and pure functions decide what it may do: 10 tool calls, 4 searches, a cost ceiling and a wall clock that both include Parse, and no identical call run twice. Whichever way a run ends, it hands on every listing found, the reason it stopped, and which of the request's filters those listings may not meet. A failing database or API raises instead, unless it looks like the clock running out | ✅ Tested with a scripted model, and against a real database made of synthetic rows. Each limit was removed in turn and a test failed each time. `scout ask` runs it by default. It has run [twice on the real model](#the-first-real-runs), and stopped by itself inside every limit both times | `tests/unit/test_agent_limits.py`, `test_agent_loop.py`, `tests/integration/test_tools.py` |
 | The hardcoded baseline the agent is measured against. It searches, and while fewer than five listings come back it loosens one filter by rule and searches again, at most three times. It calls the same tools as the agent, never loosens the group size, never loosens the same constraint twice running (each amenity is one), and records what it changed, from what and to what. It runs on the agent's clock, and however it ends it hands on every listing found, why it stopped, and which of the request's filters those listings may not meet. No model is called after Parse | ✅ `scout ask --mode fixed` runs it | `tests/unit/test_relaxation_rules.py`, `test_fixed_mode.py`, `tests/integration/test_fixed_mode.py` |
 | The run store, `scout trace`, `scout runs`, and the per-run cost that gets persisted and printed | ⬜ M3.5 | Nothing yet |
 | Ranking, and the reviews an answer may quote. Every listing a run found, from however many searches, is measured against the request itself and put in one order: listings that meet the request's filters, then the closer, then the better rated, with a rating weighed by how many reviews it rests on. Up to three of each listing's newest reviews come with it, after the best-effort name scrubber. A failed read raises and is never a shorter list. No model is involved | ✅ Nothing calls it yet: the Answer node will. On the London index, a search for four guests under £60 followed by one with no ceiling gathered 200 listings, and the five closest all broke the ceiling or had no price. The ranking put the 100 that met it first. This is a recorded run, not the evaluation, which has yet to say whether the order helps | `tests/unit/test_ranking.py`, `test_evidence.py`, `tests/integration/test_tools.py` |
@@ -56,7 +56,7 @@ That makes the central question measurable. Does pushing the predicate into the 
 
 ## The agent loop
 
-> `scout ask` runs this. The five tools, the loop and every limit below are tested with a scripted model. The agent has [run once](#the-first-real-run) on the real one. Nothing writes an answer yet.
+> `scout ask` runs this. The five tools, the loop and every limit below are tested with a scripted model. The agent has [run twice](#the-first-real-runs) on the real one. Nothing writes an answer yet.
 
 What makes this agentic is not that an LLM is involved, but that the model chooses the next action while the code decides what is permissible. This is a sketch of what happens **inside the `agent` node**, drawn by hand:
 
@@ -117,27 +117,61 @@ graph TD;
 
 Both modes share the tools, the 20-row cap on a search, the group-size floor, the clock and the shape of the record. What differs is the decision, and the budgets: the baseline is exempt from the 10-tool-call budget, the search budget and the cost ceiling, and on a thin request its counts alone have a median of 10. By default it gets the same 4 searches as the agent. If `fixed` wins on quality and costs less, then this README will say so.
 
-### The first real run
+### The first real runs
 
-On 2026-12-25 each mode ran once on the London index, with the same request: *"3-bed in Hackney under £60 a night, 5-star, good for working remotely"*. One request says nothing about which mode is better. It does show what works and what does not.
+This is the agent on the real model and the real London index, on 2026-12-26. It is the output of `scout ask --redact`, which leaves out what the agent wrote after reading listing titles. The eight listings are cut as well, because this repository holds no listing data.
 
-| | Agent | Fixed |
-|---|---|---|
-| Steps | 6 tool calls, 2 of them searches | 11 tool calls, 3 of them searches |
-| Ended | The model decided it was done | The last search found at least 5 |
-| Kept to Hackney | Yes | No |
-| Time | 13.1 s | 2.2 s |
-| Cost | $0.00329 for 6 model calls | $0.00016 for 1 |
+```
+Query:       3-bed in Hackney under £60 a night, 5-star, good for working remotely
+Mode:        agent (Claude chooses each step)
+Parsed:      neighbourhoods=[Hackney], max_price=£60, min_bedrooms=3, min_rating=5
+Search text: "good for working remotely"
+Suggested:   Dedicated workspace. Hinted at and not asked for, so not required
 
-The loop did what it was built to do. When its first search found nothing, the agent counted three looser versions of the request, searched again without the rating, and looked up what well-rated places of that size cost. The code's own line correctly said that the rating might not be met.
+ #  Tool             Filters, compared with the request               Came back                 Took
+ 1  count_matches    as asked                                         1 match                 244 ms
+ 2  count_matches    without min_rating                               8 matches                43 ms
+ 3  search_listings  as asked                                         1 listing               869 ms
+                     cold: the first search on this connection, which loads the index
+                     the index found only 0, so every searchable listing was checked, which found
+                       all 1
+                     leaves out listings that do not state their bedrooms, price or rating
+ 4  search_listings  without min_rating                               8 listings (limit)      221 ms
+                     the index found only 7, so every searchable listing was checked, which found
+                       the closest 8
+                     leaves out listings that do not state their bedrooms or price
+ 5  count_matches    plus amenities [Dedicated workspace], without    3 matches                41 ms
+                     min_rating
 
-The agent's summary was wrong in three ways, each checked against exact counts afterwards:
+Stopped:     the agent decided it was done (finished)
+Searched:    each compared with the request, not with the search before
+             step 3, as asked: 1 listing
+             step 4, without min_rating: 8 listings (limit)
+Agent says:  (explanation removed)
+Results:     8 listings, closest first. A search stopped at its limit of 8, so more may match.
+Not met:     min_rating=5. The search loosened these, so some listings here may not meet them
 
-- **It said no listing met the request, and one did.** The index missed it, and the agent never counted the request as asked, which would have shown that. The fixed path did count, and its trace flagged the miss, but it then gave up Hackney. *Fixed since:* when the index returns fewer listings than asked for, the search now checks every listing ([details](docs/ARCHITECTURE.md#4-retrieval)).
-- **It said it had not loosened the rating.** It had, in its second search. *Changed since:* code now writes what each search changed, and each search result tells the agent which of the request's filters it let go.
-- **It said Scout cannot filter on a workspace.** It can. *Changed since:* the agent is told which amenities a request hints at.
+Took:        9.7 s: parse 1.7 s, 5 tool calls 1.4 s (2 of them searches), and the rest waiting for
+             the agent to choose
+Cost:        $0.00296 for 5 model calls: 1 to parse ($0.00073), 4 by the agent ($0.00223)
+Tokens:      5,601 input, 11,595 written to the cache, 19,983 read from the cache, 1,501 output
+Startup:     6.5 s before that, loading the embedding model and connecting to the database
+```
 
-Parse was also not consistent: it read "5-star" as a rating of at least 4.5 in one run and 5 in the other. A trace goes here once these are fixed. Until then, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#what-scout-ask-prints) has an invented one that shows the layout.
+The request is hard on purpose: one listing in 92,633 meets it. The agent counted before it searched, saw that the rating excluded seven of the eight that met everything else, and dropped only that filter. In its own words, removed above, it said that one listing met everything, that dropping the rating gave eight, and that three of those had a workspace. Each of those was checked against exact counts and was true.
+
+The index by itself missed that one listing. Checking every listing found it ([why](docs/ARCHITECTURE.md#4-retrieval)).
+
+**The run before this one went wrong**, on the same request the day before. The agent said that no listing met the request when one did, that it had not loosened the rating when it had, and that Scout cannot filter on a workspace when it can. Three things changed in between: a search that comes back short checks every listing, each search result tells the agent which of the request's filters it let go, and the agent is told which amenities a request hints at. One good run does not show that this holds. The evaluation has to.
+
+| Same request, one run each | Agent, 2026-12-25 | Agent, 2026-12-26 | Fixed, 2026-12-25 |
+|---|---|---|---|
+| Tool calls, and searches among them | 6, 2 | 5, 2 | 11, 3 |
+| Kept to Hackney | Yes | Yes | No |
+| Time | 13.1 s | 9.7 s | 2.2 s |
+| Cost | $0.00329 | $0.00296 | $0.00016 |
+
+Fixed mode has not run on the real model since the search changed. Parse is not consistent either: over these runs it read "5-star" as a rating of at least 4.5 once and 5 twice.
 
 ## What it costs to run
 
@@ -154,7 +188,7 @@ Four measures keep that cost down, and three of them are already implemented:
 
 Parse and the agent, and the answer when it is built, default to Claude Haiku 5.5, at $0.10 per million input tokens and $0.50 per million output tokens (prices checked 2026-12-01). A call whose prompt is over 100,000 tokens is billed at five times those rates, and Scout prices it that way, though Parse's prompt is about 5% of that length. Haiku 5.5 thinks before it answers unless it is told not to, and its thinking is billed as output, so Parse asks it for `low` effort. The agent, which has to reason about what to loosen, asks for `medium`.
 
-Parse's five real searches cost $0.0011 in total. The prompt and the answer have grown since, and one parse on 2026-12-24 that read nothing from the cache cost $0.0009. The agent's one real query cost $0.00329, Parse included. `scout ask` prints the cost of every run, with Parse's share apart from the agent's. The real figure for each mode comes from the evaluation run.
+Parse's five real searches cost $0.0011 in total. The prompt and the answer have grown since, and one parse on 2026-12-24 that read nothing from the cache cost $0.0009. The agent's two real queries cost $0.00329 and $0.00296, Parse included. `scout ask` prints the cost of every run, with Parse's share apart from the agent's. The real figure for each mode comes from the evaluation run.
 
 A Claude Pro or Max subscription does not grant API access, because that is a separate product. Scout needs API credits.
 

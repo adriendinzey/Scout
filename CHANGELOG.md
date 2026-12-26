@@ -337,8 +337,8 @@ Notable changes to Scout. Format loosely follows
   query's time about used up. Tool calls are recorded in one
   shape for both search modes: validated arguments, results as numbers, and the
   kind of any mistake, never its text. It is tested with a scripted model, and
-  has run once on the real one, where its closing summary was partly wrong (README,
-  "The first real run").
+  has run twice on the real one. Its closing summary was partly wrong the first time
+  (README, "The first real runs").
 - The hardcoded baseline the agent will be measured against. It searches, and while a search returns fewer than
   `SCOUT_THIN_RESULT_THRESHOLD` listings it counts what each permitted
   relaxation would match, applies the one that opens up the most, and searches

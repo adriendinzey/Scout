@@ -54,9 +54,9 @@ fence it are enforced in code rather than stated in the prompt. The hardcoded
 search-then-relax path stays behind `--mode fixed` as the baseline it gets
 measured against. **In:** the tools, the loop and its limits, the baseline, and both
 behind `scout ask` with a trace that shows every step. On 2026-12-25 an
-over-constrained query ran once in each mode on the London index with the real
-model. **Not met yet:** the exit below asks for a stated reason, and the agent said it
-had not changed the filter that it had (README, "The first real run").
+over-constrained query ran once in each mode on the London index with the real model,
+and the agent denied changing a filter that it had changed. On 2026-12-26 it ran again
+and did what the exit below asks for (README, "The first real runs").
 *Exit: an over-constrained query shows the agent checking counts, changing its
 filters for a stated reason, and ending with results. `--mode fixed` still runs.*
 
