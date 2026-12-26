@@ -374,7 +374,7 @@ def check_line(
     What this cannot check is whether the passage supports the claim. It shows the
     passage instead, so that the reader can.
     """
-    if not line.text or not line.citations:
+    if not line.citations:  # Nor has a line with no words, since a citation needs some.
         return "uncited"
     if _PRICE.search(line.text) or any(unicodedata.category(c) == "Sc" for c in line.text):
         return "price"
