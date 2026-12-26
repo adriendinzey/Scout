@@ -151,12 +151,13 @@ template scrubs first and strips markup after, so a `<br/>` still ends a
 sentence, and the display path will see the same thing.
 
 The rule for a list of names was added on 2026-12-26, after a first name that opened
-one ("the kids: Anna, Ben") was seen in a review on its way to the model. It was
-measured on another 1% sample, 22,466 reviews, drawn without regard to the earlier
-ones. There it removed 28 more words and put none back, and recall went from 96.84% to
-96.89% (four more of 9,214 mentions). The host is rarely the one who opens a list, so
-recall says little about it. Of the 28 words, 12 are the first name of at least five
-hosts or reviewers in the snapshot, and 13 are the name of none.
+one ("the kids: Anna, Ben") was seen in a review on its way to the model. With it came
+35 words that open a sentence the same way and are no name ("Luckily, Natasha was
+home"). Both were measured on another 1% sample, 22,647 reviews, which was not used to
+choose the words. Recall there went from 96.97% to 97.04% (six more of 9,045 mentions).
+The host is rarely the one who opens a list, so recall says little about it. 19 more words
+were removed: 10 are the first name of at least five hosts or reviewers in the snapshot,
+and 8 are the first name of none. 26 were put back, all of them among the 35.
 
 **What it misses**, which is the part that matters for privacy:
 
@@ -166,12 +167,16 @@ hosts or reviewers in the snapshot, and 13 are the name of none.
 - names in scripts without capital letters: Chinese, Korean, Arabic, Thai;
 - a host's name that starts a sentence with nothing person-shaped after it
   ("Paul. Great flat."), unless it is the last word of the review, where it
-  reads as a sign-off and is removed.
+  reads as a sign-off and is removed;
+- the first name of a list that opens a sentence, when a surname, an everyday
+  word or a line break stands between it and the next name ("Anna Smith, Ben
+  Jones", "Anna, June and Theo").
 
 **What it removes that it should not:** sentence-initial nouns followed by "is" or
 "and" ("Patio was", "Bedding and towels"), words in short German reviews too
-brief to be recognised as German, and businesses and places the vocabulary has
-not heard of ("Folklore", "Tooting Bec"). Each costs a word of signal in the
+brief to be recognised as German, businesses and places the vocabulary has
+not heard of ("Folklore", "Tooting Bec"), and an unfamiliar word that opens a
+sentence before a comma and a name ("Croissants, Natasha made them"). Each costs a word of signal in the
 embedding, not a privacy leak. Where the rule could favour one side, it favours
 removal. An experiment that would have cut about 110 false positives also cost
 1.4 points of recall, and it was dropped.

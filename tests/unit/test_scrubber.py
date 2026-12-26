@@ -90,13 +90,27 @@ class TestTheHostsNameIsRemoved:
             assert scrub_personal_names(review) == review
 
     def test_what_comes_before_a_name_and_a_comma_is_not_always_a_name(self) -> None:
-        assert scrub_personal_names("Lovely, Natasha helped us.") == f"Lovely, {N} helped us."
+        for opener in ("Lovely", "Luckily", "Fortunately", "Hey", "Superhost", "Regards"):
+            assert scrub_personal_names(f"{opener}, Natasha helped.") == f"{opener}, {N} helped."
         assert scrub_personal_names("Close to Victoria, Natasha said.") == (
             f"Close to Victoria, {N} said."
         )
 
-    def test_a_name_in_the_next_sentence_makes_no_list(self) -> None:
-        assert scrub_personal_names("Zorblat. Natasha was great.") == f"Zorblat. {N} was great."
+    def test_a_german_noun_before_a_comma_and_a_name_is_kept(self) -> None:
+        """German capitalizes it, so in the middle of a sentence it is no list of names."""
+        review = "Danke Natasha! Die Wohnung war ruhig und es gab Zorblat, Natasha war super."
+        assert scrub_personal_names(review) == review.replace("Natasha", N)
+
+    def test_a_place_that_opens_a_list_is_kept_everywhere(self) -> None:
+        assert scrub_personal_names("Stations: Victoria, Folklore. Ten minutes to Victoria.") == (
+            f"Stations: Victoria, {N}. Ten minutes to Victoria."
+        )
+
+    @pytest.mark.parametrize("between", [". ", ": ", "; ", ' "', " (", " - ", " (it was late!), "])
+    def test_only_what_separates_a_list_makes_one(self, between: str) -> None:
+        assert scrub_personal_names(f"Zorblat{between}Natasha helped") == (
+            f"Zorblat{between}{N} helped"
+        )
 
     def test_a_name_found_once_is_removed_everywhere(self) -> None:
         """A bare sentence-initial name is decided by the other mention."""
@@ -254,6 +268,22 @@ class TestKnownMisses:
 
     def test_a_name_that_is_also_a_month_is_missed(self) -> None:
         assert scrub_personal_names("June was a great host.") == "June was a great host."
+
+    @pytest.mark.parametrize(
+        ("review", "scrubbed"),
+        [
+            ("Anna Smith, Ben Jones and Theo.", f"Anna {N}, {N} and {N}."),
+            ("Anna, June and Theo were lovely.", f"Anna, June and {N} were lovely."),
+            ("Anna,<br/>Ben,<br/>Theo", f"Anna,<br/>Ben,<br/>{N}"),
+        ],
+    )
+    def test_the_first_name_of_some_lists_is_missed(self, review: str, scrubbed: str) -> None:
+        """A surname, an everyday word or a line break comes between it and the next name."""
+        assert scrub_personal_names(review) == scrubbed
+
+    def test_an_unfamiliar_word_before_a_comma_and_a_name_is_removed(self) -> None:
+        """The false positive of the list rule: "Anna, Ben" and this look the same."""
+        assert scrub_personal_names("Croissants, Natasha made them.") == f"{N}, {N} made them."
 
     def test_a_name_in_a_script_without_capitals_is_missed(self) -> None:
         assert scrub_personal_names("房东李明很热情") == "房东李明很热情"

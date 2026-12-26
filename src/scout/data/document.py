@@ -109,6 +109,11 @@ _NAMED_LANDMARKS: Final = frozenset({("big", "ben"), ("harry", "potter"), ("ally
 _GERMAN_PERSON_PREPOSITIONS: Final = frozenset({"mit", "von", "bei", "an", "und", "für", "&"})
 _GERMAN_MARKER_THRESHOLD: Final = 2
 
+# What stands between two names in a list: "Anna, Ben", "Anna / Ben", "Felix (5), Mia".
+# Not any punctuation, or the verb in 'Met "Natasha"' would open a list. Nothing here ends
+# a sentence, so a list written one name to a line is missed.
+_LIST_SEPARATOR: Final = re.compile(r"\s*(?:\([^().!?…:;\n<]*\)\s*)?[,/+]\s*")
+
 # A thanks a few words back turns "to Victoria" from a destination into a person.
 _THANKS: Final = frozenset({"thanks", "thank", "merci", "danke", "gracias", "grazie", "obrigado"})
 
@@ -344,15 +349,15 @@ def _name_indexes(text: str, words: Sequence[_Word]) -> set[int]:
     names |= repeated()
     # "Anna, Ben and Theo were lovely", "the kids: Felix (5), Mia": the first of a list
     # of names opens the sentence, so its capital says nothing, but the name after it
-    # does. With only a space between them it is "Met Natasha", which is not a list.
+    # does. Not a name that is also a place: "Stations: Victoria, ..." is no person.
     names |= {
         index
         for index, following in enumerate(words[1:])
         if words[index].initial
         and candidate(index)
+        and words[index].lower not in NAME_OR_PLACE
         and index + 1 in names
-        and not following.initial
-        and not _only_space_between(text, words[index], following)
+        and _LIST_SEPARATOR.fullmatch(text[words[index].end : following.start])
     }
     return names | repeated()
 

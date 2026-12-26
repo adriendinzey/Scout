@@ -281,7 +281,25 @@ COMMON_WORDS: frozenset[str] = frozenset(
     }
 )
 
-NOT_NAMES: frozenset[str] = PLACES | BRANDS | CALENDAR_AND_LANGUAGE | COMMON_WORDS
+# Words that open a sentence before a comma and a name: "Luckily, Natasha was home". That
+# has the shape of a list of names, so they have to be known. The first few were the most
+# frequent such words in a 10% sample of the reviews that are nobody's first name, and the
+# rest are others of their kind.
+SENTENCE_OPENERS: frozenset[str] = frozenset(
+    {
+        "enfin", "regards", "nevertheless", "fortunately", "secondly", "thankfully",
+        "generally", "ultimately", "nonetheless", "dankjewel", "meanwhile", "particularly",
+        "luckily",
+        "admittedly", "anyway", "apparently", "clearly", "congratulations", "consequently",
+        "conversely", "hello", "hey", "importantly", "incidentally", "obviously", "similarly",
+        "sorry", "surprisingly", "thirdly",
+        "cleaner", "landlady", "landlord", "manager", "owner", "superhost",
+    }
+)
+
+NOT_NAMES: frozenset[str] = (
+    PLACES | BRANDS | CALENDAR_AND_LANGUAGE | COMMON_WORDS | SENTENCE_OPENERS
+)
 
 # A sentence-initial capitalized word is ambiguous: "Natasha was lovely" and
 # "Location was perfect" have the same shape. It counts as a name only when one
