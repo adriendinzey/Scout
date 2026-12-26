@@ -417,24 +417,35 @@ def _caveats(attempt: Attempt, names: LookupNames) -> list[str]:
         notes.append(f"{len(attempt.branches)} scans merged: {each}")
     if attempt.exact:
         notes.append(_describe_exact(attempt))
-    elif attempt.rows < attempt.limit and not attempt.post_filtered:
-        notes.append("not every listing was checked, and the index can miss some that match")
-    if attempt.fanout_capped and not attempt.exact:
+    elif attempt.rows < attempt.limit:
+        notes += _describe_unchecked(attempt)
+    if attempt.null_excluding_columns:
+        unstated = [_UNSTATED.get(column, column) for column in attempt.null_excluding_columns]
+        notes.append(f"leaves out listings that do not state their {_join(unstated, 'or')}")
+    return notes
+
+
+def _describe_unchecked(attempt: Attempt) -> list[str]:
+    """Why more may match, when a search came back short and nothing else was read.
+
+    Only when short. Filling the limit from the closest rows loses nothing by a
+    condition checked on them afterwards.
+    """
+    if not attempt.post_filtered:
+        return ["not every listing was checked, and the index can miss some that match"]
+    notes = []
+    if attempt.fanout_capped:
         notes.append(
             f"fan-out capped: {attempt.requested_branches} branches were needed, so one "
             f"statement ran with the alternatives checked after the scan"
         )
-    if attempt.post_filter_columns and not attempt.exact:
-        columns = attempt.post_filter_columns
-        filters = filter_arguments(columns, attempt.filters) or list(columns)
-        notes.append(
-            f"checked after the scan: {_join(filters, 'and')}. Only the "
-            f"{attempt.ef_search} closest listings were checked, so a short result does "
-            f"not mean fewer listings match"
-        )
-    if attempt.null_excluding_columns:
-        unstated = [_UNSTATED.get(column, column) for column in attempt.null_excluding_columns]
-        notes.append(f"leaves out listings that do not state their {_join(unstated, 'or')}")
+    columns = attempt.post_filter_columns
+    filters = filter_arguments(columns, attempt.filters) or list(columns)
+    notes.append(
+        f"checked after the scan: {_join(filters, 'and')}. Only the "
+        f"{attempt.ef_search} closest listings were checked, so a short result does "
+        f"not mean fewer listings match"
+    )
     return notes
 
 

@@ -219,7 +219,8 @@ leaves it out, is refused. Raising it is fine.
 rounds the same way and an amenity reaches the same column. It leaves out any
 listing without an embedding, because a ranked scan never returns one. The
 count is exact whichever conditions the index could have taken. A search that comes
-back short reads every row too, so the two agree. A test runs the search's own statements, every
+back short reads every row too, so the two agree, unless that check is turned off or
+runs out of time. A test runs the search's own statements, every
 fan-out branch, as exact scans with no limit, and compares the ids they match
 with the count.
 
@@ -1085,9 +1086,9 @@ says what was wrong with it, and a repeated one that nothing ran.
 do not state a value a filter needs, a median taken over only the listings that state
 theirs, and a search that stopped at its limit, which is not a count of matches. When
 the index came back short it says what the index had found, and that every listing was
-then checked (§ 4). With that check turned off it warns instead of a condition checked
-after the scan, a capped fan-out, and a search that returned fewer listings than a
-count of the same filters.
+then checked (§ 4). If a short search was not checked, because the check is turned off or
+the query ran out of time, it says that more may match, and why: the index can miss some,
+a condition was checked after the scan, or the fan-out was capped.
 
 **`Not met` is there however the run ended**, because `finished` does not mean that
 enough was found, or that nothing was given up. It is worked out by code

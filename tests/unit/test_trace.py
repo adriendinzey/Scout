@@ -663,6 +663,20 @@ def test_a_clean_search_states_no_caveats() -> None:
     assert len(steps(run(attempts=(clean,)))) == 1
 
 
+def test_a_search_that_filled_its_limit_is_not_warned_about_being_short() -> None:
+    filled = attempt(
+        rows=100,
+        index_rows=100,
+        fanout_capped=True,
+        requested_branches=6,
+        post_filter_columns=("neighbourhood_id",),
+    )
+    text = flat(render_trace(run(attempts=(filled,)), NAMES))
+
+    assert "capped" not in text
+    assert "checked after the scan" not in text
+
+
 def test_a_short_search_that_was_not_checked_says_more_may_match() -> None:
     """With the check turned off, or with no time left for it."""
     short = attempt(null_excluding_columns=(), branches=(), rows=4, index_rows=4)

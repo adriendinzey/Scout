@@ -14,7 +14,7 @@ on them is built on a wrong number:
 
 A count is exact whichever conditions the index could have taken: it scans
 rows, so it has no recall to lose. A search that comes back short scans them too, so
-the two agree.
+the two agree, unless that check is turned off or runs out of time.
 """
 
 from __future__ import annotations
