@@ -26,6 +26,7 @@ from scout.graph.answer import (
     build_request,
     in_order,
     may_come_first,
+    meeting_text,
     nothing_found,
     price_text,
     read_reply,
@@ -186,23 +187,32 @@ def test_a_room_is_never_first_while_a_whole_place_that_fits_was_considered(
 
 def test_a_room_can_be_first_when_no_whole_place_fits() -> None:
     considered = [*rooms(1, 2), ranked(3, meets=False)]
-    assert may_come_first(considered, Filters()) == (1, 2)
+    assert may_come_first(considered, Filters()) == ()
     assert in_order((2, 1), considered, Filters()) == (2, 1)
 
 
-@pytest.mark.parametrize("asked", [Filters(), Filters(room_type_ids=(1,))])
-def test_a_listing_that_misses_the_request_is_never_first_while_one_that_meets_it_was_considered(
-    asked: Filters,
-) -> None:
-    """The guest would be offered only a compromise, and never told that none was needed."""
+def test_a_whole_place_that_fits_is_not_passed_over_for_one_that_does_not() -> None:
+    """The guest would be offered only a compromise when none was needed."""
     considered = [ranked(1), ranked(2, meets=False), ranked(3, meets=False)]
-    assert in_order((2, 3), considered, asked) == (1, 2, 3)
+    assert in_order((2, 3), considered, Filters()) == (1, 2, 3)
 
 
-def test_any_listing_may_be_first_when_none_meets_the_request() -> None:
-    considered = [*rooms(1, meets=False), ranked(2, meets=False)]
-    assert may_come_first(considered, Filters()) == ()
-    assert in_order((1, 2), considered, Filters()) == (1, 2)
+def test_a_room_the_model_passed_over_is_not_put_back_for_meeting_the_request() -> None:
+    """For "3-bed", what met every filter was a room for one, and a flat missed the rating."""
+    considered = [*rooms(1), ranked(2, meets=False), *rooms(3, meets=False)]
+    assert in_order((2,), considered, Filters()) == (2,)
+
+
+def test_a_guest_is_told_when_something_that_met_the_request_was_passed_over() -> None:
+    room = replace(ONE_ROOM, listing=replace(ONE_ROOM.listing, meets_request=True))
+    flat = replace(FLAT, listing=replace(FLAT.listing, meets_request=False))
+    asked = brief(room, flat)
+    quiet = Cited("Quiet.", (("Listing 2: guest review 1, June 2026", "So quiet"),))
+
+    answer = reply(cited_turn("2: ", quiet), asked)
+
+    assert ids(answer) == [41]
+    assert answer.opening[-1] == "1 meets every filter in your request."
 
 
 def test_a_room_can_be_first_for_a_guest_who_asked_for_one() -> None:
@@ -313,7 +323,7 @@ def test_the_question_is_the_guest_s_words_and_how_the_listings_fit_them() -> No
     assert QUERY in asked
     assert "Meets all the filters taken from the request: listing 1 and listing 2." in asked
     assert "Misses at least one: listing 3." in asked
-    assert "one of the listings that fit the request best: listing 2." in asked
+    assert "whole place that meets the request: listing 2." in asked
 
 
 def test_no_listing_is_said_to_have_to_come_first_when_any_may() -> None:
@@ -671,6 +681,21 @@ def test_a_guest_is_told_when_what_was_found_is_rooms(
     assert answer.opening == (text,)
 
 
+@pytest.mark.parametrize(
+    ("meets", "text"),
+    [
+        ([True, True], None),
+        ([True, False], "1 meets every filter in your request."),
+        ([True, True, False], "2 meet every filter in your request."),
+        ([False, False], "None meets every filter in your request."),
+    ],
+)
+def test_how_many_meet_the_request_is_counted_over_everything_found(
+    meets: list[bool], text: str | None
+) -> None:
+    assert meeting_text([ranked(n, meets=met) for n, met in enumerate(meets, start=1)]) == text
+
+
 def test_rooms_are_not_brought_up_when_none_is_recommended() -> None:
     whole = [Evidence(ranked(n), ()) for n in (1, 2, 3)]
     asked = brief(*whole, found=[*(item.listing for item in whole), *rooms(4)])
@@ -726,7 +751,7 @@ def test_the_answer_as_it_is_printed() -> None:
     assert render_answer(answer).splitlines() == [
         "Answer:      I searched up to £60 a night. I found 2 listings, 1 of them a room and not a "
         "whole",
-        "             place.",
+        "             place. 1 meets every filter in your request.",
         "",
         "  1  Top floor flat",
         "     £58 a night · whole place · Hackney · sleeps 2 · 3 bedrooms · 4.80 from 30 reviews ·",

@@ -82,7 +82,7 @@ def request_message(
         )
     if first:
         lines.append(
-            f"Your first line has to be about one of the listings that fit the request best: "
+            f"Your first line has to be about a whole place that meets the request: "
             f"{_numbers(first, 'or')}."
         )
     return "\n".join(lines)

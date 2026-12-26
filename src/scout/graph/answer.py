@@ -108,16 +108,15 @@ def shortlist(ranked: Sequence[RankedListing], asked: Filters) -> tuple[RankedLi
 def may_come_first(considered: Sequence[RankedListing], asked: Filters) -> tuple[int, ...]:
     """The numbers of the listings that may be recommended first. Empty when any may.
 
-    One that meets the request, if any does, as in the ranking. And for a guest who named
-    no kind of place, a whole one, if any that meets the request is. When none is, a room
-    may be the best there is.
+    A guest who named no kind of place is offered a whole one that meets the request
+    first, if one was considered. When none was, a room may be the best there is, and so
+    may a whole place that misses something. That is left to the model, which has read
+    what each of them is.
     """
-    numbered = list(enumerate(considered, start=1))
-    best = [number for number, listing in numbered if listing.meets_request]
-    if not _kind_was_asked_for(asked):
-        whole = [number for number, listing in numbered if _is_a_whole_place_that_fits(listing)]
-        best = whole or best
-    return () if len(best) == len(numbered) else tuple(best)
+    if _kind_was_asked_for(asked):
+        return ()
+    whole = [n for n, item in enumerate(considered, start=1) if _is_a_whole_place_that_fits(item)]
+    return () if len(whole) == len(considered) else tuple(whole)
 
 
 def in_order(
@@ -507,6 +506,20 @@ def found_text(
     return f"{count}, {how_many} of them {of_them}."
 
 
+def meeting_text(found: Sequence[RankedListing]) -> str | None:
+    """How many of those found meet every filter in the request, unless all of them do.
+
+    The model may pass over one that does, and a guest shown only the others has to be
+    told that it was there.
+    """
+    meeting = sum(listing.meets_request for listing in found)
+    if meeting == len(found):
+        return None
+    if not meeting:
+        return "None meets every filter in your request."
+    return f"{meeting} {'meets' if meeting == 1 else 'meet'} every filter in your request."
+
+
 def nothing_found(parsed: ParseResult, attempts: Sequence[Attempt]) -> Answer:
     """The answer when there is nothing to recommend, saying no more than is known.
 
@@ -570,11 +583,13 @@ def _answer(
 ) -> Answer:
     asked = brief.parsed.filters
     budget = budget_text(asked, brief.attempts)
+    meeting = meeting_text(brief.found)
     recommended = [brief.listings[number - 1] for number in reasons]
     return Answer(
         opening=(
             *([budget] if budget else []),
             found_text(brief.found, recommended, asked),
+            *([meeting] if meeting else []),
         ),
         recommendations=tuple(
             _recommend(brief.considered[number - 1], reason, asked)

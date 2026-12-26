@@ -275,7 +275,6 @@ def _render_recommendation(
 ) -> list[str]:
     """A listing's name, what code knows about it, and the reason with what backs it."""
     listing = item.listing.candidate
-    whole = listing.room_type == ROOM_TYPE_OF_HOME["flat_or_house"]
     name = REDACTED_NAME if redact else _fit(listing.name, WIDTH - len(_RANK_INDENT))
     lines = [f"{number:>3}  {name}", *_joined([item.price, *_about(listing)], _RANK_INDENT)]
     if not item.listing.meets_request:
@@ -285,9 +284,9 @@ def _render_recommendation(
     elif item.dropped is not None:
         lines += _indented("No reason: the one written could not be checked against the listing.")
     elif answer.no_reasons is None:
-        kind = "is a whole place that meets" if whole else "meets"
         lines += _indented(
-            f"No reason was written. It is first because it {kind} every filter in your request."
+            "No reason was written. It is first because it is a whole place that meets every "
+            "filter in your request."
         )
     for quote in item.quotes:
         words = REDACTED_QUOTE if redact else f"“{quote.text}”"
