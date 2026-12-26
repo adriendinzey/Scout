@@ -519,6 +519,7 @@ def test_a_listing_with_no_reviews_can_be_recommended_and_says_so() -> None:
         ("Quiet. Ring 020 - 7946 - 0018.", "contact"),
         ("Quiet. Message t.me/bookdirect", "contact"),
         ("Quiet. See example.xyz for more.", "contact"),
+        ("Quiet. See example.page/pay", "contact"),
         ("Quiet. Message @bookdirect", "contact"),
         ("quiet " * 61, "too_long"),
         ('"Best in London".', "misquoted"),
