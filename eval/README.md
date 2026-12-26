@@ -9,7 +9,7 @@ eval/
 └── runs/                  ← GITIGNORED: report output from each named run
 ```
 
-Claude drafted the queries and their expected filters. No person has reviewed them yet.
+Claude drafted the queries and their expected filters. No person has reviewed the whole set yet.
 After changing one, run `scout eval check`: the tests in CI have no London database, so
 they cannot tell that a neighbourhood is misspelled.
 

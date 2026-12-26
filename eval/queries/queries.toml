@@ -3,7 +3,7 @@
 #
 # Claude drafted these queries and their answers on 2026-12-24. On 2026-12-25 another Claude
 # session was given only the texts and the Parse rules, and its filters matched on all 75.
-# No person has reviewed them.
+# No person has reviewed the whole set.
 #
 # Rules
 #   - Written before any score was seen. Once a score or a label exists, a query is

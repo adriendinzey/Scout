@@ -50,7 +50,8 @@ cheaply.
 
 Parse runs before either mode and is deliberately *not* agentic: it is one
 grounded, schema-validated call producing `filters`, `semantic_query`, and
-`unsupported_constraints`. Keeping it deterministic is what makes the expensive
+`unsupported_constraints`. The model can still read the same words differently from one
+run to the next. Keeping it to one fixed call is what makes the expensive
 schema grounding cacheable, and it means the agent starts from a validated filter
 set rather than inventing one.
 
@@ -995,7 +996,7 @@ therefore writes into it row by row. Drop the indexes before reloading, and run
 
 ## 7. State, the trace, and cost
 
-Every run gets a `run_id` and a series of step records — one per node and one per
+Every run will get a `run_id` and a series of step records — one per node and one per
 tool call:
 
 | Field | Notes |

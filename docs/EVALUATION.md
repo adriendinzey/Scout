@@ -39,7 +39,7 @@ judged 48 listings, for 5 of the 75 queries.
 session was given only the 75 texts and the Parse rules, and wrote its own answers:
 its filters matched on all 75, and so did every ask that must be reported. That shows
 the answers follow from the rules. It does not show that real guests ask like this,
-and no person has reviewed the set. Claude also parses the queries, so the set may
+and no person has reviewed the whole set. Claude also parses the queries, so the set may
 favour phrasing Claude handles well. Parse accuracy should be read with that in mind.
 
 `scout eval check` compares the set with the loaded database: every name a filter
@@ -266,8 +266,8 @@ variants, repeated whenever something changes. Three things keep that affordable
    query in a run, and so is the effort level, which the API renders into the
    prompt. That pays only where a prefix clears the model's minimum cacheable
    length, 512 tokens on `claude-haiku-5-5`. Parse's prefix was 4,934 tokens on London
-   on 2026-12-26, and it caches: of five real searches in a row, the last four read
-   all of it back. The agent's does too. In both of its real runs, every turn after the
+   on 2026-12-26. It caches: on 2026-12-03, when it was 3,790, the last four of five
+   searches in a row read all of it back. The agent's does too. In both of its real runs, every turn after the
    first read the whole prefix from the cache, 6,395 tokens in one and 6,661 in the other.
 3. **A recorded run set** — reported figures come from a saved run, so writing up
    results does not mean paying to re-run.

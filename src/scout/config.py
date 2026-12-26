@@ -90,8 +90,8 @@ class Settings(BaseSettings):
     disjunction_fanout_cap: int = Field(default=4, ge=1)
 
     # --- Tracing -----------------------------------------------------------
-    # Every run writes a JSONL file here as well as rows in the database, so a
-    # trace survives a database that has been torn down and rebuilt.
+    # Not used yet: storing runs is planned. Each will write a JSONL file here as well
+    # as rows in the database, so a trace survives a database that has been rebuilt.
     trace_dir: Path = Path("runs")
     # Published token prices change. The built-in table is the default; point
     # this at a TOML file to correct prices without editing code.

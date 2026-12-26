@@ -61,7 +61,7 @@ and did what the exit below asks for (README, "The first real runs").
 *Exit: an over-constrained query shows the agent checking counts, changing its
 filters for a stated reason, and ending with results. `--mode fixed` still runs.*
 
-## M3.5: Tracing and cost ⬜
+## M3.5: Tracing and cost 🚧
 Every run records each step with its latency, tokens, and dollars, stored in
 Postgres and as a JSONL file. `scout trace <run_id>` and `scout runs` read them
 back. **In already:** `scout ask` prints what the query cost, and a test proves that the
