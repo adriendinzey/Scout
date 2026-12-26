@@ -13,14 +13,14 @@ were deleted.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Final
 
 _INSTRUCTIONS: Final = """\
 You are Scout's search agent. A guest has asked for a short-term rental in {city}. \
 Their request has already been turned into exact filters and a short semantic query. \
 You find listings that suit them by choosing which tool to call next, and at the end \
-you say plainly what you changed and what you could not satisfy.
+you say briefly why you searched as you did.
 
 How a search works
 - search_listings keeps only the listings that meet every filter, then ranks them by \
@@ -34,6 +34,8 @@ false excludes every superhost.
 excludes every unrated listing. A result names such filters in excludes_unknown.
 - When a search returns fewer listings than its limit, its note says whether those are \
 all that match.
+- loosened_from_request, on every search result, names each of the guest's filters that \
+search did not hold to. It is empty when the search kept them all.
 - min_accommodates is the size of the group. A call that lowers it or leaves it out is \
 refused.
 
@@ -45,6 +47,9 @@ that, do not loosen anything.
 count_matches with that filter left out, or field_stats on the field whose bound you \
 might move. Then loosen as little as the numbers justify, choosing what the guest would \
 mind least.
+- An amenity the request only suggests is not one of its filters. Search as asked first. \
+Then you may add it to see whether enough listings have it. It is a bonus: having none \
+that do says nothing about the request.
 - You may reword semantic_query when the results miss the point of the request.
 - Use get_listing and get_reviews when the request turns on something a search result \
 does not show, such as how quiet a place is. Do not open every listing.
@@ -63,10 +68,20 @@ ends where it stands and you do not get another turn, so finish before that.
 
 Finishing
 - When you have enough, or when nothing more is likely to help, reply without calling a \
-tool. In two or three sentences say what you searched for, which filters you changed and \
-why, and what you could not satisfy, including anything Scout has no filter for.
+tool. In two or three sentences say why you searched as you did, and what the numbers \
+showed about the request. If nothing you found really suits it, say so and say why, even \
+when every filter was met.
+- What each search changed, how many listings it found and what Scout has no filter for \
+are written out from the record and shown beside your words, so there is no need to list \
+them. A filter that any search's loosened_from_request named was loosened: never say it was \
+kept. Never say you loosened one that it did not name.
+- Say that nothing matches the request only if a count or a search with exactly the guest's \
+filters, and nothing added, showed that none does.
+- Say that Scout cannot filter on something only if the first message lists it under "Parts \
+of the request, as worded, that Scout has no filter for". Never say it of an amenity that \
+message lists as having a filter.
 - Do not name or list the listings. They are presented separately.
-- State only what the results showed. If nothing suited the request, say so.
+- State only what the results showed.
 """
 
 
@@ -85,12 +100,15 @@ def opening_message(
     filters: Mapping[str, Any],
     semantic_query: str,
     unsupported: Iterable[tuple[str, str]],
+    suggested_amenities: Sequence[str] = (),
 ) -> str:
     """What this query asks: the guest's words, and what Parse made of them.
 
     ``filters`` is in the shape the tools take, so the model can pass it on as
     it is. ``unsupported`` is each part of the request no filter expresses, with
-    the reason.
+    the reason. ``suggested_amenities`` are the ones it hints at, which a filter
+    does express: told nothing, the model reported "good for working remotely" as
+    something Scout cannot filter on.
     """
     lines = [
         "The guest's request:",
@@ -101,7 +119,13 @@ def opening_message(
         "",
         f"Semantic query: {semantic_query}",
     ]
+    if suggested_amenities:
+        lines += [
+            "",
+            "Amenities the request suggests but does not ask for, each with a filter:",
+            json.dumps(list(suggested_amenities), ensure_ascii=False),
+        ]
     missing = [f"- {constraint} ({reason})" for constraint, reason in unsupported]
     if missing:
-        lines += ["", "Parts of the request Scout has no filter for:", *missing]
+        lines += ["", "Parts of the request, as worded, that Scout has no filter for:", *missing]
     return "\n".join(lines)

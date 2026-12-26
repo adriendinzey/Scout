@@ -40,7 +40,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Iterable
 from dataclasses import replace
-from typing import Final, TypedDict
+from typing import Any, Final, TypedDict
 
 from langgraph.runtime import Runtime
 
@@ -64,6 +64,7 @@ from scout.graph.state import (
     Services,
     ToolCall,
     gather_candidates,
+    loosened_filters,
     unmet_filters,
 )
 from scout.graph.trace import LookupNames, tool_arguments
@@ -113,8 +114,8 @@ AGENT_EFFORT: Final[Effort] = "medium"
 #: sentences. The rest is room to think. A turn that runs out ends the run with
 #: ``error``, so too little is expensive, while too much costs nothing unless it
 #: is used, and then at most $0.004 a turn at Haiku 5.5's price. A turn that did
-#: use it all might not fit in the 30 seconds the client gives one try. No real
-#: agent turn has been measured yet.
+#: use it all might not fit in the 30 seconds the client gives one try. The nine
+#: turns of the first two real runs wrote 195 to 548 tokens.
 AGENT_MAX_TOKENS: Final = 8192
 
 
@@ -225,6 +226,7 @@ def build_request(query: str, parsed: ParseResult, *, services: Services) -> Llm
                     unsupported=[
                         (item.constraint, item.reason) for item in parsed.unsupported_constraints
                     ],
+                    suggested_amenities=parsed.suggested_amenities,
                 )
             ),
         ),
@@ -337,10 +339,23 @@ class _Run:
             )
             answers.append(
                 ToolResultBlock(
-                    tool_use_id=block.id, content=outcome.content(), is_error=outcome.is_error
+                    tool_use_id=block.id,
+                    content=outcome.content(self._compared_with_the_request(outcome)),
+                    is_error=outcome.is_error,
                 )
             )
         return tuple(answers)
+
+    def _compared_with_the_request(self, outcome: ToolOutcome) -> dict[str, Any]:
+        """Which of the request's filters a search let go, for the model to read.
+
+        Worked out here because the model gets it wrong: on its first real run it
+        searched without the rating and then said that it had not loosened it.
+        """
+        if not isinstance(outcome.result, SearchListingsResult):
+            return {}
+        used = outcome.result.search.attempt.filters
+        return {"loosened_from_request": list(loosened_filters(self._asked, used))}
 
     def ended(self, reason: RunStopReason, *, explanation: str = "") -> AgentUpdate:
         """What the run leaves on the state, whichever way it stopped."""

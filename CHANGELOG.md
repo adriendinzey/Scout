@@ -9,8 +9,9 @@ Notable changes to Scout. Format loosely follows
 
 - The eval set: 75 queries in `eval/queries/queries.toml`, each with the filters it
   should parse to, the asks that must be reported as unsupported, and a reference
-  phrase to rank by. Claude drafted them, and no person has reviewed them yet. `scout eval check` compares the set with the loaded database
-  and fails on a name it does not hold.
+  phrase to rank by. Claude drafted them, and no person has reviewed the whole set
+  yet. `scout eval check` compares the set with the loaded database and fails on a
+  name it does not hold.
 - `scout eval label`, which shows the nearest listings that match a query's expected
   filters, found by exact search, and records whether each is a good answer. The
   judge sees neither rank nor distance. Every answer is saved as it is given, "not
@@ -136,7 +137,7 @@ Notable changes to Scout. Format loosely follows
   answer. Parse emits no area filter, because coordinates recalled for a
   landmark would be a guess. The system prompt and the response schema are
   byte-stable across queries, so the prefix can be cached once the model's
-  minimum is met (see Changed). Nothing calls the node until `scout ask` lands.
+  minimum is met (see Changed).
 - Documentation: architecture, data licensing and privacy rules, development
   setup, evaluation method, coding standards, and roadmap.
 - A privacy audit for the two hard constraints that fail silently — no personal
@@ -240,7 +241,8 @@ Notable changes to Scout. Format loosely follows
   as `Index Cond`, generic plans included; over three runs the first search
   took 227, 249 and 284 ms in the database and its warm repeat 7 ms; and a
   disjunction past the fan-out cap, which is filtered after the scan by
-  design, returned 11 of the 100 rows asked for while 5,276 listings match.
+  design, returned 11 of the 100 rows asked for while 5,276 listings match. (A search
+  that comes back short has since been made to check every listing: see Fixed.)
 - `scout ask`, over a hand-written LangGraph `StateGraph` with no prebuilt agent
   helper, which a unit test enforces. It first parsed a request and searched once;
   the two modes described below replaced that.
@@ -337,8 +339,8 @@ Notable changes to Scout. Format loosely follows
   query's time about used up. Tool calls are recorded in one
   shape for both search modes: validated arguments, results as numbers, and the
   kind of any mistake, never its text. It is tested with a scripted model, and
-  has run once on the real one, where its closing summary was partly wrong (README,
-  "The first real run").
+  has run twice on the real one. Its closing summary was partly wrong the first time
+  (README, "The first real runs").
 - The hardcoded baseline the agent will be measured against. It searches, and while a search returns fewer than
   `SCOUT_THIN_RESULT_THRESHOLD` listings it counts what each permitted
   relaxation would match, applies the one that opens up the most, and searches
@@ -464,6 +466,11 @@ Notable changes to Scout. Format loosely follows
 
 ### Fixed
 
+- The agent's closing words contradicted its own run: it said it had loosened no
+  filter when it had, and that Scout has no filter for a workspace when it does. Each
+  search result now names the request's filters that search let go, the agent is told
+  of amenities the request only hints at, and its instructions no longer ask it to
+  list what it changed. The trace has a `Searched` line, written by code, that does.
 - A search could say that nothing matched when something did. When few listings
   match, the index's walk often ends before it has reached them: on London it
   returned 4 of 8 on average for one filter set, and usually none of 1 for another. When the index

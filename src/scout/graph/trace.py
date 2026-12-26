@@ -162,12 +162,18 @@ def render_trace(
     for position, item in enumerate(parsed.unsupported_constraints):
         label = "Unsupported:" if position == 0 else ""
         lines += _labelled(label, f'"{item.constraint}" ({item.reason})')
+    if parsed.suggested_amenities:
+        suggested = ", ".join(parsed.suggested_amenities)
+        lines += _labelled(
+            "Suggested:", f"{suggested}. Hinted at and not asked for, so not required"
+        )
     for position, rejected in enumerate(parsed.attempts[:-1], start=1):
         lines += _labelled(
             "Parse:", f"answer {position} was rejected and retried: {rejected.error}"
         )
     lines += ["", *_render_steps(run, names, redact=redact), ""]
     lines += _labelled("Stopped:", f"{_why_it_stopped(run)} ({run.stop_reason})")
+    lines += _render_searches(run, names, redact=redact)
     if run.explanation is not None:
         label = "Agent says:" if run.mode == "agent" else "In short:"
         lines += _labelled(label, REDACTED_EXPLANATION if redact else run.explanation)
@@ -293,6 +299,30 @@ def _render_steps(run: RunResult, names: LookupNames, *, redact: bool) -> list[s
     return lines
 
 
+def _render_searches(run: RunResult, names: LookupNames, *, redact: bool) -> list[str]:
+    """What each search changed from the request and found, from the record.
+
+    Said by code because the agent's own account of it cannot be relied on. A line
+    each, because run together they read as one change on top of another.
+    """
+    asked = _constrained(run.parsed.filters, names, redact=redact)
+    steps = [n for n, call in enumerate(run.tool_calls, start=1) if _ran_a_search(call)]
+    told = []
+    for position, attempt in enumerate(run.attempts):
+        step = f"step {steps[position]}, " if position < len(steps) else ""
+        changes = _changes(asked, _constrained(attempt.filters, names, redact=redact))
+        changes += _ranked_by(attempt.semantic_query, run, redact=redact)
+        limit = " (limit)" if attempt.rows >= attempt.limit else ""
+        told.append(f"{step}{changes}: {_plural(attempt.rows, 'listing')}{limit}")
+    if len(told) > 1:
+        told.insert(0, "each compared with the request, not with the search before")
+    return [
+        line
+        for position, text in enumerate(told)
+        for line in _labelled("Searched:" if position == 0 else "", text)
+    ]
+
+
 def _ran_a_search(call: ToolCall) -> bool:
     """Whether the call added an attempt. A refused or repeated one searched nothing."""
     return call.name == "search_listings" and call.error is None and not call.repeated
@@ -324,9 +354,14 @@ def _what_it_asked(
     if call.name == "field_stats":
         return f"{arguments.get('field')}: {changes}"
     text = attempt.semantic_query if attempt is not None else arguments.get("semantic_query")
-    if text is not None and text != run.parsed.semantic_query:
-        changes += f", ranked by {REDACTED_SEARCH if redact else f'"{text}"'}"
-    return changes
+    return changes + _ranked_by(text, run, redact=redact)
+
+
+def _ranked_by(text: str | None, run: RunResult, *, redact: bool) -> str:
+    """The words a search ranked by, if they are not the ones Parse wrote."""
+    if text is None or text == run.parsed.semantic_query:
+        return ""
+    return f", ranked by {REDACTED_SEARCH if redact else f'"{text}"'}"
 
 
 def _changes(asked: Mapping[str, Any], used: Mapping[str, Any]) -> str:
@@ -826,6 +861,7 @@ def run_to_json(run: RunResult, names: LookupNames) -> dict[str, Any]:
         "parse": {
             "filters": filters_to_json(parsed.filters, names),
             "semantic_query": parsed.semantic_query,
+            "suggested_amenities": list(parsed.suggested_amenities),
             "unsupported_constraints": [
                 {"constraint": item.constraint, "reason": item.reason}
                 for item in parsed.unsupported_constraints
@@ -1032,6 +1068,7 @@ POSTABLE: Final[Mapping[str, Spec]] = {
     "parse": {
         "filters": _FILTERS,
         "semantic_query": SCALAR,
+        "suggested_amenities": SCALARS,
         "unsupported_constraints": Each({"constraint": SCALAR, "reason": SCALAR}),
         "ungrounded": Each({"field": SCALAR, "value": SCALAR}),
         "responses": Each({"raw_output": SCALAR, "error": SCALAR}),

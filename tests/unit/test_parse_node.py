@@ -770,17 +770,20 @@ class TestAnImpliedAmenity:
 
         assert result.filters == Filters()
         assert result.unsupported_constraints == ()
+        assert result.suggested_amenities == ("Dedicated workspace",)
 
     def test_does_not_cancel_the_same_amenity_when_it_was_asked_for(self) -> None:
         """Dropping it would lose an explicit ask, and tell nobody."""
         result, _, _ = run(json_turn(body(implied_amenities=["Wifi"], amenities=["Wifi"])))
 
         assert result.filters.amenities == ("Wifi",)
+        assert result.suggested_amenities == (), "it filters, so it is more than suggested"
 
     def test_outside_the_vocabulary_is_not_counted_as_an_invented_filter(self) -> None:
         """It was never going to be a filter, so nothing was kept out of one."""
         result, _, _ = run(json_turn(body(implied_amenities=["Crib"])))
 
+        assert result.suggested_amenities == (), "no filter could use it"
         assert result.ungrounded == ()
         assert result.unsupported_constraints == ()
 

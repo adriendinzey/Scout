@@ -179,6 +179,67 @@ def test_the_model_counts_then_searches_then_says_what_it_did() -> None:
     assert [call.label for call in usage.calls] == ["agent"] * 3
 
 
+def test_every_search_result_says_which_of_the_request_s_filters_it_let_go() -> None:
+    """On its first real run the agent searched without a filter and then denied it."""
+    asked = replace(PARSED, filters=PARSED.filters.model_copy(update={"min_rating": 4.5}))
+    kept, dropped = search(min_rating=4.5), search()
+    # Loosened first, so that comparing with the search before cannot pass for it.
+    backend = FakeBackend(
+        [
+            calls_turn(("count_matches", ASKED), ("search_listings", dropped)),
+            calls_turn(("search_listings", kept), ("search_listings", dropped)),
+            text_turn(CLOSING),
+        ]
+    )
+
+    run(backend, FakeListings(search_candidates=[candidate(1)], reads=counts(1)), parsed=asked)
+
+    counted, loosened = (json.loads(block.content) for block in results_sent(backend.calls[1]))
+    as_asked, repeated = (json.loads(block.content) for block in results_sent(backend.calls[2]))
+    assert "loosened_from_request" not in counted
+    assert as_asked["loosened_from_request"] == []
+    assert loosened["loosened_from_request"] == ["min_rating"]
+    assert repeated == loosened
+
+
+def test_the_instructions_name_the_fields_the_model_is_sent() -> None:
+    """Renamed in one place only, either would be ignored without a sound."""
+    backend = FakeBackend(
+        [calls_turn(("search_listings", search())), text_turn(CLOSING)],
+    )
+    unsupported = PARSED.unsupported_constraints
+    assert unsupported, "the opening message has to carry the heading"
+
+    run(backend, FakeListings(search_candidates=[candidate(1)]))
+
+    (sent,) = results_sent(backend.calls[1])
+    (opening,) = backend.calls[0].messages[0].content
+    assert isinstance(opening, TextBlock)
+    instructions = backend.calls[0].system
+    assert instructions is not None
+    assert "loosened_from_request" in json.loads(sent.content)
+    assert "loosened_from_request" in instructions
+    heading = "Parts of the request, as worded, that Scout has no filter for"
+    assert f"{heading}:" in opening.text
+    assert heading in instructions
+
+
+def test_the_agent_is_told_of_an_amenity_the_request_only_hints_at() -> None:
+    """Told nothing, it reported a workspace as something Scout cannot filter on."""
+
+    def opening(parsed: ParseResult) -> str:
+        backend = FakeBackend([text_turn(CLOSING)])
+        run(backend, parsed=parsed)
+        (block,) = backend.calls[0].messages[0].content
+        assert isinstance(block, TextBlock)
+        return block.text
+
+    hinted = opening(replace(PARSED, suggested_amenities=("Dedicated workspace",)))
+
+    assert 'suggests but does not ask for, each with a filter:\n["Dedicated workspace"]' in hinted
+    assert "suggests" not in opening(PARSED)
+
+
 def test_each_result_goes_back_under_the_id_of_the_call_it_answers() -> None:
     backend = FakeBackend(
         [

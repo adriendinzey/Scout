@@ -320,10 +320,14 @@ class ToolOutcome:
     def is_error(self) -> bool:
         return self.error is not None
 
-    def content(self) -> str:
-        """The JSON text that goes back to the model as the tool result."""
+    def content(self, extra: Mapping[str, Any] | None = None) -> str:
+        """The JSON text that goes back to the model as the tool result.
+
+        ``extra`` is what the caller knows about the call and the tool does not,
+        such as how it compares with the request.
+        """
         body = self.error.to_json() if self.error is not None else _result(self).to_json()
-        return json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+        return json.dumps(body | dict(extra or {}), ensure_ascii=False, separators=(",", ":"))
 
 
 def _result(outcome: ToolOutcome) -> ToolResult:

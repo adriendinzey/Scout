@@ -42,8 +42,9 @@ quick start step up to the paid query ran from a fresh clone, on one listing in 
 except the optional measurement, which needs an idle machine and ran on the full
 index that day. Six queries then ran on the London index with recorded answers from
 the real model, and all 532 listings they returned met conditions written by hand
-from the request. On selective filters a search can miss a few matching listings:
-70 of 74 and 62 of 70 came back here. The evaluation measures that.
+from the request. On selective filters a search missed some matching listings: 70 of 74
+and 62 of 70 came back. Since 2026-12-26 a search that comes back short checks every
+listing, so this no longer happens to one. The evaluation measures the index by itself.
 *Exit: `scout ask` returns filtered results from Brindle for a real query.* **Met.**
 
 ## M3: Agent tool loop 🚧 *(priority)*
@@ -54,22 +55,24 @@ fence it are enforced in code rather than stated in the prompt. The hardcoded
 search-then-relax path stays behind `--mode fixed` as the baseline it gets
 measured against. **In:** the tools, the loop and its limits, the baseline, and both
 behind `scout ask` with a trace that shows every step. On 2026-12-25 an
-over-constrained query ran once in each mode on the London index with the real
-model. **Not met yet:** the exit below asks for a stated reason, and the agent said it
-had not changed the filter that it had (README, "The first real run").
+over-constrained query ran once in each mode on the London index with the real model,
+and the agent denied changing a filter that it had changed. On 2026-12-26 it ran again
+and did what the exit below asks for (README, "The first real runs").
 *Exit: an over-constrained query shows the agent checking counts, changing its
 filters for a stated reason, and ending with results. `--mode fixed` still runs.*
 
-## M3.5: Tracing and cost ⬜
+## M3.5: Tracing and cost 🚧
 Every run records each step with its latency, tokens, and dollars, stored in
 Postgres and as a JSONL file. `scout trace <run_id>` and `scout runs` read them
-back, and `scout ask` prints what the query cost.
+back. **In already:** `scout ask` prints what the query cost, and a test proves that the
+per-query ceiling stops the loop. **Not in:** storing anything.
 *Exit: traces are stored and replayable, and a test proves the per-query cost
 ceiling stops a loop.*
 
-## M4: Answer ⬜
+## M4: Answer 🚧
 Ranking, review citations, and transparency about what was relaxed and what could
-not be satisfied.
+not be satisfied. **In:** ranking what a run found and fetching its reviews, which
+nothing calls yet. **Not in:** the Answer node, so there is no written answer.
 *Exit: answers cite only fetched listings and reviews, and contain no personal
 names.*
 
@@ -79,7 +82,8 @@ how the agent actually behaves, including tool calls per query and how runs end,
 and whether letting the model choose tools beats the hardcoded path on quality,
 latency and dollars. **In:** the 75 queries with their expected filters, exact
 search as the reference, and `scout eval check` and `scout eval label`. **Not in:**
-any relevance label, any metric, and the report.
+any metric, the report, and most of the relevance labels: 48 listings are judged, for 5
+of the 75 queries.
 *Exit: one command produces the full report from a single run, in both modes.*
 
 ## M6: Stretch ⬜

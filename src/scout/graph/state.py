@@ -148,11 +148,21 @@ def unmet_filters(asked: Filters, searches: Sequence[SearchResult]) -> tuple[str
     for. What no filter can express is on the parse, not here.
     """
     applied = [search.attempt.filters for search in searches if search.candidates]
+    if not applied:
+        return tuple(name for name in NamedFilters.model_fields if _is_set(asked, name))
+    loosened = {name for used in applied for name in loosened_filters(asked, used)}
+    return tuple(name for name in NamedFilters.model_fields if name in loosened)
+
+
+def loosened_filters(asked: Filters, used: Filters) -> tuple[str, ...]:
+    """The filters ``asked`` for that ``used`` did not hold to, by name.
+
+    A filter made stricter is not loosened, and neither is one added.
+    """
     return tuple(
         name
         for name in NamedFilters.model_fields
-        if _is_set(asked, name)
-        and not (applied and all(_at_least_as_strict(name, used, asked) for used in applied))
+        if _is_set(asked, name) and not _at_least_as_strict(name, used, asked)
     )
 
 
@@ -204,8 +214,9 @@ class ScoutState(TypedDict, total=False):
     tool_calls: Annotated[list[ToolCall], operator.add]
     #: ``None``, or not there yet, until the run ends. Then always a reason.
     stop_reason: RunStopReason | None
-    #: The agent's own closing words: what it searched, what it changed and why,
-    #: what it could not satisfy. ``None`` when a limit or an error ended the run
+    #: The agent's own closing words: why it searched as it did, and what the
+    #: numbers showed. Not a record of what it changed, which it has got wrong: that
+    #: is ``attempts`` and ``unmet_filters``. ``None`` when a limit or an error ended the run
     #: before it gave any. Written after reading listing titles, so it is not
     #: safe to post (`docs/DATA.md` § 4). The fixed path's is written by code, and
     #: is there however the run ended.

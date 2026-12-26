@@ -50,11 +50,13 @@ cheaply.
 
 Parse runs before either mode and is deliberately *not* agentic: it is one
 grounded, schema-validated call producing `filters`, `semantic_query`, and
-`unsupported_constraints`. Keeping it deterministic is what makes the expensive
+`unsupported_constraints`. The model can still read the same words differently from one
+run to the next. Keeping it to one fixed call is what makes the expensive
 schema grounding cacheable, and it means the agent starts from a validated filter
 set rather than inventing one.
 
-Three readings of a request are fixed, so that every query is read the same way:
+Four readings of a request are set by rule, so that queries are read as
+consistently as possible:
 
 - **A price given with a length of stay is the total for the stay**, and is
   divided by its nights, unless the user says it is nightly. "2 nights under £200"
@@ -75,7 +77,8 @@ Three readings of a request are fixed, so that every query is read the same way:
 - **A purpose is not a request for an amenity.** "With a newborn" does not require
   a crib. A pet is the exception, since a listing that refuses pets cannot be
   booked for one. The model lists what a purpose suggests in a field of its own,
-  `implied_amenities`, and nothing in that field becomes a filter.
+  `implied_amenities`, and nothing in that field becomes a filter. The agent is told
+  of them, as `suggested_amenities`, so that it knows a filter exists.
 
 ## 2. The agent loop, and what the code refuses to let it do
 
@@ -325,10 +328,17 @@ that some search behind the candidates loosened or dropped, worked out by code
 from the searches themselves, and is every filter asked for when nothing was
 found.
 
-When it finishes, the model states in a sentence or two what it searched, what
-it changed and why, and what it could not satisfy. That text goes on the state
-as `explanation`, for the trace and for the answer's transparency section. An
-agent run that a limit ended has none.
+When it finishes, the model says in a few sentences why it searched as it did and
+what the numbers showed. That text goes on the state as `explanation`, for the trace.
+An agent run that a limit ended has none.
+
+**What the run changed is said by code, never taken from the model's account.** On its
+first real run the agent searched without the rating, then wrote that it had not
+loosened it. So the trace's `Searched` line lists what each search changed and found,
+from the attempts. Every search result the model reads also carries
+`loosened_from_request`, the request's filters that search did not hold to, worked out
+by the function behind `unmet_filters`. That is meant to make the model's own words
+likelier to be right. Nothing enforces it, so nothing may rely on them.
 
 ### Why `--mode fixed` exists
 
@@ -454,8 +464,8 @@ counts against the tool budget.
 Model IDs come from settings (`model_parse`, `model_agent`, `model_answer`), never
 from a node.
 
-Every model setting defaults to Claude Haiku 5.5, though only Parse is built so
-far. Haiku 5.5 thinks before it answers unless told not to. Both kinds of thinking block the API returns, `thinking` and
+Every model setting defaults to Claude Haiku 5.5. Parse and the agent are built, and the
+answer is not. Haiku 5.5 thinks before it answers unless told not to. Both kinds of thinking block the API returns, `thinking` and
 the safety-redacted `redacted_thinking`, are kept verbatim, and nothing reads an
 answer from them: the text and the decoded body come from text blocks alone. How
 much a model thinks is set by an optional effort level on the request, sent as
@@ -493,8 +503,8 @@ The whole point. Given `WHERE price < 200 AND accommodates >= 2 ORDER BY embeddi
 3. **Pushdown** — evaluate the predicate *during* graph traversal, so the search
    budget is spent on nodes that can actually be returned. This is Brindle.
 
-Scout measures all three, plus exact search as ground truth. If pushdown does not
-win on real queries, the report says so.
+Scout is built to measure all three, plus exact search as ground truth. That has not been
+run yet. If pushdown does not win on real queries, the report will say so.
 
 ### The constraints Brindle imposes
 
@@ -528,7 +538,8 @@ neighbourhoods by two room types (six branches, past the cap) asked for 100
 candidates and got **11**, while 5,276 listings match: the `= ANY` conditions run
 after a ranked scan that only ever returns `ef_search` rows from the whole city.
 Every recorded run gave the same 11, which is still not a measurement; the
-evaluation measures it.
+evaluation measures it. That is what the index gives by itself: a search that comes back
+short now goes on to check every listing (below).
 
 ### The search path
 
@@ -986,7 +997,7 @@ therefore writes into it row by row. Drop the indexes before reloading, and run
 
 ## 7. State, the trace, and cost
 
-Every run gets a `run_id` and a series of step records — one per node and one per
+Every run will get a `run_id` and a series of step records — one per node and one per
 tool call:
 
 | Field | Notes |
@@ -1000,17 +1011,17 @@ tool call:
 | `cost_usd` | token counts × the price table |
 | `error` | structured, when a step fails |
 
-Runs and steps are stored in Postgres (`runs`, `run_steps`) and written as one
-JSONL file per run under a gitignored directory, so a trace survives a database
-that was torn down and rebuilt.
+**Storing runs is planned and not built.** Today `scout ask` prints the human trace and
+the run's total cost, and nothing is kept. Runs and steps will be stored in Postgres
+(`runs`, `run_steps`) and written as one JSONL file per run under a gitignored directory,
+so a trace survives a database that was torn down and rebuilt.
 
-That record is a first-class output, not debug logging. `scout ask` prints the
-human trace and the run's total cost; `--trace` adds the step table; `scout trace
-<run_id>` replays a stored run; `scout runs --last 20` lists recent ones. The
-evaluation reads the same records to report tool calls per query, searches per
+That record is meant as a first-class output, not debug logging. `--trace` will add the
+step table, `scout trace <run_id>` will replay a stored run, and `scout runs --last 20`
+will list recent ones. The evaluation will read the same records to report tool calls per query, searches per
 query, how runs ended, invalid-argument rate, repeat rate, and dollars per query.
 
-Prices live in a table that can be overridden by a file (`SCOUT_PRICE_TABLE`),
+Prices live in a table in the code. Overriding it with a file (`SCOUT_PRICE_TABLE`) is planned,
 because published prices change and a stale number in a report is worse than no
 number. A model with no known rate raises rather than costing zero.
 
@@ -1024,11 +1035,12 @@ there: LangGraph would upload the raw state by itself if the environment had
 
 `scout ask "<query>"` runs one query in the configured mode and prints how it went.
 The mode is `SCOUT_MODE`, `agent` unless it is set, and `--mode agent` or
-`--mode fixed` overrides it. The trace says what Parse understood and what it could
-not express. Then it lists every tool call in order: which tool, what it changed
-from the request, what came back, and how long it took. Then come why the run
-stopped, what the agent says it did, the listings, which of the request's filters
-they may not meet, and what the run took and cost. An illustrative run, with
+`--mode fixed` overrides it. The trace says what Parse understood, what it could
+not express, and any amenity the request only hinted at. Then it lists every tool call
+in order: which tool, what it changed from the request, what came back, and how long it
+took. Then come why the run stopped, what each search changed and found, the agent's
+reasons in its own words, the listings, which of the request's filters they may not
+meet, and what the run took and cost. An illustrative run, with
 invented listings and figures:
 
 ```
@@ -1050,8 +1062,9 @@ Unsupported: "with wifi" (Scout has no filter for wifi)
                      leaves out listings that do not state their price or rating
 
 Stopped:     the agent decided it was done (finished)
-Agent says:  Only two places matched under £90, and half of the well rated flats in Hackney cost
-             more than £128, so I raised the ceiling to £115. Scout cannot filter on wifi.
+Searched:    step 4, max_price £90 → £115: 5 listings (limit)
+Agent says:  Under £90 the choice was only two places, while half of the well rated flats in Hackney
+             cost more than £128, so a small step up in price opened up the most.
 Results:     5 listings, closest first. A search stopped at its limit of 5, so more may match.
 Not met:     max_price=£90. The search loosened these, so some listings here may not meet them
 
@@ -1198,6 +1211,7 @@ disagree on any key.
       "near": null
     },
     "semantic_query": "quiet flat",
+    "suggested_amenities": [],
     "unsupported_constraints": [
       {"constraint": "with wifi", "reason": "Scout has no filter for wifi"}
     ],
@@ -1305,6 +1319,7 @@ if the agent finishes without calling a tool or a limit ends the run first.
 | Key | Meaning |
 |---|---|
 | `mode` | `agent` or `fixed`: which graph ran |
+| `parse.suggested_amenities` | Amenities the request hints at without asking for, each with a filter. None was applied by Parse, and a listing without one still meets the request |
 | `parse.ungrounded` | Names the model emitted that the vocabulary does not hold. Each one is also listed in `unsupported_constraints`, and none reaches SQL |
 | `parse.responses` | Every Parse call in order, with the model's raw output. The accepted call comes last, and a rejected one carries the `error` that was fed back to the model |
 | `attempts[].branches` | One entry per statement that ran. `branch` is the disjunction value the statement pinned, and is `{}` when there was nothing to fan out or the fan-out was capped |

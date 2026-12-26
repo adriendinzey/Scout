@@ -339,9 +339,9 @@ class ParseOutput(NamedFilters):
     semantic_query: str
     unsupported_constraints: tuple[ReportedConstraint, ...]
 
-    #: Amenities the request suggests but does not ask for. Nothing reads them:
-    #: the field exists so the model has somewhere other than ``amenities`` to
-    #: put "a newborn, so a crib". A name in both was asked for, and filters.
+    #: Amenities the request suggests but does not ask for: "a newborn, so a crib".
+    #: They never filter by themselves. The agent is told of them, as something it
+    #: may look for. A name in both was asked for, and filters.
     implied_amenities: tuple[str, ...] = ()
 
     #: Told in words that a flat is an entire place, the model kept the word and
@@ -499,6 +499,9 @@ class ParseResult:
     #: covers, then any name grounding rejected.
     unsupported_constraints: tuple[UnsupportedConstraint, ...]
     ungrounded: tuple[UngroundedValue, ...]
+    #: Amenities the request suggests without asking for them, each with a filter.
+    #: Not a filter, and nothing is unmet if a listing lacks one.
+    suggested_amenities: tuple[str, ...] = ()
     #: Every call in order, the accepted one last, each with its raw output.
     attempts: tuple[ParseAttempt, ...] = ()
 
@@ -543,6 +546,10 @@ def ground(body: Mapping[str, Any], grounding: Grounding) -> ParseResult:
         semantic_query=output.semantic_query,
         unsupported_constraints=(*reported, *moved),
         ungrounded=ungrounded,
+        # Only names a filter can use, and not one that already filters.
+        suggested_amenities=tuple(
+            sorted(set(output.implied_amenities) & grounding.amenities - set(output.amenities))
+        ),
     )
 
 

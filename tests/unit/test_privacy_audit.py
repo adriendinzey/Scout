@@ -919,8 +919,10 @@ class TestRedactionForPostingFailsClosed:
         assert "plus near (point removed) within 0.5 km" in " ".join(text.split())
         for stand_in in (REDACTED_NAME, REDACTED_SEARCH, REDACTED_EXPLANATION):
             assert stand_in in text
-        # And everything it withheld is in the trace that is not redacted.
-        assert " ".join(render_trace(run, NO_NAMES).split()).count(HOST_NAME) == 3
+        # And everything it withheld is in the trace that is not redacted: the title, the
+        # explanation, and the search text both in its step and in the line on searches.
+        assert text.count(REDACTED_SEARCH) == 2
+        assert " ".join(render_trace(run, NO_NAMES).split()).count(HOST_NAME) == 4
 
 
 HOST_NAME = "Sarah"
