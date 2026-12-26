@@ -108,7 +108,25 @@ class TestListingRow:
 
 
 class TestShortResults:
-    """A short search is not a count of matches, and the model cannot see why."""
+    """What a short search says about how many match, which the model cannot see."""
+
+    def test_when_every_listing_was_checked_the_note_says_these_are_all_of_them(self) -> None:
+        result = search_result(
+            Filters(neighbourhood_ids=(1, 2, 3), room_type_ids=(1, 2)),
+            [candidate(1)],
+            limit=10,
+            post_filter_columns=("neighbourhood_id", "room_type_id"),
+            exact=True,
+        )
+
+        body = SearchListingsResult(result).to_json()
+
+        assert body["note"] == "Every listing was checked: no others match these filters."
+        assert "post_filtered" not in body, "a warning about a check that no longer matters"
+
+    def test_a_full_result_needs_no_note_even_when_every_listing_was_checked(self) -> None:
+        full = search_result(Filters(), [candidate(i) for i in range(10)], limit=10, exact=True)
+        assert short_result_note(full) is None
 
     def test_a_full_result_needs_no_note(self) -> None:
         full = search_result(Filters(), [candidate(i) for i in range(10)], limit=10)
@@ -145,7 +163,7 @@ class TestShortResults:
     def test_a_short_pushed_down_search_still_points_at_the_exact_count(self) -> None:
         note = short_result_note(search_result(Filters(min_rating=4.9), [], limit=10))
         assert note is not None
-        assert "slightly fewer than match" in note
+        assert "the index can miss most of them" in note
         assert "count_matches" in note
 
     def test_the_result_names_its_caveats_only_when_there_are_some(self) -> None:

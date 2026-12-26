@@ -464,6 +464,13 @@ Notable changes to Scout. Format loosely follows
 
 ### Fixed
 
+- A search could say that nothing matched when something did. When few listings
+  match, the index's walk often ends before it has reached them: on London it
+  returned 4 of 8 on average for one filter set, and usually none of 1 for another. When the index
+  returns fewer than the limit, a search now reads every row, so a short result is
+  every listing that matches. That takes about 50 ms, and a search that fills its
+  limit never pays it. `index_rows` and `exact` on each attempt keep the index's own
+  answer apart, and `SCOUT_EXACT_WHEN_SHORT=false` turns the check off to measure it.
 - Parse turned a purpose into a required amenity ("a first trip with a newborn" into
   a crib) and reported a quality as something Scout cannot search for ("near the
   water"). The answer now has a field for amenities a request only suggests, which

@@ -23,7 +23,7 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Callable, Iterator, Sequence
-from typing import Any
+from typing import Any, Final
 
 import psycopg
 import pytest
@@ -72,6 +72,8 @@ SETTINGS = Settings(  # type: ignore[call-arg]
     candidate_pool=EF_SEARCH,
     disjunction_fanout_cap=4,
 )
+#: A search that is the index's own, however little it finds.
+INDEX_ALONE = SETTINGS.model_copy(update={"exact_when_short": False})
 
 # A second spelling of an indexed amenity, as the snapshot has dozens of: a
 # filter naming it must reach the same column as the canonical name.
@@ -434,6 +436,110 @@ def test_past_the_fanout_cap_one_post_filtered_query_runs_and_says_so(
     assert attempt.rows == len(result.candidates) > 0
 
 
+def _true_nearest(
+    conn: Connection, retriever: Retriever, filters: Filters, where: str
+) -> list[int]:
+    """Every listing satisfying `where`, nearest first, found without the search's SQL."""
+    table = sql.Identifier(TEST_SCHEMA, "listings")
+    ids = [
+        int(row[0])
+        for row in conn.execute(
+            sql.SQL("SELECT id FROM {} WHERE {}").format(table, sql.SQL(where))
+        ).fetchall()
+    ]
+    measured = retriever.measure(ids, filters, QUERY_TEXT)
+    assert all(found.meets_request for found in measured.values())
+    return sorted(ids, key=lambda listing_id: (measured[listing_id].distance, listing_id))
+
+
+def _index_alone(retriever: Retriever) -> Retriever:
+    return Retriever.from_pool(retriever._pool, TextEncoder(), settings=INDEX_ALONE)
+
+
+QUERY_TEXT = "anything"
+#: Few listings meet both, so the index's walk ends before it has reached them all.
+FEW: Final = Filters(max_price=60, min_rating=4.5)
+FEW_SQL: Final = "price_gbp <= 60 AND rating >= 4.5::float4"
+
+
+def test_a_search_the_index_cuts_short_still_returns_every_match(
+    corpus: Connection, retriever: Retriever
+) -> None:
+    truth = _true_nearest(corpus, retriever, FEW, FEW_SQL)
+    alone = _index_alone(retriever).search(FEW, QUERY_TEXT, limit=EF_SEARCH).attempt
+    assert 0 < len(truth) < EF_SEARCH
+    assert alone.rows < len(truth), "the index found them all, so this proves nothing"
+
+    result = retriever.search(FEW, QUERY_TEXT, limit=EF_SEARCH)
+
+    assert [found.id for found in result.candidates] == truth
+    assert result.attempt.exact and result.attempt.found_all
+    assert result.attempt.index_rows == alone.rows
+
+
+def test_a_condition_checked_after_the_scan_cannot_leave_a_search_short(
+    corpus: Connection, retriever: Retriever
+) -> None:
+    """Hundreds match, but few of the closest 100 do. The closest 50 of them come back."""
+    filters, limit = Filters(amenities=("Wifi", "Kitchen")), 50
+    truth = _true_nearest(corpus, retriever, filters, "amenities @> ARRAY['Wifi', 'Kitchen']")
+    alone = _index_alone(retriever).search(filters, QUERY_TEXT, limit=limit).attempt
+    assert alone.rows < limit < len(truth)
+
+    result = retriever.search(filters, QUERY_TEXT, limit=limit)
+
+    assert [found.id for found in result.candidates] == truth[:limit]
+    assert result.attempt.exact
+    assert not result.attempt.found_all, "it filled its limit, so more may match"
+
+
+def test_past_the_fanout_cap_a_short_result_is_every_match_too(
+    corpus: Connection, retriever: Retriever, neighbourhoods: dict[str, int]
+) -> None:
+    filters = FEW.model_copy(update={"neighbourhood_ids": tuple(neighbourhoods.values())})
+
+    result = retriever.search(filters, QUERY_TEXT, limit=EF_SEARCH)
+
+    assert result.attempt.fanout_capped
+    assert [found.id for found in result.candidates] == _true_nearest(
+        corpus, retriever, filters, FEW_SQL
+    )
+
+
+def test_a_search_that_fills_its_limit_reads_no_more_than_the_index(
+    retriever: Retriever, executed_plans: list[dict[str, Any]]
+) -> None:
+    result = retriever.search(Filters(max_price=200), QUERY_TEXT, limit=10)
+
+    assert result.attempt.rows == result.attempt.index_rows == 10
+    assert not result.attempt.exact and not result.attempt.found_all
+    assert len(executed_plans) == 1
+
+
+def test_with_the_check_off_a_short_result_is_the_index_s_own(
+    retriever: Retriever, executed_plans: list[dict[str, Any]]
+) -> None:
+    """How the index is measured: nothing exact may be counted as its work."""
+    result = _index_alone(retriever).search(FEW, QUERY_TEXT, limit=EF_SEARCH)
+
+    assert result.attempt.rows == result.attempt.index_rows < EF_SEARCH
+    assert not result.attempt.exact and not result.attempt.found_all
+    assert len(executed_plans) == 1
+
+
+def test_a_check_that_fails_raises_rather_than_returning_what_the_index_found(
+    retriever: Retriever, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(conn: Connection, query: RetrievalQuery) -> None:
+        raise psycopg.errors.QueryCanceled("canceling statement due to statement timeout")
+
+    monkeypatch.setattr(search_module, "_refuse_an_index", refuse)
+
+    with pytest.raises(RetrievalError) as caught:
+        retriever.search(FEW, QUERY_TEXT, limit=EF_SEARCH)
+    assert caught.value.timed_out
+
+
 def test_an_amenity_without_a_column_is_a_recorded_post_filter(
     corpus: Connection, retriever: Retriever
 ) -> None:
@@ -543,8 +649,12 @@ def test_every_statement_a_search_runs_takes_its_filters_as_index_cond(
     )
     result = retriever.search(filters, "anything", limit=10)
 
-    assert len(executed_plans) == len(result.attempt.branches) == 2
-    for plan in executed_plans:
+    *scans, every_row = executed_plans
+    assert len(scans) == len(result.attempt.branches) == 2
+    # The index fell short on so narrow a filter, so every row was read as well.
+    assert result.attempt.exact
+    assert not [node for node in plan_nodes(every_row) if "Index Name" in node]
+    for plan in scans:
         scan = _brindle_scan(plan)
         text = render_plan(plan)
         condition = str(scan.get("Index Cond", ""))

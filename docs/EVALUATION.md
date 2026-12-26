@@ -100,7 +100,7 @@ predicate. Comparing methods on different predicates measures nothing.
 
 | Method | What it is |
 |---|---|
-| **Brindle** | Predicate pushed into the index |
+| **Brindle** | Predicate pushed into the index, run with `SCOUT_EXACT_WHEN_SHORT=false` so that nothing exact is counted as its work |
 | **pgvector post-filter** | HNSW `ORDER BY ... LIMIT k`, filter applied after |
 | **pgvector iterative** | `hnsw.iterative_scan = relaxed_order` |
 | **Exact** | Sequential scan, same `WHERE` and `ORDER BY` — **ground truth for recall** |

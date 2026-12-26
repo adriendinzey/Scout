@@ -129,6 +129,8 @@ def attempt(**fields: Any) -> Attempt:
         fanout_capped=False,
         post_filter_columns=(),
         null_excluding_columns=("price_gbp",),
+        index_rows=47,
+        exact=False,
         rows=47,
         cold=False,
         embed_ms=8.0,
@@ -947,6 +949,41 @@ def test_no_match_is_reported_as_a_result() -> None:
     assert line_starting(text, "Results:") == "Results:     none: no search returned a listing"
 
 
+def test_no_match_after_checking_every_listing_is_said_to_be_proof() -> None:
+    checked = attempt(rows=0, index_rows=0, exact=True, post_filter_columns=("has_gym",))
+    text = flat(render_trace(run(candidates=(), attempts=(checked,)), NAMES))
+
+    assert "Results: none: every listing was checked, and none matches" in text
+    assert "after the scan" not in text
+
+
+@pytest.mark.parametrize(
+    ("index_rows", "rows", "says"),
+    [
+        (4, 8, "the index found only 4, so every listing was checked, which found 8"),
+        (8, 8, "every listing was checked: no others match"),
+        (0, 0, "every listing was checked: none matches"),
+    ],
+)
+def test_a_search_that_checked_every_listing_says_what_the_index_had_missed(
+    index_rows: int, rows: int, says: str
+) -> None:
+    """And drops the warnings about a short result, which are no longer true of it."""
+    checked = attempt(
+        index_rows=index_rows,
+        rows=rows,
+        exact=True,
+        fanout_capped=True,
+        requested_branches=6,
+        post_filter_columns=("neighbourhood_id",),
+    )
+    text = flat(render_trace(run(attempts=(checked,)), NAMES))
+
+    assert says in text
+    assert "capped" not in text
+    assert "does not mean fewer listings match" not in text
+
+
 def test_no_match_after_a_post_filter_says_more_may_exist() -> None:
     post_filtered = attempt(rows=0, post_filter_columns=("has_gym",))
     text = flat(render_trace(run(candidates=(), attempts=(post_filtered,)), NAMES))
@@ -1268,6 +1305,8 @@ def test_an_attempt_carries_its_record_in_full() -> None:
         "fanout_capped": False,
         "post_filter_columns": [],
         "null_excluding_columns": ["price_gbp"],
+        "index_rows": 47,
+        "exact": False,
         "rows": 3,
         "cold": False,
         "embed_ms": 8.0,
