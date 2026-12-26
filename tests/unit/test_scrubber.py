@@ -94,7 +94,15 @@ class TestTheHostsNameIsRemoved:
             assert scrub_personal_names(review) == review
 
     def test_what_comes_before_a_name_and_a_comma_is_not_always_a_name(self) -> None:
-        for opener in ("Lovely", "Luckily", "Fortunately", "Hey", "Superhost", "Regards"):
+        for opener in (
+            "Lovely",
+            "Actually",
+            "Luckily",
+            "Fortunately",
+            "Hey",
+            "Superhost",
+            "Regards",
+        ):
             assert scrub_personal_names(f"{opener}, Natasha helped.") == f"{opener}, {N} helped."
         assert scrub_personal_names("Close to Victoria, Natasha said.") == (
             f"Close to Victoria, {N} said."
@@ -112,9 +120,11 @@ class TestTheHostsNameIsRemoved:
     def test_places_that_are_also_names_make_a_list_of_places(self) -> None:
         for review in ("Stations: Victoria, Angel.", "Victoria, Chelsea and Hackney are close."):
             assert scrub_personal_names(review).startswith(review.split(",")[0])
-        assert scrub_personal_names("Victoria, Ben and Theo were lovely.") == (
-            f"{N}, {N} and {N} were lovely."
-        )
+        for review in (
+            "Victoria, Ben and Theo were lovely.",
+            "Ben, Victoria and Theo were lovely.",
+        ):
+            assert scrub_personal_names(review) == f"{N}, {N} and {N} were lovely."
 
     def test_the_words_of_a_german_list_are_kept(self) -> None:
         review = "Bettwäsche, Geschirr und Töpfe waren gut. Die Wohnung war sauber und ruhig."

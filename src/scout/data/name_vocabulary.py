@@ -173,7 +173,7 @@ CALENDAR_AND_LANGUAGE: frozenset[str] = frozenset(
 COMMON_WORDS: frozenset[str] = frozenset(
     {
         # English: function words and sentence starters.
-        "a", "about", "absolutely", "access", "accommodation",
+        "a", "about", "absolutely", "access", "accommodation", "actually",
         "additionally", "after", "again", "air", "all", "also", "although",
         "always", "amazing", "amenities", "an", "and", "another", "any",
         "anyone", "anything", "apart", "apartment", "appreciated", "area",
