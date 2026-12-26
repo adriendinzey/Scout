@@ -114,7 +114,8 @@ capitalized word is taken for a name when all of the following hold:
 - it is not part of a place name, either before a place word ("Hyde Park",
   "Stamford bridge", "King's Cross") or after a place prefix ("St Pancras");
 - it sits mid-sentence, or it starts a sentence and is followed by a word people
-  are followed by ("Natasha was", "Maria's", "Maria Lopez").
+  are followed by ("Natasha was", "Maria's", "Maria Lopez") or by another name
+  in a list ("Anna, Ben and Theo").
 
 German capitalizes every noun, so in a German review the word also needs a cue in
 front of it ("Gastgeberin Anna", "mit Anna war"). A name that is also a London
@@ -148,6 +149,14 @@ the unlabelled pool by 18 removals, 0.3%. Every figure was measured on the raw
 review text, which is what the scrubber sees on the way to the embedding: the
 template scrubs first and strips markup after, so a `<br/>` still ends a
 sentence, and the display path will see the same thing.
+
+The rule for a list of names was added on 2026-12-26, after a first name that opened
+one ("the kids: Anna, Ben") was seen in a review on its way to the model. It was
+measured on another 1% sample, 22,466 reviews, drawn without regard to the earlier
+ones. There it removed 28 more words and put none back, and recall went from 96.84% to
+96.89% (four more of 9,214 mentions). The host is rarely the one who opens a list, so
+recall says little about it. Of the 28 words, 12 are the first name of at least five
+hosts or reviewers in the snapshot, and 13 are the name of none.
 
 **What it misses**, which is the part that matters for privacy:
 

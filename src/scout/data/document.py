@@ -332,14 +332,29 @@ def _name_indexes(text: str, words: Sequence[_Word]) -> set[int]:
         else:
             names.add(index)
 
+    def repeated() -> set[int]:
+        named = {words[index].stem for index in names}
+        return {
+            index for index, word in enumerate(words) if word.stem in named and candidate(index)
+        }
+
     # A name found once is a name everywhere in the same text: "Natasha. ...
     # Natasha helped us" has one sentence-initial mention the rules above
     # cannot decide on their own.
-    named = {words[index].stem for index in names}
-    names.update(
-        index for index, word in enumerate(words) if word.stem in named and candidate(index)
-    )
-    return names
+    names |= repeated()
+    # "Anna, Ben and Theo were lovely", "the kids: Felix (5), Mia": the first of a list
+    # of names opens the sentence, so its capital says nothing, but the name after it
+    # does. With only a space between them it is "Met Natasha", which is not a list.
+    names |= {
+        index
+        for index, following in enumerate(words[1:])
+        if words[index].initial
+        and candidate(index)
+        and index + 1 in names
+        and not following.initial
+        and not _only_space_between(text, words[index], following)
+    }
+    return names | repeated()
 
 
 _REPEATED_PLACEHOLDER: Final = re.compile(
@@ -354,8 +369,9 @@ def scrub_personal_names(text: str) -> str:
     capitalized word is taken for a name when it is not in the exception
     vocabulary, is not part of a place name, and either sits mid-sentence or,
     at the start of a sentence, is followed by a word people are followed by
-    ("Natasha was", "Neo and", "Maria's"). German text, which capitalizes every
-    noun, needs a stronger cue: a word like "Gastgeberin" or "Danke" before it.
+    ("Natasha was", "Neo and", "Maria's") or by another name in a list ("Anna,
+    Ben and Theo"). German text, which capitalizes every noun, needs a stronger
+    cue: a word like "Gastgeberin" or "Danke" before it.
 
     It misses names written in lower case, names that are also everyday words
     or places ("June", "Chelsea" at the start of a sentence), and names in

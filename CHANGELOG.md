@@ -466,6 +466,10 @@ Notable changes to Scout. Format loosely follows
 
 ### Fixed
 
+- The name scrubber kept the first name of a list that opens a sentence ("Anna, Ben and
+  Theo were lovely", "the kids: Anna, Ben"). Shown and quoted reviews are fixed at once.
+  Documents embedded before this keep the name until `scout data docs` and `scout data
+  embed` run again, which touch only the listings whose text changed.
 - The agent's closing words contradicted its own run: it said it had loosened no
   filter when it had, and that Scout has no filter for a workspace when it does. Each
   search result now names the request's filters that search let go, the agent is told

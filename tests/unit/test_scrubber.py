@@ -59,6 +59,45 @@ class TestTheHostsNameIsRemoved:
             scrub_personal_names("We stayed with Sam and Jakob.") == f"We stayed with {N} and {N}."
         )
 
+    @pytest.mark.parametrize(
+        ("review", "scrubbed"),
+        [
+            ("Anna, Ben and Theo were lovely.", f"{N}, {N} and {N} were lovely."),
+            ("Great stay. Anna, Ben and Theo!", f"Great stay. {N}, {N} and {N}!"),
+            ("The kids: Oliver, Felix and Theo.", f"The kids: {N}, {N} and {N}."),
+            ("The kids : Oliver (5), Felix (3)", f"The kids : {N} (5), {N} (3)"),
+            ("Great stay<br/>Anna / Ben", f"Great stay<br/>{N} / {N}"),
+        ],
+    )
+    def test_the_first_name_of_a_list_that_opens_a_sentence(
+        self, review: str, scrubbed: str
+    ) -> None:
+        """Its capital says nothing there. The name after it does."""
+        assert scrub_personal_names(review) == scrubbed
+
+    def test_the_first_name_of_a_list_is_removed_everywhere(self) -> None:
+        assert scrub_personal_names("Anna, Ben helped. Lovely room. Anna. Ten out of ten.") == (
+            f"{N}, {N} helped. Lovely room. {N}. Ten out of ten."
+        )
+
+    def test_a_list_that_opens_a_sentence_and_names_nobody(self) -> None:
+        for review in (
+            "Nearby: Hackney, Dalston and Shoreditch.",
+            "Pros: Quiet, Clean, Cosy.",
+            "Zorblat, near the garden.",
+            "Die Wohnung war sauber und ruhig. Betten, Handtücher und Geschirr waren gut.",
+        ):
+            assert scrub_personal_names(review) == review
+
+    def test_what_comes_before_a_name_and_a_comma_is_not_always_a_name(self) -> None:
+        assert scrub_personal_names("Lovely, Natasha helped us.") == f"Lovely, {N} helped us."
+        assert scrub_personal_names("Close to Victoria, Natasha said.") == (
+            f"Close to Victoria, {N} said."
+        )
+
+    def test_a_name_in_the_next_sentence_makes_no_list(self) -> None:
+        assert scrub_personal_names("Zorblat. Natasha was great.") == f"Zorblat. {N} was great."
+
     def test_a_name_found_once_is_removed_everywhere(self) -> None:
         """A bare sentence-initial name is decided by the other mention."""
         review = "Lovely room. Thanks again Ashok! Ashok. What a host."
