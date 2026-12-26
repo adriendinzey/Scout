@@ -231,9 +231,14 @@ def test_a_listing_that_misses_the_request_follows_those_that_meet_it() -> None:
     assert in_order((3, 2, 1), considered, Filters()) == (2, 1, 3)
 
 
+def test_a_fourth_pick_that_meets_the_request_is_not_lost_to_three_that_miss_it() -> None:
+    considered = [ranked(1), *(ranked(n, meets=False) for n in (2, 3, 4))]
+    assert in_order((2, 3, 4, 1), considered, Filters(room_type_ids=(1,))) == (1, 2, 3)
+
+
 def test_at_most_three_are_recommended_and_none_twice() -> None:
     considered = [ranked(n) for n in range(1, 6)]
-    assert in_order((4, 2, 4, 5, 1), considered, Filters()) == (4, 2)
+    assert in_order((4, 2, 4, 5, 1), considered, Filters()) == (4, 2, 5)
     assert in_order((4, 2, 5, 1), considered, Filters()) == (4, 2, 5)
     assert RECOMMENDED == 3
 
@@ -502,12 +507,23 @@ def test_a_listing_with_no_reviews_can_be_recommended_and_says_so() -> None:
         ("Quiet, for 60€.", "price"),
         ("Quiet, about 90 pounds a night.", "price"),
         ("Quiet, at GBP 90.", "price"),
+        ("Quiet, for fifty pounds.", "price"),
+        ("Quiet, at 150 a night.", "price"),
+        ("Quiet, and 150/night.", "price"),
+        ("Quiet, and it fits your 450 budget.", "price"),
+        ("Quiet, and within your budget of 450.", "price"),
         ("Quiet. Book at www.example.com", "contact"),
         ("Quiet. See example.com/pay", "contact"),
         ("Quiet. Write to me@example.com", "contact"),
         ("Quiet. Ring +44 (0)20 7946 0018.", "contact"),
+        ("Quiet. Ring 020 - 7946 - 0018.", "contact"),
+        ("Quiet. Message t.me/bookdirect", "contact"),
+        ("Quiet. See example.xyz for more.", "contact"),
+        ("Quiet. Message @bookdirect", "contact"),
+        ("quiet " * 61, "too_long"),
         ('"Best in London".', "misquoted"),
         ("A “sauna” too.", "misquoted"),
+        ("One guest called it 'the best in London'.", "misquoted"),
     ],
 )
 def test_a_reason_that_may_not_be_shown_is_dropped_and_its_listing_kept(
@@ -535,6 +551,45 @@ def test_a_link_or_a_number_in_a_review_is_not_passed_on_as_a_quotation(passage:
 
     assert answer.evidence_dropped == ("contact",)
     assert passage not in render_answer(answer)
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "The guests' own rooms and the hosts' garden are quiet.",
+        "It's clean. The guest's desk isn't big.",
+        "A budget kitchen, 2 minutes a day from the 24 bus.",
+        "quiet " * 60,
+        "Clean.Es muy tranquilo, and near the no. 10 bus.",
+    ],
+    ids=["plural owners", "short forms", "no price", "as long as allowed", "a missing space"],
+)
+def test_a_reason_with_nothing_wrong_in_it_is_kept(reason: str) -> None:
+    assert reply({**QUIET, "reason": reason}).dropped == ()
+
+
+def test_a_short_sentence_in_chinese_says_enough() -> None:
+    """Five characters, and as much as "the place is very quiet"."""
+    asked = brief(
+        Evidence(
+            ranked(41), reviews("\u5f88\u5e72\u51c0\u3002\u623f\u5b50\u5f88\u5b89\u9759\u3002")
+        )
+    )
+    copied = "\u623f\u5b50\u5f88\u5b89\u9759"
+
+    answer = reply(pick(1, "One guest found it very quiet.", ("review 1", copied)), to=asked)
+    assert answer.recommendations[0].quotes[0].passages == (copied + "\u3002",)
+
+    answer = reply(pick(1, "Clean.", ("review 1", "\u5e72\u51c0")), to=asked)
+    assert answer.evidence_dropped == ("too_short",)
+
+
+def test_a_fifth_piece_of_evidence_is_not_used() -> None:
+    """The prompt asks for four at most, and a list has no upper limit in a schema."""
+    facts = ["Area: Hackney", "1 bed", "1 bathroom", "The host is a superhost", "Sleeps 2 guests"]
+    answer = reply(pick(1, "Fine for two.", *(("facts", fact) for fact in facts)))
+    assert answer.evidence_dropped == ("too_many",)
+    assert len(answer.recommendations[0].facts) == 4
 
 
 @pytest.mark.parametrize("words", ["so quiet at night", "So quiet at night.", "3-bed"])
@@ -711,7 +766,13 @@ def test_a_budget_some_search_went_past_is_not_said_to_have_been_kept() -> None:
     assert budget_text(asked, attempts) == (
         "I read your budget as up to £150 a night. Some searches went outside it."
     )
-    assert budget_text(asked, [attempt(Filters(max_price=120))]) == "I searched up to £150 a night."
+
+
+def test_a_budget_no_search_covered_is_not_said_to_have_been_searched() -> None:
+    """Nothing between £120 and £150 was looked at."""
+    asked, lower = Filters(max_price=150), attempt(Filters(max_price=120))
+    assert budget_text(asked, [lower]) == "I read your budget as up to £150 a night."
+    assert budget_text(asked, [lower, attempt(asked)]) == "I searched up to £150 a night."
 
 
 @pytest.mark.parametrize(

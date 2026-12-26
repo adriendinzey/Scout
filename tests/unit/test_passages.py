@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from scout.graph.passages import LINE_END, SENTENCE_END, find, loosened, merged, widened
+from scout.graph.passages import find, line_ends, loosened, merged, sentence_ends, widened
 
 REVIEW = (
     "Lovely host. It\u2019s not quiet at all\u2026  we slept well-ish! "
@@ -67,6 +67,14 @@ def test_a_letter_that_becomes_two_in_lower_case_does_not_shift_the_place() -> N
     assert text[place[0] : place[1]] == "grill nearby"
 
 
+@pytest.mark.parametrize("words", ["the caf\u00e9", "the cafe\u0301", "CAF\u00c9"])
+def test_an_accent_stored_apart_from_its_letter_is_the_same_letter(words: str) -> None:
+    for text in ("Near the caf\u00e9 bar", "Near the cafe\u0301 bar"):
+        place = find(words, text)
+        assert place is not None
+        assert text[place[1] :] == " bar", "the accent is part of the passage"
+
+
 def test_two_copies_that_say_the_same_read_the_same() -> None:
     assert loosened("  \u201cIt\u2019s  Fine!\u201d ") == loosened("it's fine") == "it's fine"
 
@@ -74,13 +82,32 @@ def test_two_copies_that_say_the_same_read_the_same() -> None:
 def widen(words: str, text: str) -> str:
     place = find(words, text)
     assert place is not None
-    start, stop = widened(place, text, SENTENCE_END)
+    start, stop = widened(place, text, sentence_ends(text))
     return text[start:stop]
 
 
 def test_a_clipped_copy_is_shown_with_the_rest_of_its_sentence() -> None:
     """ "Quiet at all" by itself would say the opposite of what the guest wrote."""
-    assert widen("quiet at all", REVIEW) == "It\u2019s not quiet at all\u2026"
+    assert (
+        widen("quiet at all", "Nice. It\u2019s not quiet at all. Ok")
+        == "It\u2019s not quiet at all."
+    )
+
+
+@pytest.mark.parametrize(
+    ("words", "sentence"),
+    [
+        ("or heating in the room", "There is no A.C. or heating in the room."),
+        ("is very quiet", "I would not say St. Pancras is very quiet."),
+        ("quiet at all in the flat", "It was not... quiet at all in the flat."),
+        ("quiet at all in the flat", "It was not\u2026 quiet at all in the flat."),
+        ("minutes from the tube", "It is not approx. 10 minutes from the tube."),
+    ],
+    ids=["initials", "a saint", "a pause", "a pause in one character", "a word cut short"],
+)
+def test_a_stop_that_may_not_end_a_sentence_does_not_cut_one(words: str, sentence: str) -> None:
+    """Each of these would lose its "no" or its "not"."""
+    assert widen(words, f"Lovely host. {sentence} Thanks!") == sentence
 
 
 @pytest.mark.parametrize(
@@ -106,7 +133,7 @@ def test_a_stored_fact_is_widened_to_its_own_line() -> None:
     text = "Sleeps 2 guests.\n1.5 bathrooms.\nListed: St. Pancras view."
     place = find("Pancras", text)
     assert place is not None
-    start, stop = widened(place, text, LINE_END)
+    start, stop = widened(place, text, line_ends(text))
     assert text[start:stop].strip() == "Listed: St. Pancras view."
 
 

@@ -38,7 +38,15 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from scout.data.parsers import OTHER_PROPERTY_TYPE
 from scout.graph.evidence import REVIEWS_PER_LISTING, Evidence
 from scout.graph.parse import ROOM_TYPE_OF_HOME, ParseResult
-from scout.graph.passages import LINE_END, SENTENCE_END, Span, find, loosened, merged, widened
+from scout.graph.passages import (
+    Span,
+    find,
+    line_ends,
+    loosened,
+    merged,
+    sentence_ends,
+    widened,
+)
 from scout.graph.prompts.answer import SYSTEM_PROMPT, document, request_message
 from scout.graph.state import (
     Answer,
@@ -139,9 +147,7 @@ def in_order(
     that :func:`may_come_first` allows: one the model picked is moved up, or the best
     ranked is added.
     """
-    order = sorted(
-        dict.fromkeys(picked[:RECOMMENDED]), key=lambda n: not considered[n - 1].meets_request
-    )
+    order = sorted(dict.fromkeys(picked), key=lambda n: not considered[n - 1].meets_request)
     first = may_come_first(considered, asked)
     if first and order[0] not in first:
         best = next((number for number in picked if number in first), first[0])
@@ -371,22 +377,37 @@ def response_schema() -> dict[str, Any]:
 
 #: The fewest characters a guest's words must have to be evidence of anything. "Great" and
 #: "so quiet" are in many reviews and say nothing by themselves; "the street is quiet"
-#: does.
+#: does. A Chinese, Japanese or Korean character counts as three, because it says about as
+#: much as three letters.
 SHORTEST_PASSAGE: Final = 12
 
-# An amount of money, with a sign or in words.
+#: The most pieces of evidence used for one listing, as the prompt asks.
+MOST_PIECES: Final = 4
+
+#: The longest a reason may be, in words. The prompt asks for 40. This is half as many
+#: again, so that one a little over is not lost and one that runs on is not shown.
+LONGEST_REASON: Final = 60
+
+# Money in words, or a number a night. A currency sign is looked for by its kind.
 _PRICE: Final = re.compile(
-    r"\d\s*(?:pounds?|quid|gbp|euros?|eur|dollars?|usd)\b|\b(?:gbp|eur|usd)\s*\d", re.IGNORECASE
-)
-# A link, an address or a phone number. Nothing an answer has to say needs one, and it is
-# the one thing a planted review could have passed on that would do a reader harm, whether
-# in the model's words or in the review's own.
-_CONTACT: Final = re.compile(
-    r"https?:|www\.|\S@\S|(?:\d[\s().-]?){10}"
-    r"|\w\.(?:com|co|org|net|info|io|ly|app|link|site|shop|biz|uk|eu)\b",
+    r"\b(?:pounds?|quid|gbp|euros?|eur|dollars?|usd)\b"
+    r"|\d\s*(?:a|per|each|/)\s*night"
+    r"|\d\s*budget|\bbudget (?:\w+ ){0,3}\d",
     re.IGNORECASE,
 )
-_TYPED_QUOTE: Final = re.compile(r"[\"“”]([^\"“”]+)[\"“”]|\u2018(.+?)\u2019(?!\w)")
+# A link, a handle, an address or a phone number. Nothing an answer has to say needs one,
+# and it is the one thing a planted review could have passed on that would do a reader
+# harm, whether in the model's words or in the review's own. The endings of names are read
+# in lower case only: "clean.Es" is a missing space.
+_CONTACT: Final = re.compile(
+    r"https?:|www\.|\S@\S|(?<!\w)@\w|(?:\d[\s().\-/]{0,3}){10}|\w\.[a-z]{2,}/\w"
+    r"|\w\.(?-i:com|co|org|net|info|io|ly|me|app|link|site|shop|store|online|biz|xyz|tv"
+    r"|uk|eu|de|fr|es|nl|be|ch|at|ru|us)\b",
+    re.IGNORECASE,
+)
+# Words in quotation marks. A single straight mark opens only where no word runs into it,
+# which leaves apostrophes alone.
+_TYPED_QUOTE: Final = re.compile(r"[\"“”]([^\"“”]+)[\"“”]|(?<!\w)['\u2018](.+?)['\u2019](?!\w)")
 
 
 @dataclass(frozen=True, slots=True)
@@ -415,16 +436,33 @@ def check_piece(
     if source.listing != listing:
         return "another_listing"
     copied, a_fact = loosened(piece.words), source.review is None
-    if not a_fact and len(copied) < SHORTEST_PASSAGE:
+    if not a_fact and _length(copied) < SHORTEST_PASSAGE:
         return "too_short"
     place = find(piece.words, source.text)
     if place is None:
         return "not_found"
-    span = widened(place, source.text, LINE_END if a_fact else SENTENCE_END)
+    ends = line_ends if a_fact else sentence_ends
+    span = widened(place, source.text, ends(source.text))
     whole = source.text[span[0] : span[1]]
     if a_fact and loosened(whole) != copied:
         return "part_of_a_fact"
     return "contact" if _CONTACT.search(whole) else Passage(source, span)
+
+
+def check_evidence(
+    picked: PickedListing, sources: Sequence[Source]
+) -> list[Passage | EvidenceDropped]:
+    """What becomes of each piece of evidence for one listing, in order."""
+    return [
+        check_piece(piece, picked.listing, sources) if number <= MOST_PIECES else "too_many"
+        for number, piece in enumerate(picked.evidence, start=1)
+    ]
+
+
+def _length(text: str) -> int:
+    return sum(
+        3 if char.isalnum() and unicodedata.east_asian_width(char) == "W" else 1 for char in text
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -448,6 +486,8 @@ def check_reason(
     text = " ".join(reason.split())
     if not text:
         return "blank"
+    if len(text.split()) > LONGEST_REASON:
+        return "too_long"
     if _PRICE.search(text) or any(unicodedata.category(char) == "Sc" for char in text):
         return "price"
     if _CONTACT.search(text):
@@ -502,7 +542,8 @@ def budget_text(asked: Filters, attempts: Iterable[Attempt]) -> str | None:
     """How the budget was read, or ``None`` when the request set no price.
 
     Parse keeps a nightly figure and not whether the guest gave a total, so this says
-    only what is true either way. "Searched" holds only while every search kept to it.
+    only what is true either way. "Searched" holds only if some search covered all of it
+    and none went outside.
     """
     if asked.max_price is None and asked.min_price is None:
         return None
@@ -516,9 +557,13 @@ def budget_text(asked: Filters, attempts: Iterable[Attempt]) -> str | None:
     if asked.max_price is not None and nights is not None and nights > 1:
         total = _total_of_a_rounded_price(asked.max_price, nights)
         spent += f", which is {'at most ' if asked.min_price else ''}{total} for {nights} nights"
-    if any({"min_price", "max_price"} & {*loosened_filters(asked, a.filters)} for a in attempts):
+    searched = [attempt.filters for attempt in attempts]
+    if any({"min_price", "max_price"} & {*loosened_filters(asked, used)} for used in searched):
         return f"I read your budget as {spent}. Some searches went outside it."
-    return f"I searched {spent}."
+    bounds = (asked.min_price, asked.max_price)
+    if any((used.min_price, used.max_price) == bounds for used in searched):
+        return f"I searched {spent}."
+    return f"I read your budget as {spent}."
 
 
 def _total_of_a_rounded_price(nightly: float, nights: int) -> str:
@@ -614,7 +659,7 @@ def answer_from(brief: Brief, response: LlmResponse) -> Answer:
             continue
         if picked.listing in checked:  # A second reason for one listing adds nothing.
             continue
-        pieces = [check_piece(piece, picked.listing, sources) for piece in picked.evidence]
+        pieces = check_evidence(picked, sources)
         evidence_dropped += [piece for piece in pieces if not isinstance(piece, Passage)]
         reason = check_reason(
             picked.reason,

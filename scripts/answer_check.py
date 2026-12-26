@@ -55,7 +55,7 @@ from scout.graph.answer import (
     answer_from,
     answer_without_reasons,
     build_request,
-    check_piece,
+    check_evidence,
     shortlist,
     wanted_amenities,
     why_no_reasons,
@@ -398,8 +398,7 @@ def check_each_piece(brief: Brief, response: LlmResponse) -> list[dict[str, Any]
             "dropped": None if isinstance(found, Passage) else found,
         }
         for picked in reply.recommendations
-        for piece in picked.evidence
-        for found in [check_piece(piece, picked.listing, sources)]
+        for piece, found in zip(picked.evidence, check_evidence(picked, sources), strict=True)
     ]
 
 
@@ -435,6 +434,8 @@ def folder_for(chosen: Path | None) -> Path:
             f"use a folder under data/, which is ignored, or one outside"
         )
     folder.mkdir(parents=True, exist_ok=True)
+    if any(folder.iterdir()):
+        raise CheckError(f"{chosen} already holds files, and a reply in it may have been paid for")
     return folder
 
 

@@ -195,16 +195,24 @@ def _at_least_as_strict(name: str, used: Filters, asked: Filters) -> bool:
 
 #: Why a piece of the model's evidence was thrown away: it names a document that was not
 #: sent, or one about another listing, its words are not in that document, a guest's are
-#: too few to mean anything, a stored fact's are only part of it, or the passage holds a
-#: link, an address or a phone number.
+#: too few to mean anything, a stored fact's are only part of it, the passage holds a link,
+#: an address or a phone number, or it is one piece more than a listing may have.
 EvidenceDropped = Literal[
-    "no_such_document", "another_listing", "not_found", "too_short", "part_of_a_fact", "contact"
+    "no_such_document",
+    "another_listing",
+    "not_found",
+    "too_short",
+    "part_of_a_fact",
+    "contact",
+    "too_many",
 ]
 
-#: Why a reason was thrown away: it says nothing, none of its evidence was good, it puts
-#: words that were not sent in quotation marks, it names a price, it holds a link, an
-#: address or a phone number, or it is about a listing nobody sent.
-ReasonDropped = Literal["blank", "no_evidence", "misquoted", "price", "contact", "unknown_listing"]
+#: Why a reason was thrown away: it says nothing, it runs on, none of its evidence was
+#: good, it puts words that were not sent in quotation marks, it names a price, it holds a
+#: link, an address or a phone number, or it is about a listing nobody sent.
+ReasonDropped = Literal[
+    "blank", "too_long", "no_evidence", "misquoted", "price", "contact", "unknown_listing"
+]
 
 #: Why an answer has none of the model's reasons. ``cost_ceiling`` and ``no_time`` are
 #: calls that were not made. The rest are calls that gave nothing that could be used.

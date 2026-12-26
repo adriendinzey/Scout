@@ -283,6 +283,14 @@ def test_nothing_is_written_where_git_could_commit_it() -> None:
             folder_for(tracked)
 
 
+def test_a_folder_with_files_in_it_is_not_written_over(tmp_path: Path) -> None:
+    """A dry run after a paid one would replace the replies that were paid for."""
+    assert folder_for(tmp_path / "new") == tmp_path / "new"
+    (tmp_path / "01-quiet.json").write_text("{}")
+    with pytest.raises(CheckError, match="already holds files"):
+        folder_for(tmp_path)
+
+
 def test_asking_for_nothing_is_a_mistake() -> None:
     with pytest.raises(SystemExit) as stopped:
         main([])

@@ -12,7 +12,8 @@ characters and never the copy. Pure.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+import unicodedata
+from collections.abc import Iterable, Sequence
 from typing import Final
 
 #: Where a passage starts and stops in a text, the stop not included.
@@ -30,10 +31,42 @@ _SAME: Final = str.maketrans(
 # What a copy may add or leave out at either end.
 _ENDS: Final = " .,;:!?-'\"()"
 
-#: The end of a sentence: its punctuation, any mark that closes it, and then a space or
-#: nothing. Or the full-width marks, which are followed by neither.
-SENTENCE_END: Final = re.compile(r"[.!?\u2026]+[\"'\u201d\u2019)\]]*(?=\s|$)|[\u3002\uff01\uff1f]+")
-LINE_END: Final = re.compile(r"\n")
+# Where a sentence may end: its marks, any that close it, and then a space or nothing. Or
+# the full-width marks, which are followed by neither.
+_STOP: Final = re.compile(
+    r"(?P<marks>[.!?\u2026]+)[\"'\u201d\u2019)\]]*(?=\s|$)"
+    r"|[\u3002\uff01\uff1f]+"
+)
+# What ends in a full stop without ending a sentence: an initial, or a word cut short.
+_CUT_SHORT: Final = re.compile(
+    r"(?<!\w)(?:[^\W\d]|st|mr|mrs|ms|dr|no|nr|vs|etc|approx|min|mins|hr|hrs|rd|ave|sq|apt|incl)$",
+    re.IGNORECASE,
+)
+
+
+def sentence_ends(text: str) -> list[int]:
+    """Where each sentence of ``text`` stops.
+
+    When it is unclear whether a full stop ends one, it does not. A passage that is widened
+    too far shows more than it had to. One not widened far enough can lose the "no" from "no
+    A.C. or heating".
+    """
+    return [
+        stop.end()
+        for stop in _STOP.finditer(text)
+        if not (set(stop["marks"] or "!") <= {".", "\u2026"} and _may_go_on(text, stop))
+    ]
+
+
+def _may_go_on(text: str, stop: re.Match[str]) -> bool:
+    return text[stop.end() :].lstrip()[:1].islower() or (
+        stop["marks"] == "." and _CUT_SHORT.search(text[: stop.start()]) is not None
+    )
+
+
+def line_ends(text: str) -> list[int]:
+    """Where each line of ``text`` stops, the break included."""
+    return [match.end() for match in re.finditer(r"\n", text)]
 
 
 def loosened(text: str) -> str:
@@ -54,7 +87,7 @@ def find(words: str, text: str) -> Span | None:
     while at != -1:
         after = at + len(wanted)
         if not (_inside_a_word(loose, at) or _inside_a_word(loose, after)):
-            return origin[at], origin[after - 1] + 1
+            return origin[at], _past_accents(text, origin[after - 1] + 1)
         at = loose.find(wanted, at + 1)
     return None
 
@@ -75,6 +108,12 @@ def _loosen(text: str) -> tuple[str, list[int]]:
     plain: list[str] = []
     origin: list[int] = []
     for position, char in enumerate(text):
+        if unicodedata.combining(char) and plain:
+            # An accent stored apart from its letter, which a copy writes as one character.
+            joined = unicodedata.normalize("NFC", plain[-1] + char)
+            if len(joined) == 1:
+                plain[-1] = joined
+                continue
         same = " " if char.isspace() else char.translate(_SAME).lower()
         if same == " " and plain and plain[-1] == " ":
             continue
@@ -84,19 +123,25 @@ def _loosen(text: str) -> tuple[str, list[int]]:
     return "".join(plain), origin
 
 
-def widened(span: Span, text: str, ends: re.Pattern[str]) -> Span:
-    """``span`` out to the ends of what it is part of, whole sentences or whole lines.
+def _past_accents(text: str, at: int) -> int:
+    while at < len(text) and unicodedata.combining(text[at]):
+        at += 1
+    return at
+
+
+def widened(span: Span, text: str, ends: Sequence[int]) -> Span:
+    """``span`` out to the ``ends`` around it: whole sentences, or whole lines.
 
     A passage cut mid-sentence can say the opposite of the sentence: "quiet at all", from
     "not quiet at all".
     """
     start, stop = span
     before, after = 0, len(text)
-    for end in ends.finditer(text):
-        if end.end() <= start:
-            before = end.end()
-        elif end.end() >= stop:
-            after = end.end()
+    for end in ends:
+        if end <= start:
+            before = end
+        elif end >= stop:
+            after = end
             break
     while text[before].isspace():
         before += 1
