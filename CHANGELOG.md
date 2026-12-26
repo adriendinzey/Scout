@@ -136,7 +136,7 @@ Notable changes to Scout. Format loosely follows
   answer. Parse emits no area filter, because coordinates recalled for a
   landmark would be a guess. The system prompt and the response schema are
   byte-stable across queries, so the prefix can be cached once the model's
-  minimum is met (see Changed). Nothing calls the node until `scout ask` lands.
+  minimum is met (see Changed).
 - Documentation: architecture, data licensing and privacy rules, development
   setup, evaluation method, coding standards, and roadmap.
 - A privacy audit for the two hard constraints that fail silently — no personal
@@ -240,7 +240,8 @@ Notable changes to Scout. Format loosely follows
   as `Index Cond`, generic plans included; over three runs the first search
   took 227, 249 and 284 ms in the database and its warm repeat 7 ms; and a
   disjunction past the fan-out cap, which is filtered after the scan by
-  design, returned 11 of the 100 rows asked for while 5,276 listings match.
+  design, returned 11 of the 100 rows asked for while 5,276 listings match. (A search
+  that comes back short has since been made to check every listing: see Fixed.)
 - `scout ask`, over a hand-written LangGraph `StateGraph` with no prebuilt agent
   helper, which a unit test enforces. It first parsed a request and searched once;
   the two modes described below replaced that.

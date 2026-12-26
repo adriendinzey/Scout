@@ -31,7 +31,8 @@ and difficulties. Each carries:
 nearest listings that match a query's expected filters, found by exact search, so
 relevance is judged against what is in the corpus rather than from imagination.
 The judge sees no rank and no distance, and the order is unrelated to either. No
-model writes a label. **No labels exist yet.**
+model writes a label. **Judging has only begun:** by 2026-12-26 the project's author had
+judged 48 listings, for 5 of the 75 queries.
 
 **Who wrote the queries.** Claude drafted them and their expected filters on
 2026-12-24, before anything had been scored on them. On 2026-12-25 another Claude
@@ -264,16 +265,15 @@ variants, repeated whenever something changes. Three things keep that affordable
 2. **Prompt caching** — the Parse grounding block is byte-identical across every
    query in a run, and so is the effort level, which the API renders into the
    prompt. That pays only where a prefix clears the model's minimum cacheable
-   length, 512 tokens on `claude-haiku-5-5`. Parse's prefix measured 3,790 tokens
-   on London, before a later edit added about 120, and it caches: of five real searches in a row, the last four read
-   all of it back. The agent loop's longer prefix is expected to cache too, and
-   every priced call records its node and its cache-read tokens, so its first
-   real run settles that.
+   length, 512 tokens on `claude-haiku-5-5`. Parse's prefix was 4,934 tokens on London
+   on 2026-12-26, and it caches: of five real searches in a row, the last four read
+   all of it back. The agent's does too. In both of its real runs, every turn after the
+   first read the whole prefix from the cache, 6,395 tokens in one and 6,661 in the other.
 3. **A recorded run set** — reported figures come from a saved run, so writing up
    results does not mean paying to re-run.
 
-The harness estimates projected spend **before** it starts and refuses to exceed
-`SCOUT_MAX_RUN_COST_USD`. Within a run, each query is separately capped by
+The harness is not built yet. It will estimate projected spend **before** it starts and
+refuse to exceed `SCOUT_MAX_RUN_COST_USD`. Within a run, each query is separately capped by
 `SCOUT_MAX_QUERY_COST_USD`, priced from real token counts as the loop runs — so a
 single pathological query cannot eat the run's budget, and the report shows how
 many queries hit the ceiling.

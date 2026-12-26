@@ -462,8 +462,8 @@ counts against the tool budget.
 Model IDs come from settings (`model_parse`, `model_agent`, `model_answer`), never
 from a node.
 
-Every model setting defaults to Claude Haiku 5.5, though only Parse is built so
-far. Haiku 5.5 thinks before it answers unless told not to. Both kinds of thinking block the API returns, `thinking` and
+Every model setting defaults to Claude Haiku 5.5. Parse and the agent are built, and the
+answer is not. Haiku 5.5 thinks before it answers unless told not to. Both kinds of thinking block the API returns, `thinking` and
 the safety-redacted `redacted_thinking`, are kept verbatim, and nothing reads an
 answer from them: the text and the decoded body come from text blocks alone. How
 much a model thinks is set by an optional effort level on the request, sent as
@@ -501,8 +501,8 @@ The whole point. Given `WHERE price < 200 AND accommodates >= 2 ORDER BY embeddi
 3. **Pushdown** — evaluate the predicate *during* graph traversal, so the search
    budget is spent on nodes that can actually be returned. This is Brindle.
 
-Scout measures all three, plus exact search as ground truth. If pushdown does not
-win on real queries, the report says so.
+Scout is built to measure all three, plus exact search as ground truth. That has not been
+run yet. If pushdown does not win on real queries, the report will say so.
 
 ### The constraints Brindle imposes
 
@@ -536,7 +536,8 @@ neighbourhoods by two room types (six branches, past the cap) asked for 100
 candidates and got **11**, while 5,276 listings match: the `= ANY` conditions run
 after a ranked scan that only ever returns `ef_search` rows from the whole city.
 Every recorded run gave the same 11, which is still not a measurement; the
-evaluation measures it.
+evaluation measures it. That is what the index gives by itself: a search that comes back
+short now goes on to check every listing (below).
 
 ### The search path
 
@@ -1008,17 +1009,17 @@ tool call:
 | `cost_usd` | token counts × the price table |
 | `error` | structured, when a step fails |
 
-Runs and steps are stored in Postgres (`runs`, `run_steps`) and written as one
-JSONL file per run under a gitignored directory, so a trace survives a database
-that was torn down and rebuilt.
+**Storing runs is planned and not built.** Today `scout ask` prints the human trace and
+the run's total cost, and nothing is kept. Runs and steps will be stored in Postgres
+(`runs`, `run_steps`) and written as one JSONL file per run under a gitignored directory,
+so a trace survives a database that was torn down and rebuilt.
 
-That record is a first-class output, not debug logging. `scout ask` prints the
-human trace and the run's total cost; `--trace` adds the step table; `scout trace
-<run_id>` replays a stored run; `scout runs --last 20` lists recent ones. The
-evaluation reads the same records to report tool calls per query, searches per
+That record is meant as a first-class output, not debug logging. `--trace` will add the
+step table, `scout trace <run_id>` will replay a stored run, and `scout runs --last 20`
+will list recent ones. The evaluation will read the same records to report tool calls per query, searches per
 query, how runs ended, invalid-argument rate, repeat rate, and dollars per query.
 
-Prices live in a table that can be overridden by a file (`SCOUT_PRICE_TABLE`),
+Prices live in a table in the code. Overriding it with a file (`SCOUT_PRICE_TABLE`) is planned,
 because published prices change and a stale number in a report is worse than no
 number. A model with no known rate raises rather than costing zero.
 

@@ -33,7 +33,8 @@ docker compose up -d --wait   # first build compiles Brindle; takes a few minute
 uv run scout doctor           # confirms Postgres + both extensions
 ```
 
-`--all-extras` is only needed for `scout data embed`. For everything else
+`--all-extras` is needed for `scout data embed`, `scripts/measure_index.py` and
+`scout ask`, which all load the embedding model. For everything else
 `uv sync` is enough and much faster — which is why CI does not use it.
 
 ## 3. The daily loop
