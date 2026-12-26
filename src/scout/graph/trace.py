@@ -419,18 +419,24 @@ def _caveats(attempt: Attempt, names: LookupNames) -> list[str]:
         notes.append(_describe_exact(attempt))
     elif attempt.rows < attempt.limit:
         notes += _describe_unchecked(attempt)
+    elif attempt.post_filtered:
+        notes.append(
+            f"checked after the scan: {_checked_after(attempt)}, so a closer match may be missing"
+        )
     if attempt.null_excluding_columns:
         unstated = [_UNSTATED.get(column, column) for column in attempt.null_excluding_columns]
         notes.append(f"leaves out listings that do not state their {_join(unstated, 'or')}")
     return notes
 
 
-def _describe_unchecked(attempt: Attempt) -> list[str]:
-    """Why more may match, when a search came back short and nothing else was read.
+def _checked_after(attempt: Attempt) -> str:
+    """The filters the index could not take, as the arguments a tool is called with."""
+    columns = attempt.post_filter_columns
+    return _join(filter_arguments(columns, attempt.filters) or list(columns), "and")
 
-    Only when short. Filling the limit from the closest rows loses nothing by a
-    condition checked on them afterwards.
-    """
+
+def _describe_unchecked(attempt: Attempt) -> list[str]:
+    """Why more may match, when a search came back short and nothing else was read."""
     if not attempt.post_filtered:
         return ["not every listing was checked, and the index can miss some that match"]
     notes = []
@@ -439,10 +445,8 @@ def _describe_unchecked(attempt: Attempt) -> list[str]:
             f"fan-out capped: {attempt.requested_branches} branches were needed, so one "
             f"statement ran with the alternatives checked after the scan"
         )
-    columns = attempt.post_filter_columns
-    filters = filter_arguments(columns, attempt.filters) or list(columns)
     notes.append(
-        f"checked after the scan: {_join(filters, 'and')}. Only the "
+        f"checked after the scan: {_checked_after(attempt)}. Only the "
         f"{attempt.ef_search} closest listings were checked, so a short result does "
         f"not mean fewer listings match"
     )

@@ -1088,7 +1088,9 @@ theirs, and a search that stopped at its limit, which is not a count of matches.
 the index came back short it says what the index had found, and that every listing was
 then checked (§ 4). If a short search was not checked, because the check is turned off or
 the query ran out of time, it says that more may match, and why: the index can miss some,
-a condition was checked after the scan, or the fan-out was capped.
+a condition was checked after the scan, or the fan-out was capped. A search that filled its
+limit with a condition checked after the scan is marked too, because a closer match may be
+missing: on the 3,000-row test table one such filter found 86% of the closest 10.
 
 **`Not met` is there however the run ended**, because `finished` does not mean that
 enough was found, or that nothing was given up. It is worked out by code

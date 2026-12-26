@@ -673,8 +673,9 @@ def test_a_search_that_filled_its_limit_is_not_warned_about_being_short() -> Non
     )
     text = flat(render_trace(run(attempts=(filled,)), NAMES))
 
+    assert "short result" not in text
     assert "capped" not in text
-    assert "checked after the scan" not in text
+    assert "checked after the scan: neighbourhoods, so a closer match may be missing" in text
 
 
 def test_a_short_search_that_was_not_checked_says_more_may_match() -> None:

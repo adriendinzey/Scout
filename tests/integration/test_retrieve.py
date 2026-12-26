@@ -571,9 +571,8 @@ def test_a_pool_of_one_connection_can_still_check_every_listing(corpus: Connecti
 def test_listings_that_vanish_before_the_check_are_an_error_not_a_complete_answer(
     retriever: Retriever, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    run_branch = search_module._fetch_branch
-
     """One gone is enough, however many others the check found instead."""
+    run_branch = search_module._fetch_branch
 
     def reloaded_in_between(
         cursor: psycopg.Cursor[DictRow], query: RetrievalQuery
@@ -609,6 +608,18 @@ def test_a_check_the_query_has_no_time_for_keeps_what_the_index_found(
 
     with pytest.raises(RetrievalError):  # Cancelled with time to spare: the database failing.
         retriever.with_deadline(lambda: 30.0).search(FEW, QUERY_TEXT, limit=EF_SEARCH)
+
+
+def test_a_database_that_fails_during_the_check_is_a_failure_however_little_time_is_left(
+    retriever: Retriever, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def gone(conn: Connection, query: RetrievalQuery) -> None:
+        raise psycopg.OperationalError("server closed the connection unexpectedly")
+
+    monkeypatch.setattr(search_module, "_refuse_an_index", gone)
+
+    with pytest.raises(RetrievalError):
+        retriever.with_deadline(lambda: 1.0).search(FEW, QUERY_TEXT, limit=EF_SEARCH)
 
 
 def test_an_amenity_without_a_column_is_a_recorded_post_filter(
