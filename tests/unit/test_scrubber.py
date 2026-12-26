@@ -59,6 +59,89 @@ class TestTheHostsNameIsRemoved:
             scrub_personal_names("We stayed with Sam and Jakob.") == f"We stayed with {N} and {N}."
         )
 
+    @pytest.mark.parametrize(
+        ("review", "scrubbed"),
+        [
+            ("Anna, Ben and Theo were lovely.", f"{N}, {N} and {N} were lovely."),
+            ("Great stay. Anna, Ben and Theo!", f"Great stay. {N}, {N} and {N}!"),
+            ("The kids: Oliver, Felix and Theo.", f"The kids: {N}, {N} and {N}."),
+            ("The kids : Oliver (5), Felix (3)", f"The kids : {N} (5), {N} (3)"),
+            ("Great stay<br/>Anna / Ben", f"Great stay<br/>{N} / {N}"),
+            ("Anna + Ben helped", f"{N} + {N} helped"),
+            ("The kids: Oliver 5, Felix 3.", f"The kids: {N} 5, {N} 3."),
+            ('"Anna", "Ben" and "Theo".', f'"{N}", "{N}" and "{N}".'),
+            ("<b>Anna</b>, Ben helped", f"<b>{N}</b>, {N} helped"),
+        ],
+    )
+    def test_the_first_name_of_a_list_that_opens_a_sentence(
+        self, review: str, scrubbed: str
+    ) -> None:
+        """Its capital says nothing there. The name after it does."""
+        assert scrub_personal_names(review) == scrubbed
+
+    def test_the_first_name_of_a_list_is_removed_everywhere(self) -> None:
+        assert scrub_personal_names("Anna, Ben helped. Lovely room. Anna. Ten out of ten.") == (
+            f"{N}, {N} helped. Lovely room. {N}. Ten out of ten."
+        )
+
+    def test_a_list_that_opens_a_sentence_and_names_nobody(self) -> None:
+        for review in (
+            "Nearby: Hackney, Dalston and Shoreditch.",
+            "Pros: Quiet, Clean, Cosy.",
+            "Zorblat, near the garden.",
+            "Die Wohnung war sauber und ruhig. Betten, Handtücher und Geschirr waren gut.",
+        ):
+            assert scrub_personal_names(review) == review
+
+    def test_what_comes_before_a_name_and_a_comma_is_not_always_a_name(self) -> None:
+        for opener in (
+            "Lovely",
+            "Actually",
+            "Luckily",
+            "Fortunately",
+            "Hey",
+            "Superhost",
+            "Regards",
+        ):
+            assert scrub_personal_names(f"{opener}, Natasha helped.") == f"{opener}, {N} helped."
+        assert scrub_personal_names("Close to Victoria, Natasha said.") == (
+            f"Close to Victoria, {N} said."
+        )
+
+    def test_a_german_noun_before_a_comma_and_a_name_is_kept(self) -> None:
+        """German capitalizes it, so in the middle of a sentence it is no list of names."""
+        review = "Danke Natasha! Die Wohnung war ruhig und es gab Zorblat, Natasha war super."
+        assert scrub_personal_names(review) == review.replace("Natasha", N)
+
+    def test_a_sentence_opener_hides_no_name_beside_it(self) -> None:
+        assert scrub_personal_names("Thanks Hey-jin!") == f"Thanks {N}!"
+        assert scrub_personal_names("Natasha Superhost is amazing.") == f"{N} is amazing."
+
+    def test_places_that_are_also_names_make_a_list_of_places(self) -> None:
+        for review in ("Stations: Victoria, Angel.", "Victoria, Chelsea and Hackney are close."):
+            assert scrub_personal_names(review).startswith(review.split(",")[0])
+        for review in (
+            "Victoria, Ben and Theo were lovely.",
+            "Ben, Victoria and Theo were lovely.",
+        ):
+            assert scrub_personal_names(review) == f"{N}, {N} and {N} were lovely."
+
+    def test_the_words_of_a_german_list_are_kept(self) -> None:
+        review = "Bettwäsche, Geschirr und Töpfe waren gut. Die Wohnung war sauber und ruhig."
+        assert scrub_personal_names(review) == review
+
+    def test_a_name_found_elsewhere_can_be_the_second_of_a_list(self) -> None:
+        review = "Anna, Ben kam. Gastgeber Ben. Die Lage ist sehr gut und die Wohnung."
+        assert scrub_personal_names(review) == review.replace("Anna", N).replace("Ben", N)
+
+    @pytest.mark.parametrize(
+        "between", [". ", ": ", "; ", ' "', " (", " - ", "</b> ", " (it was late!), "]
+    )
+    def test_only_what_separates_a_list_makes_one(self, between: str) -> None:
+        assert scrub_personal_names(f"Zorblat{between}Natasha helped") == (
+            f"Zorblat{between}{N} helped"
+        )
+
     def test_a_name_found_once_is_removed_everywhere(self) -> None:
         """A bare sentence-initial name is decided by the other mention."""
         review = "Lovely room. Thanks again Ashok! Ashok. What a host."
@@ -213,8 +296,30 @@ class TestKnownMisses:
     def test_a_name_written_in_lower_case_is_missed(self) -> None:
         assert scrub_personal_names("thanks maria, great stay") == "thanks maria, great stay"
 
+    def test_a_name_in_capitals_is_missed(self) -> None:
+        """It reads as an acronym, and most words in capitals are shouted praise."""
+        assert scrub_personal_names("Thank you MARIA for all.") == "Thank you MARIA for all."
+
     def test_a_name_that_is_also_a_month_is_missed(self) -> None:
         assert scrub_personal_names("June was a great host.") == "June was a great host."
+
+    @pytest.mark.parametrize(
+        ("review", "scrubbed"),
+        [
+            ("Anna Smith, Ben Jones and Theo.", f"Anna {N}, {N} and {N}."),
+            ("Anna, June and Theo were lovely.", f"Anna, June and {N} were lovely."),
+            ("Anna,<br/>Ben,<br/>Theo", f"Anna,<br/>Ben,<br/>{N}"),
+            ("Anna (host), Ben (guest).", f"Anna (host), {N} (guest)."),
+            ("Anna - Ben - Theo.", f"Anna - {N} - {N}."),
+        ],
+    )
+    def test_the_first_name_of_some_lists_is_missed(self, review: str, scrubbed: str) -> None:
+        """A word, a dash or a line break comes between it and the next name."""
+        assert scrub_personal_names(review) == scrubbed
+
+    def test_an_unfamiliar_word_before_a_comma_and_a_name_is_removed(self) -> None:
+        """The false positive of the list rule: "Anna, Ben" and this look the same."""
+        assert scrub_personal_names("Croissants, Natasha made them.") == f"{N}, {N} made them."
 
     def test_a_name_in_a_script_without_capitals_is_missed(self) -> None:
         assert scrub_personal_names("房东李明很热情") == "房东李明很热情"
