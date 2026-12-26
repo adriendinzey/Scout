@@ -129,7 +129,7 @@ def test_a_dry_run_writes_the_request_and_calls_nothing(tmp_path: Path) -> None:
     assert "Not sent" in (tmp_path / "01-quiet.txt").read_text()
 
 
-def test_an_answer_is_kept_as_it_came_beside_what_it_could_cite(
+def test_an_answer_is_kept_as_it_came_beside_what_the_model_read(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     client, purse = StubClient(answered(QUIET)), Purse(max_calls=1, max_usd=1.0)

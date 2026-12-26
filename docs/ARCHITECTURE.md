@@ -302,9 +302,9 @@ How each is counted:
   share 3 seconds of it. The model call gets the rest, less half a second to check the
   reply in, and with under 5 seconds for it the call is not made. Settings that would
   give the answer the whole query are refused at startup. **These numbers are guesses.**
-  They come from two real runs and a few probes, and the evaluation has to reset them
-  from the slowest answers it sees. **Nothing uses this time yet**, because the node that
-  writes the answer is not wired in (§ 1).
+  They come from two real runs, five trial answers that took 5.3 to 8.2 seconds, and a few
+  probes, and the evaluation has to reset them from the slowest answers it sees. **Nothing
+  uses this time yet**, because the node that writes the answer is not wired in (§ 1).
 
 What the clock does not bound:
 
@@ -473,14 +473,28 @@ counts against the tool budget.
 Model IDs come from settings (`model_parse`, `model_agent`, `model_answer`), never
 from a node.
 
-**A request can carry documents for the model to cite**, always with citations on. A
-document is sent as prose, which the API splits into sentences, or in pieces, each the
-least that can be cited. The answer comes back as many text blocks, split in the middle
-of lines, each with the passages it rests on. The API copies those out of the documents
-itself, so the model never types a quote. It will not do this and hold an answer to a
-schema in one request, and answers the pair with a 400, so both backends refuse it
-before the call. The fake looks a scripted citation up in the request's own documents,
-so a test cannot cite something the code under test never sent.
+**The answer returns evidence with each reason, and code looks it up.** The answer's
+prompt and checks are written, and the node that runs them is not wired in yet. For each
+listing it recommends the model returns up to four passages, each the id of a document it
+was sent and words copied from it, then a reason written from them. Code finds the words
+in that document as one unbroken run, allowing only for what a careful copy may change:
+capitals, spacing, curly or straight quotation marks, kinds of dash, and punctuation at
+either end. A review passage must have at least 12 characters, so that "great" is
+evidence of nothing. What is printed is the document's own words, out to the ends of the
+sentence, so that "quiet at all" cannot be lifted from "not quiet at all". A passage that
+fails is thrown away and counted, and a reason with none left goes with it.
+
+The API has a citations feature that does the looking up itself, and it was tried first.
+In five real answers, four of twelve reasons came back citing nothing, and three had the
+cited sentences pasted onto the end. It also cannot be combined with a response schema.
+With one, evidence is a field the model has to fill. **What neither can show is that the
+evidence supports the reason.** It is printed under it so that the reader can judge.
+
+The schema is the same for every query, because one that listed a query's own documents
+would be compiled afresh and would cost the cached prefix. The API enforces its shape, the
+list of possible document ids, and at least one recommendation with at least one passage.
+It takes no upper limit on a list and does not enforce the length of a string, so the
+limit of three and the shortest passage are code's.
 
 Every model setting defaults to Claude Haiku 5.5. Parse and the agent are built, and the
 answer is not. Haiku 5.5 thinks before it answers unless told not to. Both kinds of thinking block the API returns, `thinking` and

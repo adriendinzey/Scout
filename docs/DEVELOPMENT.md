@@ -288,10 +288,11 @@ checked before every call. `--eval` takes queries of the eval set, whose filters
 already written, so nothing is parsed. `--run` takes a file that `scout ask --json`
 printed, and runs its searches again.
 
-For each answer it writes the request, the whole response, the tokens and the cost, and a
-page with the answer beside everything it could have cited. The files hold listing titles
-and reviews, so they go under `data/`, which git ignores, and the script refuses any other
-place in the repository.
+It prints how many reasons and pieces of evidence were thrown away, and why. For each
+answer it writes the request, the whole response, the tokens and the cost, and a page with
+the answer beside everything the model read. The files hold listing titles and reviews, so
+they go under `data/`, which git ignores, and the script refuses any other place in the
+repository.
 
 ## 8. Branch protection
 
