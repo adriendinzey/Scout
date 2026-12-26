@@ -343,9 +343,7 @@ def fetch_reviews(listing_id: int, limit: int, listings: ListingSource) -> Revie
                 return None
             rows = conn.execute(_NEWEST_REVIEWS, (listing_id,)).fetchall()
     except psycopg.Error as exc:
-        raise RetrievalError(
-            f"get_reviews could not read the reviews of listing {listing_id}: {exc}"
-        ) from exc
+        raise RetrievalError(f"could not read the reviews of listing {listing_id}: {exc}") from exc
     excerpts = (ReviewExcerpt(written, review_excerpt(comments)) for written, comments in rows)
     return ReviewsResult(
         listing_id=listing_id,

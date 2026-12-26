@@ -553,7 +553,7 @@ class TestADatabaseFailureIsNeverAnAnswer:
             (
                 "get_reviews",
                 {"listing_id": 7},
-                "get_reviews could not read the reviews of listing 7",
+                "could not read the reviews of listing 7",
             ),
         ],
     )
@@ -570,7 +570,7 @@ class TestADatabaseFailureIsNeverAnAnswer:
         """The listing was found; reading its reviews was not. That is not "no
         reviews"."""
         listings = FakeListings(reads=[[(4,)], psycopg.OperationalError("connection lost")])
-        with pytest.raises(RetrievalError, match="get_reviews could not read"):
+        with pytest.raises(RetrievalError, match="could not read the reviews"):
             call_tool("get_reviews", {"listing_id": 7}, context(listings))
 
 

@@ -11,6 +11,9 @@ What only a real database can show:
 * **`field_stats` describes the rows it claims to**, NULLs included, checked
   against values read independently and summarised in Python.
 * **Review text leaves scrubbed**, from real rows.
+* **Ranking judges a listing as a search would.** Whether a listing meets the
+  request is compared, for every row, with what the search's own statements
+  match, and its distance with the one the search reports.
 * **A real database failure raises**, with the server's own error as the cause,
   and never comes back as an empty answer or as a refusal.
 
@@ -27,6 +30,7 @@ import statistics
 import time
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import date
 from typing import Any
 
@@ -42,13 +46,14 @@ from scout.data.document import NAME_PLACEHOLDER
 from scout.data.index import build_indexes
 from scout.data.migrate import apply_migrations
 from scout.graph.agent import AgentUpdate, run_agent
+from scout.graph.evidence import fetch_evidence, rank_candidates
 from scout.graph.parse import Grounding, ParseResult, load_grounding
 from scout.graph.state import Services
 from scout.llm.backend import LlmRequest
 from scout.llm.fake_backend import FakeBackend, FakeTurn, text_turn, tool_use_turn
 from scout.llm.usage import UsageAccumulator
 from scout.retrieval import search as search_module
-from scout.retrieval.filters import Filters
+from scout.retrieval.filters import Filters, NearFilter
 from scout.retrieval.pool import Pool, open_pool
 from scout.retrieval.query import RetrievalQuery, filters_to_sql
 from scout.retrieval.search import Lookups, RetrievalError, Retriever, float4_value
@@ -69,6 +74,10 @@ NEIGHBOURHOODS = ("Northside", "Harbour", "Old Town", "Riverside")
 ROOM_TYPES = ("Entire home/apt", "Private room")
 PROPERTY_TYPES = ("Entire rental unit", "Loft")
 PETS = "Pets allowed"
+#: Invented, so that some rows have the column set and an array without the
+#: canonical name, and so that one amenity has no column of its own to filter on.
+#: The first is real for amenities with several spellings, such as a dryer.
+OTHER_PETS = "Dogs and cats welcome"
 UNINDEXED = "Wifi"
 
 SETTINGS = Settings(  # type: ignore[call-arg]
@@ -196,7 +205,8 @@ def _insert_listings(conn: Connection) -> None:
                (g * 7) %% 60,
                NULL,
                g %% 3 = 1,
-               CASE WHEN g %% 5 = 0 THEN ARRAY[%(unindexed)s, %(pets)s, 'Bathtub']
+               CASE WHEN g %% 10 = 0 THEN ARRAY[%(unindexed)s, %(pets)s, 'Bathtub']
+                    WHEN g %% 10 = 5 THEN ARRAY[%(unindexed)s, %(other_pets)s]
                     ELSE ARRAY[%(unindexed)s] END,
                g %% 5 = 0,
                (SELECT array_agg(
@@ -212,6 +222,7 @@ def _insert_listings(conn: Connection) -> None:
             "properties": list(PROPERTY_TYPES),
             "unindexed": UNINDEXED,
             "pets": PETS,
+            "other_pets": OTHER_PETS,
             "dims": DIMS,
             "listings": LISTINGS,
         },
@@ -309,7 +320,14 @@ def _unlimited_search_ids(
     branch, with the limit lifted past the table and index scans forbidden so
     each is an exact scan: nothing is lost to `ef_search` or to the graph.
     """
-    filters = resolve_names(NamedFilters.model_validate(arguments), vocabulary).filters
+    return _ids_matching(
+        conn,
+        retriever,
+        resolve_names(NamedFilters.model_validate(arguments), vocabulary).filters,
+    )
+
+
+def _ids_matching(conn: Connection, retriever: Retriever, filters: Filters) -> set[int]:
     plan = filters_to_sql(
         filters,
         indexed_amenities=retriever.lookups.indexed_amenities,
@@ -648,6 +666,155 @@ def test_get_reviews_refuses_an_id_that_does_not_exist(tools: ToolContext) -> No
     assert outcome.error.code == "not_found"
 
 
+# ------------------------------------------- ranking, and what may be cited --
+
+
+class _OneConnectionPool:
+    """A pool that hands out the one connection the test controls."""
+
+    def __init__(self, conn: Connection) -> None:
+        self._conn = conn
+
+    @contextmanager
+    def connection(self) -> Iterator[Connection]:
+        yield self._conn
+
+
+@pytest.mark.parametrize("arguments", list(COUNTED.values()), ids=list(COUNTED))
+def test_a_listing_meets_the_request_exactly_when_an_unlimited_search_would_match_it(
+    corpus: Connection, retriever: Retriever, vocabulary: Grounding, arguments: dict[str, Any]
+) -> None:
+    """Every listing in the table, so NULLs and values exactly on a bound are covered."""
+    filters = resolve_names(NamedFilters.model_validate(arguments), vocabulary).filters
+    measured = retriever.measure(range(1, LISTINGS + 1), filters, "flat")
+    assert len(measured) == LISTINGS
+    meets = {listing_id for listing_id, found in measured.items() if found.meets_request}
+    assert meets == _unlimited_search_ids(corpus, retriever, vocabulary, arguments)
+
+
+@pytest.mark.parametrize(
+    "filters",
+    [
+        Filters(amenities=(OTHER_PETS,)),
+        Filters(near=NearFilter(latitude=51.5, longitude=-0.3, radius_km=8)),
+        Filters(amenities=(OTHER_PETS,), max_price=200, min_rating=4.2),
+    ],
+    ids=["an amenity with no column", "a radius", "an amenity with no column, and bounds"],
+)
+def test_filters_no_tool_argument_expresses_agree_with_a_search_too(
+    corpus: Connection, retriever: Retriever, filters: Filters
+) -> None:
+    measured = retriever.measure(range(1, LISTINGS + 1), filters, "flat")
+    meets = {listing_id for listing_id, found in measured.items() if found.meets_request}
+    assert meets == _ids_matching(corpus, retriever, filters)
+    assert 0 < len(meets) < LISTINGS
+
+
+def test_measuring_that_outlasts_the_query_budget_raises(
+    corpus: Connection, retriever: Retriever
+) -> None:
+    """Held up by a lock, as a reload would hold it. `lock_timeout` only keeps a
+    measurement with no time limit of its own from hanging the suite."""
+    with (
+        psycopg.connect(_conninfo(), connect_timeout=5) as reload,
+        psycopg.connect(_conninfo(), connect_timeout=5, autocommit=True) as conn,
+    ):
+        conn.execute("SET lock_timeout = '5s'")
+        reload.execute("LOCK TABLE listings IN ACCESS EXCLUSIVE MODE")
+        impatient = Retriever(
+            _OneConnectionPool(conn),  # type: ignore[arg-type]
+            UnitEncoder(),
+            settings=SETTINGS.model_copy(update={"query_timeout_s": 0.2}),
+            lookups=retriever.lookups,
+        )
+        with pytest.raises(RetrievalError, match="could not measure 1 listing") as info:
+            impatient.measure([1], Filters(), "flat")
+        reload.rollback()
+    assert isinstance(info.value.__cause__, psycopg.errors.QueryCanceled)
+
+
+def test_a_measured_distance_is_the_one_a_search_reports_for_the_same_text(
+    retriever: Retriever,
+) -> None:
+    found = retriever.search(Filters(min_accommodates=2), "flat").candidates
+    measured = retriever.measure([c.id for c in found], Filters(), "flat")
+    assert len(found) == EF_SEARCH
+    assert {c.id: c.distance for c in found} == {
+        listing_id: measurement.distance for listing_id, measurement in measured.items()
+    }
+
+
+def test_more_listings_than_ef_search_can_be_measured(retriever: Retriever) -> None:
+    ids = range(1, EF_SEARCH * 4)
+    assert retriever.measure(ids, Filters(), "flat").keys() == set(ids)
+
+
+def test_a_listing_that_is_gone_raises_rather_than_going_unmeasured(retriever: Retriever) -> None:
+    with pytest.raises(RetrievalError, match=rf"1 of the listings .*first: {LISTINGS + 1}"):
+        retriever.measure([1, LISTINGS + 1], Filters(), "flat")
+
+
+def test_a_listing_with_no_embedding_raises_rather_than_going_unmeasured(
+    corpus: Connection, retriever: Retriever
+) -> None:
+    """It has no distance to rank by. Added and rolled back."""
+    with psycopg.connect(_conninfo(), connect_timeout=5) as conn:
+        added = conn.execute(
+            "INSERT INTO listings (source_listing_id, name, neighbourhood_id, room_type_id, "
+            "property_type_id, latitude, longitude, accommodates, minimum_nights, "
+            "number_of_reviews) VALUES (1, 'Unembedded', 1, 1, 1, 51.5, -0.1, 2, 1, 0) "
+            "RETURNING id"
+        ).fetchone()
+        assert added is not None
+        reader = Retriever(
+            _OneConnectionPool(conn),  # type: ignore[arg-type]
+            UnitEncoder(),
+            settings=SETTINGS,
+            lookups=retriever.lookups,
+        )
+        with pytest.raises(RetrievalError, match=f"no longer have an embedding .first: {added[0]}"):
+            reader.measure([1, added[0]], Filters(), "flat")
+        conn.rollback()
+
+
+def test_a_loosened_search_ranks_what_was_asked_for_first(retriever: Retriever) -> None:
+    """Two searches, as a loop would run them: the second gives up the price ceiling."""
+    asked = Filters(max_price=60, min_accommodates=2)
+    parsed = ParseResult(
+        filters=asked, semantic_query="flat", unsupported_constraints=(), ungrounded=()
+    )
+    strict = retriever.search(asked, "flat", limit=5).candidates
+    loosened = retriever.search(Filters(min_accommodates=2), "a flat, any price").candidates
+    ranked = rank_candidates([*loosened, *strict], parsed, retriever=retriever)
+
+    assert {r.candidate.id for r in ranked} == {c.id for c in (*strict, *loosened)}
+    for listing in ranked:
+        price = listing.candidate.price_gbp
+        assert listing.meets_request == (price is not None and price <= 60)
+    meets = [listing.meets_request for listing in ranked]
+    assert meets == sorted(meets, reverse=True)
+    assert 0 < sum(meets) < len(meets)
+
+
+def test_the_evidence_for_ranked_listings_is_their_newest_reviews_scrubbed(
+    retriever: Retriever,
+) -> None:
+    parsed = ParseResult(
+        filters=Filters(), semantic_query="flat", unsupported_constraints=(), ungrounded=()
+    )
+    (any_listing,) = retriever.search(Filters(), "flat", limit=1).candidates
+    found = [replace(any_listing, id=n) for n in (REVIEWED, UNREVIEWED, SAME_DAY)]
+    evidence = fetch_evidence(rank_candidates(found, parsed, retriever=retriever), source=retriever)
+    reviews = {item.listing.candidate.id: item.reviews for item in evidence}
+
+    assert [review.date for review in reviews[REVIEWED]] == [
+        written for written, _ in reversed(REVIEWS[1:])
+    ]
+    assert not any("Marisol" in review.text for review in reviews[REVIEWED])
+    assert reviews[UNREVIEWED] == ()
+    assert [review.text for review in reviews[SAME_DAY]] == list(reversed(SAME_DAY_REVIEWS))
+
+
 # --------------------------------------------------------------- failures --
 
 
@@ -757,15 +924,26 @@ def test_every_tool_gives_up_when_the_query_s_time_does_and_says_that_was_why(
     assert time.monotonic() - started < 5
 
 
+def test_measuring_gives_up_when_the_query_s_time_does_and_says_that_was_why(
+    retriever: Retriever,
+) -> None:
+    started = time.monotonic()
+    held = retriever.with_deadline(lambda: started + 0.3 - time.monotonic())
+    with _everyone_waits(), pytest.raises(RetrievalError) as info:
+        held.measure([1], Filters(), "flat")
+    assert info.value.timed_out
+    assert time.monotonic() - started < 5
+
+
 def _agent(
-    backend: FakeBackend, retriever: Retriever, vocabulary: Grounding, **settings: Any
+    backend: FakeBackend,
+    retriever: Retriever,
+    vocabulary: Grounding,
+    *,
+    asked: Filters | None = None,
+    **settings: Any,
 ) -> AgentUpdate:
-    parsed = ParseResult(
-        filters=Filters(min_accommodates=2),
-        semantic_query="quiet flat",
-        unsupported_constraints=(),
-        ungrounded=(),
-    )
+    parsed = _asking_for(asked or Filters(min_accommodates=2))
     started = time.monotonic()
     return run_agent(
         "a quiet flat for two",
@@ -778,6 +956,15 @@ def _agent(
         ),
         usage=UsageAccumulator(),
         elapsed_s=lambda: time.monotonic() - started,
+    )
+
+
+def _asking_for(filters: Filters) -> ParseResult:
+    return ParseResult(
+        filters=filters,
+        semantic_query="quiet flat",
+        unsupported_constraints=(),
+        ungrounded=(),
     )
 
 
@@ -833,3 +1020,41 @@ def test_a_database_that_stalls_ends_the_agent_s_run_on_time_with_what_it_had(
     assert len(update["candidates"]) == 10
     # No lower bound: the server times it on the wall clock, which can jump.
     assert time.monotonic() - started < 10
+
+
+def test_what_a_run_out_of_time_found_can_still_be_ranked_and_quoted(
+    retriever: Retriever, vocabulary: Grounding
+) -> None:
+    """The agent searches as asked, then with no ceiling and in other words, then stalls."""
+    asked = Filters(min_accommodates=2, max_price=100)
+    with contextlib.ExitStack() as held:
+
+        def search_twice_then_stall(request: LlmRequest) -> FakeTurn:
+            search = {"min_accommodates": 2, "semantic_query": "quiet flat"}
+            if len(backend.calls) == 1:
+                return tool_use_turn("search_listings", {**search, "max_price": 100})
+            if len(backend.calls) == 2:
+                return tool_use_turn("search_listings", {**search, "semantic_query": "calm home"})
+            held.enter_context(_everyone_waits())
+            return tool_use_turn("search_listings", {**search, "max_price": 200})
+
+        backend = FakeBackend(router=search_twice_then_stall)
+        update = _agent(backend, retriever, vocabulary, asked=asked, query_timeout_s=2.0)
+
+    assert update["stop_reason"] == "timeout"
+    found = {candidate.id for candidate in update["candidates"]}
+    assert len(found) > max(attempt.rows for attempt in update["attempts"]), (
+        "each search must have found something the other did not"
+    )
+    ranked = rank_candidates(update["candidates"], _asking_for(asked), retriever=retriever)
+
+    assert {listing.candidate.id for listing in ranked} == found
+    met = [listing.meets_request for listing in ranked]
+    assert met == sorted(met, reverse=True)
+    assert set(met) == {True, False}, "the second search must find something over the ceiling"
+    for listing in ranked:
+        price = listing.candidate.price_gbp
+        assert listing.meets_request == (price is not None and price <= 100)
+
+    evidence = fetch_evidence(ranked[:5], source=retriever)
+    assert [item.listing for item in evidence] == list(ranked[:5])

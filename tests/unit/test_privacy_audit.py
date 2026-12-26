@@ -56,6 +56,7 @@ from scout.data.parsers import DROPPED_PERSONAL_COLUMNS
 from scout.graph import build
 from scout.graph.agent import run_agent
 from scout.graph.build import build_graph, run_query
+from scout.graph.evidence import fetch_evidence
 from scout.graph.parse import ParseAttempt, ParseResult, UngroundedValue, UnsupportedConstraint
 from scout.graph.relaxation import AppliedRelaxation, MoveBound
 from scout.graph.state import RunContext, RunResult, Services, ToolCall, ToolRefusal
@@ -76,6 +77,7 @@ from scout.llm.fake_backend import FakeBackend, json_turn, text_turn, tool_use_t
 from scout.llm.pricing import Usage
 from scout.llm.usage import UsageAccumulator
 from scout.retrieval.filters import Filters, NearFilter
+from scout.retrieval.ranking import RankedListing
 from scout.retrieval.search import Attempt, BranchRun, Candidate
 from scout.tools import TOOLS, call_tool
 from tests.unit.tool_fakes import (
@@ -1297,6 +1299,16 @@ class TestReviewTextIsScrubbedBeforeItIsShown:
         shown = outcome.content()
         assert "Marisol" not in shown
         assert shown.count(NAME_PLACEHOLDER) == 2
+
+    def test_a_name_in_a_stored_review_never_reaches_what_an_answer_may_quote(self) -> None:
+        source = FakeListings(
+            reads=[[(1,)], [(date(2025, 6, 1), "Marisol was a wonderful host.<br/>Quiet street.")]]
+        )
+        listing = RankedListing(candidate=candidate(7), meets_request=True)
+        ((review,),) = (item.reviews for item in fetch_evidence([listing], source=source))
+        assert "Marisol" not in review.text
+        assert NAME_PLACEHOLDER in review.text
+        assert "Quiet street" in review.text
 
     def test_only_the_shared_display_function_calls_the_scrubber(self) -> None:
         """One call path: the template and the tools both go through

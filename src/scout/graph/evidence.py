@@ -1,0 +1,102 @@
+"""What an answer may cite: the listings a run found, ranked, with their reviews.
+
+Two steps between the last search and the prose, and no model in either.
+`rank_candidates` puts everything the run gathered in one order, measured
+against the request rather than against whichever search found it.
+`fetch_evidence` reads the reviews of the few listings an answer will consider.
+
+What comes back is the whole of what an answer may draw on, so a citation of
+anything else is a mistake code can catch. That includes things the run did see:
+a listing ranked too low to be passed on, or a review only the agent read.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Final, Protocol
+
+from scout.graph.parse import ParseResult
+from scout.retrieval.filters import Filters
+from scout.retrieval.ranking import RankedListing, rank_listings
+from scout.retrieval.search import Candidate, Measurement, RetrievalError
+from scout.tools.base import ListingSource
+from scout.tools.detail import ReviewExcerpt, fetch_reviews
+
+#: Reviews an answer may quote for one listing. Three excerpts of at most 500
+#: characters, for five listings, is around two thousand tokens.
+REVIEWS_PER_LISTING: Final = 3
+
+
+class Measurer(Protocol):
+    """What ranking needs from the database: listings held against one request.
+
+    `scout.retrieval.search.Retriever` is the real one.
+    """
+
+    def measure(
+        self, listing_ids: Sequence[int], filters: Filters, semantic_query: str
+    ) -> Mapping[int, Measurement]: ...
+
+
+@dataclass(frozen=True, slots=True)
+class Evidence:
+    """One listing an answer may cite, and the guest reviews it may quote."""
+
+    listing: RankedListing
+    #: Newest first, names removed. Empty when no stored review has any text,
+    #: which is not a reason to leave the listing out, nor proof that nobody
+    #: reviewed it: the candidate's `number_of_reviews` says that.
+    reviews: tuple[ReviewExcerpt, ...]
+
+
+def rank_candidates(
+    candidates: Iterable[Candidate], parsed: ParseResult, *, retriever: Measurer
+) -> tuple[RankedListing, ...]:
+    """Everything a run found, from any number of searches, best first and each once.
+
+    Ranked against what Parse understood: the user's own request is the
+    yardstick, not the filters and wording a loop tried on the way.
+
+    `retriever` is the process's own, not the one a loop held to its deadline
+    (`Retriever.with_deadline`): a run that ran out of time still has listings to
+    rank, and that one would give this read a millisecond. The same goes for the
+    `source` that `fetch_evidence` reads from.
+
+    Raises:
+        RetrievalError: if the listings could not be measured. Never a shorter
+            ranking.
+    """
+    found = tuple(candidates)
+    measurements = retriever.measure(
+        [candidate.id for candidate in found], parsed.filters, parsed.semantic_query
+    )
+    return rank_listings(found, measurements)
+
+
+def fetch_evidence(
+    listings: Iterable[RankedListing], *, source: ListingSource
+) -> tuple[Evidence, ...]:
+    """The newest reviews of each listing, at most `REVIEWS_PER_LISTING`, in the order given.
+
+    Reads each listing's reviews in turn, so pass the few an answer will
+    consider rather than a whole ranking.
+
+    Raises:
+        RetrievalError: if the reviews could not be read, or a listing is no
+            longer there. Never a listing shown as having no reviews.
+    """
+    return tuple(
+        Evidence(listing=listing, reviews=_reviews(listing.candidate.id, source))
+        for listing in listings
+    )
+
+
+def _reviews(listing_id: int, source: ListingSource) -> tuple[ReviewExcerpt, ...]:
+    result = fetch_reviews(listing_id, REVIEWS_PER_LISTING, source)
+    if result is None:
+        raise RetrievalError(
+            f"listing {listing_id} was ranked and is no longer in the database; the data was "
+            f"reloaded under a running process, so run the query again"
+        )
+    return result.reviews
