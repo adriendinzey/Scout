@@ -22,15 +22,12 @@ wrong thing, which is the same failure this whole layer exists to prevent.
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
-from typing import Any, Final
+from typing import Any
 
 from scout.llm.backend import (
-    Citation,
     ContentBlock,
-    DocumentBlock,
     LlmError,
     LlmRefusalError,
     LlmRequest,
@@ -38,7 +35,7 @@ from scout.llm.backend import (
     StopReason,
     TextBlock,
     ToolUseBlock,
-    check_request,
+    check_effort,
     require_an_answer,
     structured_output,
 )
@@ -63,32 +60,10 @@ class ScriptExhaustedError(RuntimeError):
 
 
 @dataclass(frozen=True, slots=True)
-class Cited:
-    """A span of a scripted answer, and the passages it cites.
-
-    Each passage is a document's title and some words found in it. The backend looks
-    them up in the request's own documents when the turn is used, so a script can
-    cite only what the code under test sent. To script a citation the real API would
-    never build, put a :class:`~scout.llm.backend.TextBlock` in a turn by hand.
-    """
-
-    text: str
-    passages: tuple[tuple[str, str], ...]
-
-
-class PassageNotSentError(RuntimeError):
-    """A scripted citation names a passage the request does not hold.
-
-    Not an :class:`~scout.llm.backend.LlmError`, for the reason
-    :class:`ScriptExhaustedError` is not one: a node must not handle it.
-    """
-
-
-@dataclass(frozen=True, slots=True)
 class FakeTurn:
     """One scripted assistant turn."""
 
-    content: tuple[ContentBlock | Cited, ...]
+    content: tuple[ContentBlock, ...]
     stop_reason: StopReason = "end_turn"
     usage: Usage = DEFAULT_FAKE_USAGE
     #: Set for a refusal so the backend can report the category the API would.
@@ -101,15 +76,6 @@ class FakeTurn:
 def text_turn(text: str, *, usage: Usage = DEFAULT_FAKE_USAGE) -> FakeTurn:
     """The model answering in prose and stopping."""
     return FakeTurn(content=(TextBlock(text),), stop_reason="end_turn", usage=usage)
-
-
-def cited_turn(*spans: str | Cited, usage: Usage = DEFAULT_FAKE_USAGE) -> FakeTurn:
-    """The model answering from documents: each span a text block, as the API splits them.
-
-    ``cited_turn("2: ", Cited("It is quiet.", (("Listing 2: guest review 1", "so quiet"),)))``
-    """
-    blocks = tuple(TextBlock(span) if isinstance(span, str) else span for span in spans)
-    return FakeTurn(content=blocks, stop_reason="end_turn", usage=usage)
 
 
 def json_turn(payload: Mapping[str, Any] | str, *, usage: Usage = DEFAULT_FAKE_USAGE) -> FakeTurn:
@@ -201,12 +167,12 @@ class FakeBackend:
         """Hand back the next scripted turn, applying the protocol's contract."""
         # Before recording the call: the real backend refuses it unsent, so a
         # test counting calls sees the same number against either.
-        check_request(request)
+        check_effort(request)
         self.calls.append(request)
         turn = self._next_turn(request)
         if turn.error is not None:
             raise turn.error
-        content = tuple(self._resolve(block, request) for block in turn.content)
+        content = tuple(self._assign_ids(block) for block in turn.content)
 
         if turn.stop_reason == "refusal":
             raise LlmRefusalError(
@@ -250,52 +216,8 @@ class FakeBackend:
             )
         return self.turns.pop(0)
 
-    def _resolve(self, block: ContentBlock | Cited, request: LlmRequest) -> ContentBlock:
-        """A scripted block as the API would return it for ``request``."""
-        if isinstance(block, Cited):
-            citations = tuple(_cite(title, words, request) for title, words in block.passages)
-            return TextBlock(block.text, citations=citations)
-        return self._assign_ids(block)
-
     def _assign_ids(self, block: ContentBlock) -> ContentBlock:
         if not isinstance(block, ToolUseBlock) or block.id != UNASSIGNED_TOOL_USE_ID:
             return block
         self._next_tool_use_id += 1
         return replace(block, id=f"toolu_fake_{self._next_tool_use_id:04d}")
-
-
-#: A sentence and the space after it, near enough to how the API splits prose.
-_SENTENCE: Final = re.compile(r"[^.!?]*[.!?]*\s*")
-
-
-def _cite(title: str, words: str, request: LlmRequest) -> Citation:
-    """The citation the API would build for ``words`` in the document called ``title``.
-
-    It widens to the whole of what holds them, as the API does: every sentence of
-    prose they touch, or the one piece of a document sent in pieces.
-    """
-    documents = [
-        block
-        for message in request.messages
-        for block in message.content
-        if isinstance(block, DocumentBlock)
-    ]
-    for index, document in enumerate(documents):
-        if document.title != title:
-            continue
-        if isinstance(document.content, str):
-            at = document.content.find(words)
-            if at == -1:
-                break
-            sentences = [
-                match
-                for match in _SENTENCE.finditer(document.content)
-                if match.start() < at + len(words) and match.end() > at
-            ]
-            start, end = sentences[0].start(), sentences[-1].end()
-            return Citation(index, start, end, document.content[start:end])
-        for piece, text in enumerate(document.content):
-            if words in text:
-                return Citation(index, piece, piece + 1, text)
-        break
-    raise PassageNotSentError(f"the request sent no document {title!r} holding {words!r}")

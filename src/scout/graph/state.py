@@ -193,13 +193,18 @@ def _at_least_as_strict(name: str, used: Filters, asked: Filters) -> bool:
     return bool(applied == wanted)
 
 
-#: Why a reason the model wrote was thrown away: it cites nothing, it cites another
-#: listing's documents, it rests on or quotes words that were not sent, it names a
-#: price, it holds or rests on a link, an address or a phone number, or it is about a
-#: listing nobody sent.
-ReasonDropped = Literal[
-    "uncited", "another_listing", "not_in_the_source", "price", "contact", "unknown_listing"
+#: Why a piece of the model's evidence was thrown away: it names a document that was not
+#: sent, or one about another listing, its words are not in that document, there are too
+#: few of them to mean anything, or the passage holds a link, an address or a phone
+#: number.
+EvidenceDropped = Literal[
+    "no_such_document", "another_listing", "not_found", "too_short", "contact"
 ]
+
+#: Why a reason was thrown away: it says nothing, none of its evidence was good, it puts
+#: words that were not sent in quotation marks, it names a price, it holds a link, an
+#: address or a phone number, or it is about a listing nobody sent.
+ReasonDropped = Literal["blank", "no_evidence", "misquoted", "price", "contact", "unknown_listing"]
 
 #: Why an answer has none of the model's reasons. ``cost_ceiling`` and ``no_time`` are
 #: calls that were not made. The rest are calls that gave nothing that could be used.
@@ -210,9 +215,12 @@ NoReasons = Literal[
 
 @dataclass(frozen=True, slots=True)
 class GuestQuote:
-    """Words from one guest review, exactly as the scrubbed review has them."""
+    """What one guest wrote: passages of one review, exactly as the scrubbed review has them.
 
-    text: str
+    Kept together, because two passages of one review printed apart read as two guests.
+    """
+
+    passages: tuple[str, ...]
     written: date
 
 
@@ -251,6 +259,8 @@ class Answer:
     no_reasons: NoReasons | None = None
     #: Every reason thrown away, those for listings not recommended included.
     dropped: tuple[ReasonDropped, ...] = ()
+    #: Every piece of evidence thrown away, those behind a reason that was kept included.
+    evidence_dropped: tuple[EvidenceDropped, ...] = ()
 
 
 class ScoutState(TypedDict, total=False):

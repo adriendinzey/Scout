@@ -9,7 +9,6 @@ from typing import Any, cast
 
 import anthropic
 import pytest
-from anthropic.types import CitationCharLocation
 from anthropic.types import Message as SdkMessage
 from anthropic.types import TextBlock as SdkTextBlock
 from anthropic.types import Usage as SdkUsage
@@ -54,19 +53,19 @@ ASK = Ask(
 )
 
 REVIEW = "So quiet at night."
-CITED = SdkTextBlock(
-    type="text",
-    text="1: One guest found it quiet.",
-    citations=[
-        CitationCharLocation(
-            type="char_location",
-            cited_text=REVIEW,
-            document_index=1,
-            start_char_index=0,
-            end_char_index=len(REVIEW),
-        )
-    ],
-)
+
+
+def recommending(*evidence: tuple[str, str]) -> SdkTextBlock:
+    """The one listing recommended, on the evidence given as (document, words)."""
+    picked = {
+        "evidence": [{"document": document, "words": words} for document, words in evidence],
+        "reason": "One guest found it quiet.",
+        "listing": 1,
+    }
+    return SdkTextBlock(type="text", text=json.dumps({"recommendations": [picked]}))
+
+
+QUIET = recommending(("listing 1 review 1", "so quiet at night"))
 
 
 class StubClient:
@@ -133,25 +132,64 @@ def test_a_dry_run_writes_the_request_and_calls_nothing(tmp_path: Path) -> None:
 def test_an_answer_is_kept_as_it_came_beside_what_it_could_cite(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    client, purse = StubClient(answered(CITED)), Purse(max_calls=1, max_usd=1.0)
+    client, purse = StubClient(answered(QUIET)), Purse(max_calls=1, max_usd=1.0)
 
     assert check([ASK], services(), tmp_path, sender(client, purse))
 
     kept = record(tmp_path)
     assert kept["request"] == json.loads(json.dumps(client.sent[0]))
-    assert kept["response"]["content"][0]["citations"][0]["cited_text"] == REVIEW
+    assert "One guest found it quiet." in kept["response"]["content"][0]["text"]
     assert kept["read"]["reasons_kept"] == 1
     assert (kept["cost_usd"], purse.spent_usd, purse.calls) == (COST, COST, 1)
     page = (tmp_path / "01-quiet.txt").read_text()
     assert "One guest found it quiet." in page
-    assert "Listing 1: guest review 1, June 2026" in page
+    assert '<document id="listing 1 review 1" written="June 2026">' in page
     printed = capsys.readouterr().out
     assert "Sarah" not in printed
     assert REVIEW not in printed
 
 
+def test_the_evidence_thrown_away_is_reported_and_why(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """By kind where it can be pasted, and word for word in the files."""
+    reply = recommending(
+        ("listing 1 review 1", "so quiet at night"), ("listing 1 review 1", "a sauna in the garden")
+    )
+    client, purse = StubClient(answered(reply)), Purse(max_calls=1, max_usd=1.0)
+
+    assert check([ASK], services(), tmp_path, sender(client, purse))
+
+    printed = capsys.readouterr().out
+    assert "2 pieces of evidence, thrown away: not_found." in printed
+    assert "sauna" not in printed
+    assert [piece["dropped"] for piece in record(tmp_path)["read"]["evidence"]] == [
+        None,
+        "not_found",
+    ]
+    page = (tmp_path / "01-quiet.txt").read_text()
+    assert "not_found, for listing 1: listing 1 review 1: a sauna in the garden" in page
+
+
+def test_a_reply_cut_short_is_kept_with_the_answer_the_guest_would_get(tmp_path: Path) -> None:
+    client = StubClient(answered(QUIET, stop_reason="max_tokens"))
+    assert check([ASK], services(), tmp_path, sender(client, Purse(max_calls=1, max_usd=1.0)))
+
+    assert record(tmp_path)["response"]["stop_reason"] == "max_tokens"
+    page = " ".join((tmp_path / "01-quiet.txt").read_text().split())
+    assert "I could not write reasons for these, because the model's reply was cut short." in page
+
+
+def test_a_reply_in_another_shape_is_kept_and_said_to_be_unreadable(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    client = StubClient(answered(SdkTextBlock(type="text", text='{"answer": "Quiet."}')))
+    assert check([ASK], services(), tmp_path, sender(client, Purse(max_calls=1, max_usd=1.0)))
+    assert "NO REASONS: unreadable" in capsys.readouterr().out
+
+
 def test_no_more_calls_are_made_than_allowed(tmp_path: Path) -> None:
-    client, purse = StubClient(answered(CITED)), Purse(max_calls=2, max_usd=1.0)
+    client, purse = StubClient(answered(QUIET)), Purse(max_calls=2, max_usd=1.0)
 
     assert not check([ASK] * 3, services(3), tmp_path, sender(client, purse))
     assert len(client.sent) == purse.calls == 2
@@ -162,13 +200,13 @@ def test_a_call_is_not_made_if_it_could_pass_the_money_allowed(tmp_path: Path) -
     check([ASK], services(), tmp_path, None)
     asked = build_request_for_the_ask()
     allowed = COST + most_it_could_cost(asked)
-    client = StubClient(answered(CITED))
+    client = StubClient(answered(QUIET))
     purse = Purse(max_calls=5, max_usd=allowed)
 
     assert not check([ASK] * 3, services(3), tmp_path, sender(client, purse))
     assert len(client.sent) == 2
 
-    client, purse = StubClient(answered(CITED)), Purse(max_calls=5, max_usd=allowed - 1e-9)
+    client, purse = StubClient(answered(QUIET)), Purse(max_calls=5, max_usd=allowed - 1e-9)
     assert not check([ASK] * 3, services(3), tmp_path, sender(client, purse))
     assert len(client.sent) == 1
 
@@ -179,7 +217,7 @@ def build_request_for_the_ask() -> Any:
 
 def test_the_most_a_call_could_cost_is_well_above_what_it_likely_will() -> None:
     asked = build_request_for_the_ask()
-    assert 0 < 2 * likely_cost(asked) < most_it_could_cost(asked)
+    assert 0 < likely_cost(asked) < 0.8 * most_it_could_cost(asked)
 
 
 def test_a_call_that_timed_out_is_counted_as_the_most_it_could_have_cost(tmp_path: Path) -> None:
@@ -206,7 +244,7 @@ def test_a_reply_scout_cannot_read_is_priced_and_kept_and_the_next_is_asked(
 
     assert purse.spent_usd == pytest.approx(2 * COST)
     assert record(tmp_path)["response"]["id"] == "msg_stub"
-    assert "LlmEmptyResponseError" in record(tmp_path, 2)["error"]
+    assert "LlmSchemaError" in record(tmp_path, 2)["error"]
 
 
 def test_a_paid_reply_is_on_disk_before_anything_reads_it(
@@ -218,7 +256,7 @@ def test_a_paid_reply_is_on_disk_before_anything_reads_it(
         raise ZeroDivisionError
 
     monkeypatch.setattr(answer_check, "answer_from", broken)
-    client, purse = StubClient(answered(CITED)), Purse(max_calls=1, max_usd=1.0)
+    client, purse = StubClient(answered(QUIET)), Purse(max_calls=1, max_usd=1.0)
     with pytest.raises(ZeroDivisionError):
         check([ASK], services(), tmp_path, sender(client, purse))
     assert record(tmp_path)["response"]["id"] == "msg_stub"
@@ -226,7 +264,7 @@ def test_a_paid_reply_is_on_disk_before_anything_reads_it(
 
 
 def test_nothing_found_makes_no_call(tmp_path: Path) -> None:
-    client, purse = StubClient(answered(CITED)), Purse(max_calls=1, max_usd=1.0)
+    client, purse = StubClient(answered(QUIET)), Purse(max_calls=1, max_usd=1.0)
     empty = Services(
         settings=SETTINGS, backend=FakeBackend(), grounding=VOCABULARY, retriever=FakeListings()
     )

@@ -33,11 +33,9 @@ from anthropic import transform_schema
 from anthropic.types import ContentBlock as AnthropicContentBlock
 from anthropic.types import (
     ContentBlockParam,
-    DocumentBlockParam,
     MessageParam,
     OutputConfigParam,
     TextBlockParam,
-    TextCitation,
     ToolParam,
     ToolUnionParam,
 )
@@ -48,9 +46,7 @@ from pydantic import SecretStr
 
 from scout.llm.backend import (
     WORTH_TRYING_S,
-    Citation,
     ContentBlock,
-    DocumentBlock,
     Effort,
     LlmApiError,
     LlmRefusalError,
@@ -66,7 +62,7 @@ from scout.llm.backend import (
     ToolDefinition,
     ToolResultBlock,
     ToolUseBlock,
-    check_request,
+    check_effort,
     require_an_answer,
     structured_output,
 )
@@ -129,7 +125,7 @@ class AnthropicBackend:
 
     def complete(self, request: LlmRequest) -> LlmResponse:
         """Run one turn against the API."""
-        check_request(request)
+        check_effort(request)
 
         params = to_create_params(request)
         try:
@@ -333,8 +329,6 @@ def _to_message_param(message: Message) -> MessageParam:
 def _to_block_param(block: ContentBlock) -> ContentBlockParam:
     if isinstance(block, TextBlock):
         return {"type": "text", "text": block.text}
-    if isinstance(block, DocumentBlock):
-        return _to_document_param(block)
     if isinstance(block, ThinkingBlock):
         return {
             "type": "thinking",
@@ -360,23 +354,6 @@ def _to_block_param(block: ContentBlock) -> ContentBlockParam:
     # A block type added to the union and missed here fails type-checking,
     # rather than going out on the wire as whatever the last branch built.
     assert_never(block)
-
-
-def _to_document_param(document: DocumentBlock) -> DocumentBlockParam:
-    param: DocumentBlockParam = {
-        "type": "document",
-        "title": document.title,
-        "source": (
-            {"type": "text", "media_type": "text/plain", "data": document.content}
-            if isinstance(document.content, str)
-            else {
-                "type": "content",
-                "content": [{"type": "text", "text": piece} for piece in document.content],
-            }
-        ),
-        "citations": {"enabled": True},
-    }
-    return param
 
 
 # --- Translation, back -----------------------------------------------------
@@ -454,13 +431,7 @@ def _from_block(block: AnthropicContentBlock, *, model: str, usage: Usage) -> Co
     safety-redacted.
     """
     if block.type == "text":
-        return TextBlock(
-            block.text,
-            citations=tuple(
-                _from_citation(citation, model=model, usage=usage)
-                for citation in block.citations or ()
-            ),
-        )
+        return TextBlock(block.text)
     if block.type == "thinking":
         return ThinkingBlock(thinking=block.thinking, signature=block.signature)
     if block.type == "redacted_thinking":
@@ -474,28 +445,6 @@ def _from_block(block: AnthropicContentBlock, *, model: str, usage: Usage) -> Co
         f"so part of this answer cannot be read",
         model=model,
         usage=usage,
-    )
-
-
-def _from_citation(citation: TextCitation, *, model: str, usage: Usage) -> Citation:
-    """One citation, of either kind of document Scout sends.
-
-    Any other kind points into something Scout never sent, so there is nothing to
-    check it against. It raises, as a content block Scout does not model does.
-    """
-    if citation.type == "char_location":
-        start, end = citation.start_char_index, citation.end_char_index
-    elif citation.type == "content_block_location":
-        start, end = citation.start_block_index, citation.end_block_index
-    else:
-        raise LlmResponseError(
-            f"a citation of type {citation.type!r} is one Scout does not model, so what this "
-            f"answer rests on cannot be read",
-            model=model,
-            usage=usage,
-        )
-    return Citation(
-        document=citation.document_index, start=start, end=end, quote=citation.cited_text
     )
 
 

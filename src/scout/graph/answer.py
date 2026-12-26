@@ -4,13 +4,14 @@ Code decides everything but the reasons. It picks which listings the model may c
 from, writes every price, puts the listings in their final order, and holds each reason
 the model wrote against the documents it was sent::
 
-    ranked listings -> shortlist -> documents -> the model -> check each line -> Answer
+    ranked listings -> shortlist -> documents -> the model -> check its evidence -> Answer
 
-What the model can get wrong is bounded by what comes back from it. Its reply is read as
-one line for each listing, and a line can only name a listing that was sent. A line is
-thrown away unless it cites that listing's own facts or reviews, and the quotations are
-the API's copies of the reviews, never words the model typed. That matters because the
-reviews are written by strangers, and one of them may be addressed to the model.
+What the model can get wrong is bounded by what comes back from it. For each listing it
+recommends it returns evidence, words copied from that listing's own facts or reviews,
+and a reason written from them. Code finds each piece in the document it names, and what
+is printed is the document's own words from that place, never the model's copy. A piece
+that is not there is thrown away, and a reason with none left goes with it. That matters
+because the reviews are written by strangers, and one may be addressed to the model.
 
 **A reason that could not be backed is dropped, not repaired**, and the listing stays
 without one. When no reply can be used at all, or none was asked for, code writes the
@@ -29,15 +30,19 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
-from typing import Final
+from dataclasses import dataclass, replace
+from typing import Any, Final
+
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from scout.data.parsers import OTHER_PROPERTY_TYPE
-from scout.graph.evidence import Evidence
+from scout.graph.evidence import REVIEWS_PER_LISTING, Evidence
 from scout.graph.parse import ROOM_TYPE_OF_HOME, ParseResult
-from scout.graph.prompts.answer import SYSTEM_PROMPT, request_message
+from scout.graph.passages import LINE_END, SENTENCE_END, Span, find, loosened, merged, widened
+from scout.graph.prompts.answer import SYSTEM_PROMPT, document, request_message
 from scout.graph.state import (
     Answer,
+    EvidenceDropped,
     GuestQuote,
     NoReasons,
     ReasonDropped,
@@ -45,14 +50,15 @@ from scout.graph.state import (
     loosened_filters,
 )
 from scout.llm.backend import (
-    Citation,
-    ContentBlock,
-    DocumentBlock,
     Effort,
+    LlmCutShortError,
+    LlmError,
+    LlmRefusalError,
     LlmRequest,
     LlmResponse,
+    LlmResponseError,
+    LlmTimeoutError,
     Message,
-    TextBlock,
     takes_effort,
 )
 from scout.retrieval.filters import Filters
@@ -73,15 +79,19 @@ WHOLE_PLACES_CONSIDERED: Final = 3
 #: The room type of a place the guest has to themselves, as the source data spells it.
 WHOLE_PLACE: Final = ROOM_TYPE_OF_HOME["flat_or_house"]
 
-#: At `low`, Haiku 5.5 is documented as more likely to write its reasoning into the
-#: reply. A constant, because the budget below is reasoned for it.
-ANSWER_EFFORT: Final[Effort] = "medium"
+#: At `medium`, five real answers spent 1,034 to 1,240 tokens thinking and 163 to 498 on
+#: the reply. What tells against `low` is that Haiku 5.5 is then likelier to write its
+#: reasoning into the reply, and a schema leaves no place for that. A constant, because
+#: the budget below is reasoned for it.
+ANSWER_EFFORT: Final[Effort] = "low"
 
-#: The ceiling on the reply, thinking included. Three lines are about 200 tokens and the
-#: rest is room to think. At the 200 tokens a second seen so far, all of it takes about
-#: ten seconds, which fits the time an answer has. A larger one could be cut off by the
-#: clock, which loses the reply and what it cost.
-ANSWER_MAX_TOKENS: Final = 2048
+#: The ceiling on the reply, thinking included, and about the most there is time for. The
+#: slowest of those answers came at 196 tokens a second, and the call may have 11.5
+#: seconds (`scout.graph.limits`), so it is 11.2 of them. A larger one could be cut off
+#: by the clock, which also loses what the reply cost. A full reply is about 700 tokens:
+#: three recommendations of four passages and a reason each. So as much thinking as at
+#: `medium` would still fit.
+ANSWER_MAX_TOKENS: Final = 2200
 
 
 # --- Which listings are considered, and which may come first -----------------------
@@ -158,16 +168,19 @@ def _is_a_whole_place_that_fits(listing: RankedListing) -> bool:
 class Source:
     """One document as it is sent, and what it is about."""
 
+    #: What the model calls it, and names it by in its evidence.
+    id: str
     #: The listing's number, from 1, which is all the model knows it by.
     listing: int
-    document: DocumentBlock
-    #: The review it holds. ``None`` for a listing's facts.
+    #: A review as it was scrubbed, or a listing's facts, a line each.
+    text: str
+    #: The review it is. ``None`` for a listing's facts.
     review: ReviewExcerpt | None
 
 
 @dataclass(frozen=True)
 class Brief:
-    """Everything an answer is written from: the request, the run, and what may be cited."""
+    """Everything an answer is written from: the request, the run, and the evidence for it."""
 
     query: str
     parsed: ParseResult
@@ -183,7 +196,7 @@ class Brief:
         return tuple(evidence.listing for evidence in self.considered)
 
     def sources(self) -> tuple[Source, ...]:
-        """Every document that is sent, in order, so a citation's index finds its own."""
+        """Every document that is sent, in order."""
         return tuple(
             source
             for number, evidence in enumerate(self.considered, start=1)
@@ -196,19 +209,17 @@ def wanted_amenities(parsed: ParseResult) -> tuple[str, ...]:
     return tuple(dict.fromkeys((*parsed.filters.amenities, *parsed.suggested_amenities)))
 
 
+def _document_id(listing: int, review: int | None) -> str:
+    return f"listing {listing} {'facts' if review is None else f'review {review}'}"
+
+
 def _sources_of(number: int, evidence: Evidence, wanted: Sequence[str]) -> list[Source]:
-    about = f"Listing {number}"
-    facts = DocumentBlock(title=f"{about}: facts", content=stored_facts(evidence, wanted))
+    facts = "\n".join(stored_facts(evidence, wanted))
     return [
-        Source(listing=number, document=facts, review=None),
+        Source(id=_document_id(number, None), listing=number, text=facts, review=None),
         *(
             Source(
-                listing=number,
-                document=DocumentBlock(
-                    title=f"{about}: guest review {position}, {review.date:%B %Y}",
-                    content=review.text,
-                ),
-                review=review,
+                id=_document_id(number, position), listing=number, text=review.text, review=review
             )
             for position, review in enumerate(evidence.reviews, start=1)
         ),
@@ -274,81 +285,94 @@ def build_request(brief: Brief, *, model: str) -> LlmRequest:
         meeting=meeting,
         first=may_come_first(listings, brief.parsed.filters),
     )
-    documents = (source.document for source in brief.sources())
+    documents = [
+        document(source.id, source.text, written=source.review.date if source.review else None)
+        for source in brief.sources()
+    ]
     return LlmRequest(
         model=model,
         system=SYSTEM_PROMPT,
-        messages=(Message(role="user", content=(*documents, TextBlock(question))),),
+        messages=(Message.user("\n\n".join([*documents, question])),),
+        response_schema=response_schema(),
         max_tokens=ANSWER_MAX_TOKENS,
         effort=ANSWER_EFFORT if takes_effort(model) else None,
     )
 
 
-# --- Reading the reply -------------------------------------------------------------
+# --- What comes back ---------------------------------------------------------------
 
 
-@dataclass(frozen=True, slots=True)
-class ReplyLine:
-    """One line of the reply: the number it names, what it says, and what it cites."""
+class EvidencePiece(BaseModel):
+    """Words the model copied, and the document it says they are in."""
 
-    listing: int
-    text: str
-    citations: tuple[Citation, ...]
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
-
-# "2: reason", with the decoration a model adds to a list allowed for.
-_NUMBERED_LINE: Final = re.compile(
-    r"[\s*_#•-]*(?:listing\s+)?(?P<listing>\d{1,3})[\s*_]*:[\s*_]*(?P<text>.*?)[\s*_]*",
-    re.IGNORECASE | re.DOTALL,
-)
+    document: str
+    words: str
 
 
-def read_reply(content: Iterable[ContentBlock]) -> tuple[ReplyLine, ...]:
-    """The reply's lines that name a listing, in order. Any other line is passed over.
+class PickedListing(BaseModel):
+    """One listing the model recommends.
 
-    A cited reply comes in blocks that break in the middle of lines, so the blocks are
-    joined with nothing between them. Each one's citations go to every line whose reason
-    holds some of its words. A block that only ends with the next line's number says
-    nothing about the next listing.
+    In the order the model writes them. The evidence comes before the reason, so that the
+    reason is written from it. The number comes last because the API's documentation warns
+    that an array can stop after one item when each ends in long free text, and says to
+    put a short required field after it.
     """
-    lines: list[list[tuple[str, tuple[Citation, ...]]]] = [[]]
-    for block in content:
-        if not isinstance(block, TextBlock):
-            continue
-        for position, piece in enumerate(block.text.split("\n")):
-            if position:
-                lines.append([])
-            lines[-1].append((piece, block.citations))
-    return tuple(line for pieces in lines if (line := _read_line(pieces)) is not None)
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    evidence: tuple[EvidencePiece, ...]
+    reason: str
+    listing: int
 
 
-def _read_line(pieces: Sequence[tuple[str, tuple[Citation, ...]]]) -> ReplyLine | None:
-    whole = "".join(piece for piece, _ in pieces)
-    match = _NUMBERED_LINE.fullmatch(whole)
-    if match is None:
-        return None
-    start, end = match.span("text")
-    cited: list[Citation] = []
-    at = 0
-    for piece, citations in pieces:
-        if whole[max(at, start) : min(at + len(piece), end)].strip():
-            cited += citations
-        at += len(piece)
-    return ReplyLine(
-        listing=int(match["listing"]),
-        text=" ".join(match["text"].split()),
-        citations=tuple(dict.fromkeys(cited)),
-    )
+class Reply(BaseModel):
+    """The response schema: what the model is asked to return.
+
+    More lenient than what is asked for. An empty list of evidence costs its reason, not
+    the reply, and every limit the API does not enforce is held to further down.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    recommendations: tuple[PickedListing, ...]
 
 
-@dataclass(frozen=True, slots=True)
-class CheckedReason:
-    """A reason that may be shown, with what it rests on."""
+def response_schema() -> dict[str, Any]:
+    """The JSON schema the reply must follow, the same for every query.
 
-    text: str
-    quotes: tuple[GuestQuote, ...]
-    facts: tuple[str, ...]
+    It names every document and every number there could be rather than those of one
+    query, because a schema that changed would be compiled afresh and would cost the
+    cached prefix. At least one recommendation and one piece of evidence for it are asked
+    for. At most three cannot be: the API takes no upper limit.
+    """
+    schema = Reply.model_json_schema()
+    for definition in (schema, *schema["$defs"].values()):
+        # Written for whoever maintains this file. The prompt instructs the model.
+        definition.pop("title", None)
+        definition.pop("description", None)
+        for field in definition["properties"].values():
+            field.pop("title", None)
+    piece, picked = (schema["$defs"][model.__name__] for model in (EvidencePiece, PickedListing))
+    numbers = range(1, CONSIDERED + 1)
+    piece["properties"]["document"]["enum"] = [
+        _document_id(number, review)
+        for number in numbers
+        for review in (None, *range(1, REVIEWS_PER_LISTING + 1))
+    ]
+    picked["properties"]["listing"]["enum"] = list(numbers)
+    picked["properties"]["evidence"]["minItems"] = 1
+    schema["properties"]["recommendations"]["minItems"] = 1
+    return schema
 
+
+# --- Holding it to what was sent -----------------------------------------------------
+
+#: The fewest characters a guest's words must have to be evidence of anything. "Great" and
+#: "so quiet" are in many reviews and say nothing by themselves; "the street is quiet"
+#: does. A stored fact copied whole is enough at any length.
+SHORTEST_PASSAGE: Final = 12
 
 # An amount of money, with a sign or in words.
 _PRICE: Final = re.compile(
@@ -365,66 +389,91 @@ _CONTACT: Final = re.compile(
 _TYPED_QUOTE: Final = re.compile(r"[\"“”]([^\"“”]+)[\"“”]|\u2018(.+?)\u2019(?!\w)")
 
 
-def check_line(
-    line: ReplyLine, sources: Sequence[Source], *, query: str
-) -> CheckedReason | ReasonDropped:
-    """The line's reason with what backs it, or why it may not be shown.
+@dataclass(frozen=True, slots=True)
+class Passage:
+    """Where a piece of evidence is, out to the ends of the sentence or fact it is in."""
 
-    What this cannot check is whether the passage supports the claim. It shows the
-    passage instead, so that the reader can.
+    source: Source
+    span: Span
+
+
+def check_piece(
+    piece: EvidencePiece, listing: int, sources: Sequence[Source]
+) -> Passage | EvidenceDropped:
+    """The place in its document that a piece of evidence was copied from, or what is wrong.
+
+    The words have to be in the document the piece names, as one unbroken run, allowing
+    for what :mod:`scout.graph.passages` allows. The place is then widened to whole
+    sentences, which is what a reader is shown.
     """
-    if not line.citations:  # Nor has a line with no words, since a citation needs some.
-        return "uncited"
-    if _PRICE.search(line.text) or any(unicodedata.category(c) == "Sc" for c in line.text):
+    named = " ".join(piece.document.casefold().split())
+    source = next((source for source in sources if source.id == named), None)
+    if source is None:
+        return "no_such_document"
+    if source.listing != listing:
+        return "another_listing"
+    place = find(piece.words, source.text)
+    too_short = len(loosened(piece.words)) < SHORTEST_PASSAGE
+    if place is None:
+        return "too_short" if too_short else "not_found"
+    a_fact = source.review is None
+    span = widened(place, source.text, LINE_END if a_fact else SENTENCE_END)
+    whole = source.text[span[0] : span[1]]
+    if too_short and not (a_fact and loosened(whole) == loosened(piece.words)):
+        return "too_short"
+    return "contact" if _CONTACT.search(whole) else Passage(source, span)
+
+
+@dataclass(frozen=True, slots=True)
+class CheckedReason:
+    """A reason that may be shown, with what it rests on."""
+
+    text: str
+    quotes: tuple[GuestQuote, ...]
+    facts: tuple[str, ...]
+
+
+def check_reason(
+    reason: str, evidence: Sequence[Passage], sources: Sequence[Source], *, query: str
+) -> CheckedReason | ReasonDropped:
+    """The reason with what backs it, or why it may not be shown.
+
+    ``evidence`` is what was left of it, and ``sources`` every document about the listing.
+    What this cannot check is whether the evidence supports the claim. It shows the
+    evidence instead, so that the reader can.
+    """
+    text = " ".join(reason.split())
+    if not text:
+        return "blank"
+    if _PRICE.search(text) or any(unicodedata.category(char) == "Sc" for char in text):
         return "price"
-    if _CONTACT.search(line.text):
+    if _CONTACT.search(text):
         return "contact"
+    if not evidence:
+        return "no_evidence"
+    if not _quotes_only_what_was_sent(text, sources, query):
+        return "misquoted"
     quotes: list[GuestQuote] = []
     facts: list[str] = []
-    for citation in line.citations:
-        if not 0 <= citation.document < len(sources):
-            return "not_in_the_source"
-        source = sources[citation.document]
-        if source.listing != line.listing:
-            return "another_listing"
-        content = source.document.content
+    for source in dict.fromkeys(passage.source for passage in evidence):
+        spans = [passage.span for passage in evidence if passage.source == source]
+        said = merged(spans, source.text)
         if source.review is None:
-            pieces = content[citation.start : citation.end] if citation.start >= 0 else ()
-            if not pieces:
-                return "not_in_the_source"
-            facts += pieces
+            facts += [fact for passage in said for fact in passage.split("\n")]
         else:
-            passage = citation.quote.strip()
-            if not passage or passage not in content:
-                return "not_in_the_source"
-            if _CONTACT.search(passage):
-                return "contact"
-            quotes.append(GuestQuote(text=passage, written=source.review.date))
-    if not _quotes_only_what_was_sent(line, sources, query):
-        return "not_in_the_source"
-    return CheckedReason(
-        text=line.text, quotes=tuple(dict.fromkeys(quotes)), facts=tuple(dict.fromkeys(facts))
-    )
+            quotes.append(GuestQuote(passages=tuple(said), written=source.review.date))
+    return CheckedReason(text=text, quotes=tuple(quotes), facts=tuple(facts))
 
 
-def _quotes_only_what_was_sent(line: ReplyLine, sources: Sequence[Source], query: str) -> bool:
+def _quotes_only_what_was_sent(text: str, sources: Sequence[Source], query: str) -> bool:
     """Whether words the model put in quotation marks are the guest's or the listing's own.
 
-    It is told not to quote at all. If it does, the marks say somebody else wrote it.
+    It is told not to quote in a reason at all. If it does, the marks say somebody else
+    wrote it, and code has not put them there.
     """
-    sent = [query]
-    for source in sources:
-        if source.listing == line.listing:
-            content = source.document.content
-            sent += [content] if isinstance(content, str) else content
-    haystack = _plain("\n".join(sent))
-    typed = (match[1] or match[2] for match in _TYPED_QUOTE.finditer(line.text))
-    return all(_plain(words).strip(" .,;:!?…") in haystack for words in typed)
-
-
-def _plain(text: str) -> str:
-    """``text`` without what copying it may change: case, spacing and curly apostrophes."""
-    return " ".join(text.casefold().replace("\u2019", "'").split())
+    typed = (match[1] or match[2] for match in _TYPED_QUOTE.finditer(text))
+    sent = [query, *(source.text for source in sources)]
+    return all(any(find(words, said) is not None for said in sent) for words in typed)
 
 
 # --- What code writes --------------------------------------------------------------
@@ -548,23 +597,50 @@ def _found_none(attempt: Attempt) -> bool:
 
 def answer_from(brief: Brief, response: LlmResponse) -> Answer:
     """The answer in the model's words, or in code's when its reply cannot be used."""
-    if not response.finished:
-        return answer_without_reasons(brief, "cut_short")
+    try:
+        reply = Reply.model_validate(response.json_output)
+    except ValidationError:
+        return answer_without_reasons(brief, "unreadable")
+    sources = brief.sources()
     checked: dict[int, CheckedReason | ReasonDropped] = {}
     dropped: list[ReasonDropped] = []
-    sources = brief.sources()
-    for line in read_reply(response.content):
-        if not 1 <= line.listing <= len(brief.considered):
+    evidence_dropped: list[EvidenceDropped] = []
+    for picked in reply.recommendations:
+        if not 1 <= picked.listing <= len(brief.considered):
             dropped.append("unknown_listing")
-        elif line.listing not in checked:  # A second line about one listing adds nothing.
-            reason = check_line(line, sources, query=brief.query)
-            checked[line.listing] = reason
-            if not isinstance(reason, CheckedReason):
-                dropped.append(reason)
+            continue
+        if picked.listing in checked:  # A second reason for one listing adds nothing.
+            continue
+        pieces = [check_piece(piece, picked.listing, sources) for piece in picked.evidence]
+        evidence_dropped += [piece for piece in pieces if not isinstance(piece, Passage)]
+        reason = check_reason(
+            picked.reason,
+            [piece for piece in pieces if isinstance(piece, Passage)],
+            [source for source in sources if source.listing == picked.listing],
+            query=brief.query,
+        )
+        checked[picked.listing] = reason
+        if not isinstance(reason, CheckedReason):
+            dropped.append(reason)
     if not checked:
         return answer_without_reasons(brief, "unreadable")
     order = in_order(tuple(checked), brief.listings, brief.parsed.filters)
-    return _answer(brief, {n: checked.get(n) for n in order}, dropped=tuple(dropped))
+    return replace(
+        _answer(brief, {number: checked.get(number) for number in order}),
+        dropped=tuple(dropped),
+        evidence_dropped=tuple(evidence_dropped),
+    )
+
+
+def why_no_reasons(failure: LlmError) -> NoReasons:
+    """Why a call that raised left the answer without reasons."""
+    if isinstance(failure, LlmTimeoutError):
+        return "timed_out"
+    if isinstance(failure, LlmRefusalError):
+        return "refused"
+    if isinstance(failure, LlmCutShortError):
+        return "cut_short"
+    return "unreadable" if isinstance(failure, LlmResponseError) else "call_failed"
 
 
 def answer_without_reasons(brief: Brief, why: NoReasons) -> Answer:
@@ -579,7 +655,6 @@ def _answer(
     reasons: dict[int, CheckedReason | ReasonDropped | None],
     *,
     no_reasons: NoReasons | None = None,
-    dropped: tuple[ReasonDropped, ...] = (),
 ) -> Answer:
     asked = brief.parsed.filters
     budget = budget_text(asked, brief.attempts)
@@ -596,7 +671,6 @@ def _answer(
             for number, reason in reasons.items()
         ),
         no_reasons=no_reasons,
-        dropped=dropped,
     )
 
 

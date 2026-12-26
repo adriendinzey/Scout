@@ -289,7 +289,7 @@ def _render_recommendation(
             "filter in your request."
         )
     for quote in item.quotes:
-        words = REDACTED_QUOTE if redact else f"“{quote.text}”"
+        words = REDACTED_QUOTE if redact else " ".join(f"“{said}”" for said in quote.passages)
         lines += _indented(f"Guest, {quote.written:%B %Y}: {words}", more="  ")
     if item.facts:
         lines += _indented(f"Stored facts: {' '.join(item.facts)}", more="  ")

@@ -1,0 +1,118 @@
+"""Finding copied words again: what a copy may change, and what makes it something else."""
+
+from __future__ import annotations
+
+import pytest
+
+from scout.graph.passages import LINE_END, SENTENCE_END, find, loosened, merged, widened
+
+REVIEW = (
+    "Lovely host. It\u2019s not quiet at all\u2026  we slept well-ish! "
+    "A 1.5 mile walk (\u201cflat\u201d) to the park. Bye"
+)
+
+
+@pytest.mark.parametrize(
+    ("copied", "original"),
+    [
+        ("It\u2019s not quiet at all", "It\u2019s not quiet at all"),
+        ("it's not quiet at all.", "It\u2019s not quiet at all"),
+        ("quiet at all... we slept", "quiet at all\u2026  we slept"),
+        ("  we   slept\nwell\u2013ish ", "we slept well-ish"),
+        ('mile walk ("flat") to the park', "mile walk (\u201cflat\u201d) to the park"),
+        ('"Lovely host."', "Lovely host"),
+    ],
+    ids=["exact", "tidied", "an ellipsis", "spaces and a dash", "quotation marks", "in quotes"],
+)
+def test_a_tidied_copy_is_found_and_the_original_is_what_comes_back(
+    copied: str, original: str
+) -> None:
+    place = find(copied, REVIEW)
+    assert place is not None
+    assert REVIEW[place[0] : place[1]] == original
+
+
+@pytest.mark.parametrize(
+    "copied",
+    ["It's quiet at all", "Lovely host. We slept", "not very quiet", "", "...", " \u201c\u201d "],
+    ids=["a word left out", "joined across a gap", "a word added", "nothing", "marks", "quotes"],
+)
+def test_words_that_are_not_there_as_one_run_are_not_found(copied: str) -> None:
+    assert find(copied, REVIEW) is None
+
+
+@pytest.mark.parametrize(
+    ("words", "found"),
+    [
+        ("1 bed", "1 bed"),
+        ("leeps 2 guests", None),
+        ("sleeps 2", "Sleeps 2"),
+        ("bedroom", "bedroom"),
+    ],
+)
+def test_part_of_a_word_is_not_a_match(words: str, found: str | None) -> None:
+    text = "Sleeps 20 people. 11 bedrooms, 1 bedroom, 1 bed. Sleeps 2 guests."
+    place = find(words, text)
+    assert (place and text[place[0] : place[1]]) == found
+
+
+def test_the_first_of_several_places_is_the_one_found() -> None:
+    assert find("a bed", "A bed. A bed.") == (0, 5)
+
+
+def test_a_letter_that_becomes_two_in_lower_case_does_not_shift_the_place() -> None:
+    text = "\u0130stanbul grill nearby"
+    place = find("grill nearby", text)
+    assert place is not None
+    assert text[place[0] : place[1]] == "grill nearby"
+
+
+def test_two_copies_that_say_the_same_read_the_same() -> None:
+    assert loosened("  \u201cIt\u2019s  Fine!\u201d ") == loosened("it's fine") == "it's fine"
+
+
+def widen(words: str, text: str) -> str:
+    place = find(words, text)
+    assert place is not None
+    start, stop = widened(place, text, SENTENCE_END)
+    return text[start:stop]
+
+
+def test_a_clipped_copy_is_shown_with_the_rest_of_its_sentence() -> None:
+    """ "Quiet at all" by itself would say the opposite of what the guest wrote."""
+    assert widen("quiet at all", REVIEW) == "It\u2019s not quiet at all\u2026"
+
+
+@pytest.mark.parametrize(
+    ("words", "shown"),
+    [
+        ("lovely host", "Lovely host."),
+        ("1.5 mile walk", "A 1.5 mile walk (\u201cflat\u201d) to the park."),
+        ("at all... we slept", "It\u2019s not quiet at all\u2026  we slept well-ish!"),
+        ("bye", "Bye"),
+    ],
+    ids=["the first", "a point inside a number", "over two", "the last, with no full stop"],
+)
+def test_a_passage_is_widened_to_whole_sentences(words: str, shown: str) -> None:
+    assert widen(words, REVIEW) == shown
+
+
+def test_a_sentence_in_chinese_ends_without_a_space() -> None:
+    text = "\u5f88\u5e72\u51c0\u3002\u623f\u5b50\u5f88\u5b89\u9759\u3002\u63a8\u8350"
+    assert widen("\u623f\u5b50\u5f88\u5b89", text) == "\u623f\u5b50\u5f88\u5b89\u9759\u3002"
+
+
+def test_a_stored_fact_is_widened_to_its_own_line() -> None:
+    text = "Sleeps 2 guests.\n1.5 bathrooms.\nListed: St. Pancras view."
+    place = find("Pancras", text)
+    assert place is not None
+    start, stop = widened(place, text, LINE_END)
+    assert text[start:stop].strip() == "Listed: St. Pancras view."
+
+
+def test_passages_come_back_in_order_and_none_of_it_twice() -> None:
+    text = "One. Two. Three. Four."
+    assert merged([(10, 16), (0, 4)], text) == ["One.", "Three."]
+    assert merged([(5, 9), (0, 9)], text) == ["One. Two."]
+    assert merged([(5, 9), (0, 4)], text) == ["One. Two."]
+    assert merged([(5, 9), (5, 9)], text) == ["Two."]

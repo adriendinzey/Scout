@@ -20,7 +20,7 @@ from scout.graph.answer import CONSIDERED, WHOLE_PLACE, build_request
 from scout.graph.build import open_services, run_query
 from scout.graph.state import RunResult, Services
 from scout.graph.trace import LookupNames, run_to_json
-from scout.llm.backend import DocumentBlock
+from scout.llm.backend import TextBlock
 from scout.llm.fake_backend import FakeBackend, json_turn
 from tests.integration.graph_corpus import (
     WORKSPACE,
@@ -104,12 +104,16 @@ def test_what_is_sent_is_scrubbed_and_says_which_listings_have_the_amenity(
     brief = brief_for(ask, services)
     request = build_request(brief, model=services.settings.model_answer)
 
-    documents = [b for b in request.messages[0].content if isinstance(b, DocumentBlock)]
-    prose = [document.content for document in documents if isinstance(document.content, str)]
-    assert len(prose) == CONSIDERED
-    assert all("Marisol" not in text and "The desk was ideal." in text for text in prose)
-    facts = [document.content for document in documents if isinstance(document.content, tuple)]
-    held = [f"Listed among its amenities: {WORKSPACE}." in pieces for pieces in facts]
+    sources = brief.sources()
+    reviews = [source.text for source in sources if source.review is not None]
+    assert len(reviews) == CONSIDERED
+    assert all("Marisol" not in text and "The desk was ideal." in text for text in reviews)
+    (block,) = request.messages[0].content
+    assert isinstance(block, TextBlock)
+    assert "Marisol" not in block.text
+    assert all(source.text in block.text for source in sources)
+    facts = [source.text.split("\n") for source in sources if source.review is None]
+    held = [f"Listed among its amenities: {WORKSPACE}." in lines for lines in facts]
     # Half the corpus has a workspace, and its ids are in insertion order.
     assert held == [item.candidate.id % 12 == 1 for item in brief.listings]
     assert True in held

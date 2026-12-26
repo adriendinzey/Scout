@@ -2,13 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
-
 import pytest
 
 from scout.llm.backend import (
-    Citation,
-    DocumentBlock,
     LlmApiError,
     LlmBackend,
     LlmEmptyResponseError,
@@ -26,12 +22,9 @@ from scout.llm.backend import (
 )
 from scout.llm.fake_backend import (
     DEFAULT_FAKE_USAGE,
-    Cited,
     FakeBackend,
     FakeTurn,
-    PassageNotSentError,
     ScriptExhaustedError,
-    cited_turn,
     empty_turn,
     error_turn,
     json_turn,
@@ -413,69 +406,3 @@ def test_a_transport_failure_can_be_scripted() -> None:
 def test_a_script_and_a_router_together_are_refused() -> None:
     with pytest.raises(ValueError, match="not both"):
         FakeBackend([text_turn("x")], router=lambda _: text_turn("y"))
-
-
-# --- Answers that cite the documents they were sent --------------------------
-
-REVIEW = DocumentBlock("Listing 1: guest review 1", "Lovely host. It was so quiet at night. Bye!")
-FACTS = DocumentBlock("Listing 1: facts", ("Sleeps 2.", "1 bedroom.", "2 beds."))
-
-
-def ask_about_documents() -> LlmRequest:
-    return LlmRequest(
-        model="claude-haiku-5-5",
-        system="You are Scout.",
-        messages=(Message("user", (FACTS, REVIEW, TextBlock("Which?"))),),
-    )
-
-
-def test_a_cited_turn_takes_its_citations_from_what_was_sent() -> None:
-    """Widened to a whole sentence or a whole piece, the least the real API can cite."""
-    turn = cited_turn(
-        "1: ",
-        Cited(
-            "Quiet, with room for two.",
-            (("Listing 1: guest review 1", "so quiet"), ("Listing 1: facts", "2 beds")),
-        ),
-    )
-    response = FakeBackend([turn]).complete(ask_about_documents())
-
-    assert response.content == (
-        TextBlock("1: "),
-        TextBlock(
-            "Quiet, with room for two.",
-            citations=(
-                Citation(1, 13, 39, "It was so quiet at night. "),
-                Citation(0, 2, 3, "2 beds."),
-            ),
-        ),
-    )
-
-
-def test_a_quote_that_runs_over_two_sentences_cites_both() -> None:
-    turn = cited_turn(Cited("Warm.", (("Listing 1: guest review 1", "host. It was"),)))
-    (block,) = FakeBackend([turn]).complete(ask_about_documents()).content
-
-    assert isinstance(block, TextBlock)
-    assert [cited.quote for cited in block.citations] == ["Lovely host. It was so quiet at night. "]
-
-
-@pytest.mark.parametrize(
-    ("title", "words"),
-    [("Listing 1: guest review 1", "a sauna"), ("Listing 2: facts", "Sleeps 2.")],
-    ids=["words that were not sent", "a document that was not sent"],
-)
-def test_a_script_cannot_cite_what_was_not_sent(title: str, words: str) -> None:
-    """The API could not, so a test that passed this way would prove nothing."""
-    backend = FakeBackend([cited_turn(Cited("Nice.", ((title, words),)))])
-
-    with pytest.raises(PassageNotSentError):
-        backend.complete(ask_about_documents())
-
-
-def test_documents_and_a_schema_are_refused_together_as_the_real_backend_does() -> None:
-    backend = FakeBackend([json_turn({})])
-
-    with pytest.raises(LlmApiError, match="documents to cite and a response schema"):
-        backend.complete(replace(ask_about_documents(), response_schema={"type": "object"}))
-    assert backend.calls == []

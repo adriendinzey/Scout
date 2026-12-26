@@ -1,0 +1,117 @@
+"""Finding copied words in the text they were copied from.
+
+A model asked to copy a passage sometimes tidies it: a straight apostrophe for a curly
+one, a capital letter, one space for two, a full stop at the end. None of that changes
+what was said, so none of it counts here. A word changed or left out does, and so do
+passages joined across a gap: the words have to be there as one unbroken run.
+
+What a caller gets is a place in the original, so what is shown is the original's own
+characters and never the copy. Pure.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable
+from typing import Final
+
+#: Where a passage starts and stops in a text, the stop not included.
+Span = tuple[int, int]
+
+# What a copy may write differently, each as the plainest form of it.
+_SAME: Final = str.maketrans(
+    {
+        **dict.fromkeys("\u2018\u2019\u201a\u201b\u02bc`\u00b4\u2032", "'"),
+        **dict.fromkeys("\u201c\u201d\u201e\u201f\u00ab\u00bb\u2033", '"'),
+        **dict.fromkeys("\u2010\u2011\u2012\u2013\u2014\u2015\u2212", "-"),
+        "\u2026": "...",
+    }
+)
+# What a copy may add or leave out at either end.
+_ENDS: Final = " .,;:!?-'\"()"
+
+#: The end of a sentence: its punctuation, any mark that closes it, and then a space or
+#: nothing. Or the full-width marks, which are followed by neither.
+SENTENCE_END: Final = re.compile(r"[.!?\u2026]+[\"'\u201d\u2019)\]]*(?=\s|$)|[\u3002\uff01\uff1f]+")
+LINE_END: Final = re.compile(r"\n")
+
+
+def loosened(text: str) -> str:
+    """``text`` without what a careful copy may change. Two texts that agree say the same."""
+    return _loosen(text)[0].strip(_ENDS)
+
+
+def find(words: str, text: str) -> Span | None:
+    """Where ``words`` first are in ``text``, as one unbroken run, or ``None``.
+
+    Whole words only: "1 bed" is not in "1 bedroom", nor "sleeps 2" in "sleeps 20".
+    """
+    wanted = loosened(words)
+    if not wanted:
+        return None
+    loose, origin = _loosen(text)
+    at = loose.find(wanted)
+    while at != -1:
+        after = at + len(wanted)
+        if not (_inside_a_word(loose, at) or _inside_a_word(loose, after)):
+            return origin[at], origin[after - 1] + 1
+        at = loose.find(wanted, at + 1)
+    return None
+
+
+def _inside_a_word(text: str, at: int) -> bool:
+    """Whether a cut at ``at`` would split a word.
+
+    Never between letters without capitals, such as Chinese, which runs its words
+    together: there is no telling where one ends.
+    """
+    return 0 < at < len(text) and all(
+        char.isdigit() or char.upper() != char for char in text[at - 1 : at + 1]
+    )
+
+
+def _loosen(text: str) -> tuple[str, list[int]]:
+    """``text`` in its plainest form, and which character of it each one came from."""
+    plain: list[str] = []
+    origin: list[int] = []
+    for position, char in enumerate(text):
+        same = " " if char.isspace() else char.translate(_SAME).lower()
+        if same == " " and plain and plain[-1] == " ":
+            continue
+        # One character can become several: an ellipsis, or a letter with a dotted form.
+        plain += same
+        origin += [position] * len(same)
+    return "".join(plain), origin
+
+
+def widened(span: Span, text: str, ends: re.Pattern[str]) -> Span:
+    """``span`` out to the ends of what it is part of, whole sentences or whole lines.
+
+    A passage cut mid-sentence can say the opposite of the sentence: "quiet at all", from
+    "not quiet at all".
+    """
+    start, stop = span
+    before, after = 0, len(text)
+    for end in ends.finditer(text):
+        if end.end() <= start:
+            before = end.end()
+        elif end.end() >= stop:
+            after = end.end()
+            break
+    while text[before].isspace():
+        before += 1
+    return before, after
+
+
+def merged(spans: Iterable[Span], text: str) -> list[str]:
+    """The passages at ``spans``, in the text's own order, none of it twice.
+
+    Passages with only a space between them are one passage.
+    """
+    joined: list[Span] = []
+    for start, stop in sorted(spans):
+        if joined and not text[joined[-1][1] : start].strip():
+            joined[-1] = joined[-1][0], max(joined[-1][1], stop)
+        else:
+            joined.append((start, stop))
+    return [text[start:stop].strip() for start, stop in joined]

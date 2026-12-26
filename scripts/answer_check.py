@@ -18,9 +18,10 @@ call and the search behind it is the same every time:
 
 Each answer is checked by the code `scout ask` uses, not by a copy of it. For each request
 a `.json` file keeps the request as sent, the response as it came, the tokens and the
-cost, and a `.txt` file has the answer beside every document it could have cited, for a
-person to judge. **Both hold listing titles and review text**, so they go under `data/`,
-which git ignores, or outside the repository. What is printed names no listing.
+cost, and a `.txt` file has the answer, the evidence thrown away and everything the model
+read, for a person to judge. **Both hold listing titles and review text**, so they go
+under `data/`, which git ignores, or outside the repository. What is printed names no
+listing.
 
 Two limits are checked before every call, and the run stops at the first one it reaches:
 `--max-calls`, and `--max-usd`, which the money already spent and the most the next call
@@ -43,16 +44,21 @@ from typing import Any, cast
 
 import anthropic
 import psycopg
+from pydantic import ValidationError
 
 from scout.config import Settings, get_settings
 from scout.evaluation.queries import DEFAULT_QUERIES, EvalSetError, load_eval_set
 from scout.graph.answer import (
     Brief,
+    Passage,
+    Reply,
     answer_from,
+    answer_without_reasons,
     build_request,
-    read_reply,
+    check_piece,
     shortlist,
     wanted_amenities,
+    why_no_reasons,
 )
 from scout.graph.build import open_services
 from scout.graph.evidence import fetch_evidence, rank_candidates
@@ -62,7 +68,6 @@ from scout.graph.state import Services, gather_candidates
 from scout.graph.trace import SCHEMA_VERSION, render_answer
 from scout.llm.anthropic_backend import DEFAULT_TIMEOUT_S, AnthropicBackend, to_create_params
 from scout.llm.backend import (
-    DocumentBlock,
     LlmApiError,
     LlmBackend,
     LlmRequest,
@@ -77,16 +82,19 @@ from scout.tools.search import MAX_SEARCH_LIMIT
 
 ROOT = Path(__file__).resolve().parents[1]
 
-#: How many bytes of a request make a token. English is about four and a half and
-#: Chinese about two, so the first is a fair guess and the second a safe one.
-LIKELY_BYTES_PER_TOKEN = 4
+#: How many bytes of a request make a token. English is about four and Chinese about two,
+#: and the names and brackets of JSON fewer, so the first is a fair guess and the second a
+#: safe one.
+LIKELY_BYTES_PER_TOKEN = 3
 FEWEST_BYTES_PER_TOKEN = 2
 
-#: What turning citations on adds to a prompt. The documentation says "a slight increase".
-CITATION_TOKENS = 2_000
+#: What the API may add to a prompt to explain the schema. The documentation gives no
+#: figure, only that it raises the input "slightly".
+MOST_ADDED_TOKENS = 2_000
 
-#: Three lines and some thinking, in the agent's own turns so far.
-LIKELY_OUTPUT_TOKENS = 500
+#: The mean of the first five real answers, thinking included, was 1,357. They thought at
+#: `medium` and cited as prose. Thinking less and copying out evidence pull either way.
+LIKELY_OUTPUT_TOKENS = 1_400
 
 
 class CheckError(RuntimeError):
@@ -205,13 +213,13 @@ def prompt_bytes(request: LlmRequest) -> int:
 
 
 def likely_cost(request: LlmRequest) -> float:
-    prompt = prompt_bytes(request) // LIKELY_BYTES_PER_TOKEN + CITATION_TOKENS // 4
+    prompt = prompt_bytes(request) // LIKELY_BYTES_PER_TOKEN
     return cost_usd(request.model, Usage(input_tokens=prompt, output_tokens=LIKELY_OUTPUT_TOKENS))
 
 
 def most_it_could_cost(request: LlmRequest) -> float:
     """An upper bound: a dense prompt, all of it written to the cache, and a full reply."""
-    prompt = prompt_bytes(request) // FEWEST_BYTES_PER_TOKEN + CITATION_TOKENS
+    prompt = prompt_bytes(request) // FEWEST_BYTES_PER_TOKEN + MOST_ADDED_TOKENS
     return cost_usd(
         request.model, Usage(cache_write_tokens=prompt, output_tokens=request.max_tokens)
     )
@@ -292,7 +300,7 @@ def check(asks: Iterable[Ask], services: Services, out: Path, sender: Sender | N
         path = out / f"{number:02}-{ask.name}"
         record = {"name": ask.name, "query": ask.query, "request": to_create_params(request)}
         if sender is None:
-            keep(path, record, brief, "Not sent: a dry run.")
+            keep(path, record, "Not sent: a dry run.")
             continue
         refusal = sender.purse.refusal(most_it_could_cost(request))
         if refusal is not None:
@@ -315,19 +323,17 @@ def send(
     record["sent_at"] = datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds")
     sender.purse.calls += 1
     started = time.perf_counter()
-    response: LlmResponse | None = None
-    failure: LlmApiError | LlmResponseError | None = None
+    came_back: LlmResponse | LlmApiError | LlmResponseError
     try:
-        response = sender.backend.complete(request)
+        came_back = sender.backend.complete(request)
     except (LlmApiError, LlmResponseError) as exc:
-        failure = exc
+        came_back = exc
     seconds = time.perf_counter() - started
-    billed = failure if isinstance(failure, LlmResponseError) else response
-    if billed is None or billed.model is None or billed.usage is None:
+    if isinstance(came_back, LlmApiError) or came_back.model is None or came_back.usage is None:
         # No answer came back to price, and it may have been billed. Count the most.
         usage, cost = None, most_it_could_cost(request)
     else:
-        usage, cost = billed.usage, cost_usd(billed.model, billed.usage)
+        usage, cost = came_back.usage, cost_usd(came_back.model, came_back.usage)
     sender.purse.spent_usd += cost
     record |= {
         "response": None if sender.recorder is None else sender.recorder.response,
@@ -337,55 +343,81 @@ def send(
         "cost_is_a_ceiling": usage is None,
     }
     # Before anything reads it, so that no paid reply is lost to a bug in the reading.
-    keep(path, record, brief, "Answered, and not read yet.")
-    if response is None:
-        record["error"] = f"{type(failure).__name__}: {failure}"
-        keep(path, record, brief, f"No answer. {record['error']}")
-        say(f"  {type(failure).__name__} after {seconds:.1f} s, counted as ${cost:.5f}")
+    keep(path, record, "Answered, and not read yet.")
+    allowed_s = answer_call_s(settings.answer_timeout_s - ANSWER_READS_S) or 0.0
+    late = "" if seconds <= allowed_s else f" (a run may only have {allowed_s:g})"
+    if not isinstance(came_back, LlmResponse):
+        kind = type(came_back).__name__
+        record["error"] = f"{kind}: {came_back}"
+        answer = answer_without_reasons(brief, why_no_reasons(came_back))
+        keep(path, record, f"{record['error']}\n\n{render_answer(answer)}")
+        say(f"  {kind} after {seconds:.1f} s{late}, counted as ${cost:.5f}")
         # A reply that could not be used is a finding, and the next may be fine. A call
         # that failed would most likely fail again, and may be billed again.
-        return isinstance(failure, LlmResponseError)
+        return isinstance(came_back, LlmResponseError)
 
-    answer = answer_from(brief, response)
-    lines = read_reply(response.content)
+    answer = answer_from(brief, came_back)
+    evidence = check_each_piece(brief, came_back)
     kept = sum(item.reason is not None for item in answer.recommendations)
     record["read"] = {
-        "stop_reason": response.stop_reason,
-        "lines": [dataclasses.asdict(line) for line in lines],
+        "evidence": evidence,
         "reasons_kept": kept,
-        "dropped": list(answer.dropped),
+        "reasons_dropped": list(answer.dropped),
         "no_reasons": answer.no_reasons,
     }
-    keep(path, record, brief, render_answer(answer))
-    allowed_s = answer_call_s(settings.answer_timeout_s - ANSWER_READS_S) or 0.0
-    thrown_away = ", ".join(answer.dropped) or "none"
+    bad = [piece for piece in evidence if piece["dropped"] is not None]
+    page = [render_answer(answer), "", f"Evidence thrown away: {len(bad)} of {len(evidence)}"]
+    page += [
+        f"  {piece['dropped']}, for listing {piece['listing']}: {piece['document']}: "
+        f"{piece['words']}"
+        for piece in bad
+    ]
+    keep(path, record, "\n".join(page))
+    unwritten = "" if answer.no_reasons is None else f"NO REASONS: {answer.no_reasons}. "
     say(
-        f"  {response.stop_reason} in {seconds:.1f} s"
-        f"{'' if seconds <= allowed_s else f' (a run may only have {allowed_s:g})'}: "
-        f"{len(lines)} lines, {kept} reasons kept, thrown away: {thrown_away}"
-        f"{f', NO REASONS: {answer.no_reasons}' if answer.no_reasons else ''}. "
-        f"{response.usage.input_tokens} tokens in, {response.usage.output_tokens} out, ${cost:.5f}"
+        f"  {seconds:.1f} s{late}. {unwritten}{kept} reasons kept, thrown away: "
+        f"{', '.join(answer.dropped) or 'none'}. {len(evidence)} pieces of evidence, thrown "
+        f"away: {', '.join(piece['dropped'] for piece in bad) or 'none'}. "
+        f"{came_back.usage.input_tokens} tokens in, {came_back.usage.output_tokens} of "
+        f"{request.max_tokens} out{thinking(sender.recorder)}, ${cost:.5f}"
     )
     return True
 
 
-def keep(path: Path, record: dict[str, Any], brief: Brief, answer: str) -> None:
+def check_each_piece(brief: Brief, response: LlmResponse) -> list[dict[str, Any]]:
+    """Every piece of evidence in a reply, and why it was thrown away if it was."""
+    try:
+        reply = Reply.model_validate(response.json_output)
+    except ValidationError:
+        return []  # Nor could the answer read it, and that is what is reported.
+    sources = brief.sources()
+    return [
+        {
+            "listing": picked.listing,
+            **piece.model_dump(),
+            "dropped": None if isinstance(found, Passage) else found,
+        }
+        for picked in reply.recommendations
+        for piece in picked.evidence
+        for found in [check_piece(piece, picked.listing, sources)]
+    ]
+
+
+def thinking(recorder: Recorder | None) -> str:
+    """How much of the reply was thinking, if the API said."""
+    usage = ((recorder and recorder.response) or {}).get("usage") or {}
+    tokens = (usage.get("output_tokens_details") or {}).get("thinking_tokens")
+    return "" if tokens is None else f" ({tokens} of them thinking)"
+
+
+def keep(path: Path, record: dict[str, Any], answer: str) -> None:
     """The record for code, and beside it a page for a person to judge the answer from."""
     path.with_suffix(".json").write_text(
         json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
-    page = [f"Request: {brief.query}", "", answer, "", "What the model could read:"]
-    for block in cast(Any, record["request"])["messages"][0]["content"]:
-        if block["type"] == "text":
-            page += ["", block["text"]]
-    for source in brief.sources():
-        page += ["", source.document.title, *_as_lines(source.document)]
+    ((sent,),) = (message["content"] for message in cast(Any, record["request"])["messages"])
+    page = [f"Request: {record['query']}", "", answer, "", "What the model read:", "", sent["text"]]
     path.with_suffix(".txt").write_text("\n".join(page) + "\n", encoding="utf-8")
-
-
-def _as_lines(document: DocumentBlock) -> list[str]:
-    content = document.content
-    return [f"  {text}" for text in ([content] if isinstance(content, str) else content)]
 
 
 # --- The command ------------------------------------------------------------------------
