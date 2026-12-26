@@ -540,6 +540,53 @@ def test_a_check_that_fails_raises_rather_than_returning_what_the_index_found(
     assert caught.value.timed_out
 
 
+def test_the_check_gets_only_the_time_the_query_has_left(
+    retriever: Retriever, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_branch = search_module._fetch_branch
+    limits: list[str] = []
+
+    def note_the_limit(cursor: psycopg.Cursor[DictRow], query: RetrievalQuery) -> list[DictRow]:
+        row = cursor.execute("SHOW statement_timeout").fetchone()
+        assert row is not None
+        limits.append(str(row["statement_timeout"]))
+        return run_branch(cursor, query)
+
+    monkeypatch.setattr(search_module, "_fetch_branch", note_the_limit)
+
+    held = retriever.with_deadline(lambda: 7.0)
+    assert held.search(FEW, QUERY_TEXT, limit=EF_SEARCH).attempt.exact
+
+    assert limits == ["7s", "7s"]
+
+
+def test_a_pool_of_one_connection_can_still_check_every_listing(corpus: Connection) -> None:
+    """The search gives its connection back first, or the check would wait for ever."""
+    with open_pool(_conninfo(TEST_SCHEMA), max_size=1) as single:
+        only = Retriever.from_pool(single, TextEncoder(), settings=SETTINGS)
+        found = only.with_deadline(lambda: 2.0).search(FEW, QUERY_TEXT, limit=EF_SEARCH)
+    assert found.attempt.exact
+
+
+def test_listings_that_vanish_before_the_check_are_an_error_not_a_complete_answer(
+    retriever: Retriever, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_branch = search_module._fetch_branch
+
+    def reloaded_in_between(
+        cursor: psycopg.Cursor[DictRow], query: RetrievalQuery
+    ) -> list[DictRow]:
+        rows = run_branch(cursor, query)
+        reads.append(query)
+        return rows if len(reads) == 1 else []
+
+    reads: list[RetrievalQuery] = []
+    monkeypatch.setattr(search_module, "_fetch_branch", reloaded_in_between)
+
+    with pytest.raises(RetrievalError, match=r"fewer than the .* the index had just returned"):
+        retriever.search(FEW, QUERY_TEXT, limit=EF_SEARCH)
+
+
 def test_an_amenity_without_a_column_is_a_recorded_post_filter(
     corpus: Connection, retriever: Retriever
 ) -> None:

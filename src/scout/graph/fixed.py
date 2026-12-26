@@ -33,6 +33,11 @@ And one handicap:
   each single count says "no gain", and the path loosens them in a fixed order
   and hopes. A request with one filter to loosen gets one step, and then ends
   with relaxations unused.
+
+A second comes back if ``SCOUT_EXACT_WHEN_SHORT`` is off. A search can then be thin
+because the index missed listings, and this path loosens a filter either way, where
+the agent is told so and can search differently.
+
 **However it ends, it ends normally**, with every listing found, why it stopped,
 and which of the request's filters those listings may not meet. A failure of the
 database raises. The exception is a statement cancelled with the query's time

@@ -13,8 +13,8 @@ on them is built on a wrong number:
   returns one.
 
 A count is exact whichever conditions the index could have taken: it scans
-rows, so it has no recall to lose. That is precisely why it is the check on a
-short search.
+rows, so it has no recall to lose. A search that comes back short scans them too, so
+the two agree.
 """
 
 from __future__ import annotations
@@ -173,8 +173,8 @@ class CountMatches(Tool[CountMatchesInput]):
     description = (
         "Count exactly how many listings match a filter set, without searching. Cheap and "
         "outside the search budget: use it before a search to check a filter set is not too "
-        "strict, to compare loosening one filter against another, and to tell whether a "
-        "short search result means few matches. Filters work as in search_listings."
+        "strict, and to compare loosening one filter against another. Filters work as in "
+        "search_listings."
     )
     input_model = CountMatchesInput
 

@@ -152,7 +152,8 @@ says exactly that**, in the same typeface as anything favourable.
 Fixed mode spends database time where the agent spends tokens: before each
 relaxation, one exact count per filter it could loosen. So queries per run are
 reported beside the table as well, read from each run's recorded attempts (one
-query per branch of a search) and tool calls (one per count). A call the clock cut
+query per branch of a search, and one more if every listing was then checked) and tool
+calls (one per count). A call the clock cut
 off leaves no record, so for a run that timed out the figure is a floor.
 
 Two differences other than who decides bear on the result, one in each direction:

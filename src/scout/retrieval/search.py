@@ -18,8 +18,11 @@ One search is one **attempt**:
    its own copy of the index, and a few milliseconds saved would cost a few
    hundred megabytes per branch.
 4. **Merge** by distance, keep each listing once, truncate to the limit.
-5. **Record** an `Attempt`: the filters, each branch's real row count and
-   latency, and whether any condition was applied after the scan.
+5. **Check** every listing instead, if that came to fewer than the limit, so that a
+   short result is all that matches.
+6. **Record** an `Attempt`: the filters, each branch's real row count and
+   latency, whether any condition was applied after the scan, and whether every
+   listing was checked.
 
 **A failure is never an empty result.** "Nothing matched" and "the database
 refused the query" look identical to the agent, which would start loosening
@@ -162,9 +165,10 @@ class Attempt:
     #: No earlier branch on this connection had completed against this index,
     #: so this attempt's first scan paid Brindle's one-time decode -- hundreds of
     #: milliseconds where a warm search takes a few. Latency is only comparable
-    #: between attempts that agree. Two things it cannot see: a scan cancelled
-    #: partway may or may not have left the index decoded, and an index larger
-    #: than `brindle.cache_max_mb` makes every search decode again.
+    #: between attempts that agree on this and on `exact`. Two things it cannot
+    #: see: a scan cancelled partway may or may not have left the index decoded,
+    #: and an index larger than `brindle.cache_max_mb` makes every search decode
+    #: again.
     cold: bool
     embed_ms: float
     #: The whole attempt, embedding included.
@@ -592,9 +596,10 @@ class Retriever:
         reaches them. A post-filter (`attempt.post_filtered`, which a capped
         fan-out also sets) is worse: it is applied to the at most `ef_search`
         rows the scan returned, so nothing can come back while thousands match.
-        So when the index falls short of `limit`, every row is read instead. That
-        costs a few tens of milliseconds, and only on searches with little to
-        find. The attempt keeps what the index found by itself, in `index_rows`.
+        So when the index falls short of `limit`, every row is read instead. On
+        London that took about 50 ms when few listings matched, and about 140 when
+        a capped fan-out matched 16,660. A search whose index fills the limit
+        never pays it. The attempt keeps what the index found by itself, in `index_rows`.
 
         With `exact_when_short` off the index's answer stands, short or not, and
         only a count says how many listings match. That is for measuring the
@@ -608,7 +613,8 @@ class Retriever:
             RetrievalError: if the query cannot be embedded, the Brindle index
                 is no longer on the table, one statement runs longer than the
                 query's whole wall-clock budget (or, with a deadline, than what
-                is left of it), or the database fails or refuses any branch.
+                is left of it), the database fails or refuses any branch or the
+                check of every listing, or listings vanish between the two.
                 Nothing is returned in that case, including the rows of branches
                 that had already succeeded.
         """
@@ -642,6 +648,14 @@ class Retriever:
         exact = self._settings.exact_when_short and index_rows < limit
         if exact:
             candidates = self._read_every_row(filters, vector, semantic_query, limit=limit)
+            if len(candidates) < index_rows:
+                # Every row is a superset of what the index walked, so rows have gone
+                # since. Called complete, this would say that nothing else matches.
+                raise RetrievalError(
+                    f"checking every listing for {semantic_query!r} found {len(candidates)}, "
+                    f"fewer than the {index_rows} the index had just returned; the data was "
+                    f"reloaded under a running process, so run the query again"
+                )
         attempt = Attempt(
             filters=filters,
             semantic_query=semantic_query,

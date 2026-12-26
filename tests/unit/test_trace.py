@@ -960,7 +960,12 @@ def test_no_match_after_checking_every_listing_is_said_to_be_proof() -> None:
 @pytest.mark.parametrize(
     ("index_rows", "rows", "says"),
     [
-        (4, 8, "the index found only 4, so every listing was checked, which found 8"),
+        (4, 8, "the index found only 4, so every listing was checked, which found all 8"),
+        (
+            12,
+            100,
+            "the index found only 12, so every listing was checked, which found the closest 100",
+        ),
         (8, 8, "every listing was checked: no others match"),
         (0, 0, "every listing was checked: none matches"),
     ],

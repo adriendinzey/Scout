@@ -161,7 +161,7 @@ added (`bedrooms`, `beds`, `bathrooms`, `minimum_nights`, `location_score`,
 `property_type`, `instant_bookable`, `host_is_superhost`), so the model can see
 how close to the bound each listing sits. `null` means the source does not
 publish the value, never zero. `post_filtered` names the filters applied after
-the ranked scan, and `excludes_unknown` the filters that dropped every listing
+the ranked scan, unless every listing was then checked, and `excludes_unknown` the filters that dropped every listing
 without a value. Both use the argument names the model writes, never columns it
 has not seen. Each appears only when it is non-empty. `note` appears only when
 fewer rows came back than the limit, and says that these are all that match, because
@@ -420,7 +420,8 @@ In the same check a request needed a median of 10 counts and at most 25, at abou
 change several filters at once. This path moves one filter one step. It is not
 offered "remove the price ceiling", because removing a bound always matches at
 least as many listings as moving it, so a rule that takes the biggest count would
-never do anything else.
+never do anything else. With `SCOUT_EXACT_WHEN_SHORT=false` it also cannot tell a search
+that few listings match from one the index cut short, and loosens a filter either way.
 
 ## 3. The LLM boundary
 
@@ -607,8 +608,10 @@ matched, and repeated it to the guest, when one listing did.
 So when the index returns fewer than the limit, the search reads every row instead, by
 the same statement as `search_exact`. That is the classic pre-filter, which is right
 exactly when few rows match and wrong when many do. Raising `ef_search` to its ceiling
-of 1,000 was no faster, at about 110 ms, and still missed some. A search that fills its limit
-never pays for the check. It is still approximate: it may not hold the very closest.
+of 1,000 was no faster, at about 110 ms, and still missed some. A search whose index fills
+the limit never pays for the check. It is still approximate: it may not hold the very
+closest. If the check finds fewer listings than the index just had, the data has changed
+between the two, and the search raises.
 
 **Nothing exact is counted as the index's work.** The attempt keeps what the index found
 by itself in `index_rows`, and says in `exact` whether every listing was then checked.
@@ -1302,7 +1305,7 @@ if the agent finishes without calling a tool or a limit ends the run first.
 | `attempts[].rows` | Candidates returned: `index_rows`, unless the search was exact. When it equals `limit`, the pool is full, and that is not a count of matches |
 | `attempts[].post_filter_columns` | Conditions checked after the ranked scan rather than inside it. Unless `exact`, a short result does not mean fewer listings match |
 | `attempts[].null_excluding_columns` | Nullable columns a condition was applied to. Listings with no value were excluded |
-| `attempts[].cold` | This attempt's first scan decoded the index on its connection. Compare latencies only between attempts that agree |
+| `attempts[].cold` | This attempt's first scan decoded the index on its connection. Compare latencies only between attempts that agree on this and on `exact`, whose check is part of `latency_ms` |
 | `candidates` | Every distinct listing the run's searches returned, each once, with nothing cut. A listing found twice is kept as the later search returned it. When every search used the same text they are closest first. Otherwise the latest search's come first, in its order, then those only an earlier search found, most recent first |
 | `candidates[].distance` | Cosine distance to the text of the search that found the listing, where smaller is closer. Compare two only when their searches used the same `semantic_query`. `null` in any other candidate field means the source did not publish the value |
 | `tool_calls` | Every call either mode made, in order. Each `search_listings` that ran, one neither refused nor repeated, is one entry of `attempts`, in the same order |

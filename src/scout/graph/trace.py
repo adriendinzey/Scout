@@ -439,9 +439,10 @@ def _caveats(attempt: Attempt, names: LookupNames) -> list[str]:
 def _describe_exact(attempt: Attempt) -> str:
     """That every listing was checked, and what the index had missed."""
     if attempt.rows > attempt.index_rows:
+        found = f"all {attempt.rows}" if attempt.found_all else f"the closest {attempt.rows}"
         return (
             f"the index found only {attempt.index_rows}, so every listing was checked, which "
-            f"found {attempt.rows}"
+            f"found {found}"
         )
     return (
         "every listing was checked: no others match"
