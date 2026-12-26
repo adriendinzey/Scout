@@ -67,6 +67,10 @@ class TestTheHostsNameIsRemoved:
             ("The kids: Oliver, Felix and Theo.", f"The kids: {N}, {N} and {N}."),
             ("The kids : Oliver (5), Felix (3)", f"The kids : {N} (5), {N} (3)"),
             ("Great stay<br/>Anna / Ben", f"Great stay<br/>{N} / {N}"),
+            ("Anna + Ben helped", f"{N} + {N} helped"),
+            ("The kids: Oliver 5, Felix 3.", f"The kids: {N} 5, {N} 3."),
+            ('"Anna", "Ben" and "Theo".', f'"{N}", "{N}" and "{N}".'),
+            ("<b>Anna</b>, Ben helped", f"<b>{N}</b>, {N} helped"),
         ],
     )
     def test_the_first_name_of_a_list_that_opens_a_sentence(
@@ -101,12 +105,33 @@ class TestTheHostsNameIsRemoved:
         review = "Danke Natasha! Die Wohnung war ruhig und es gab Zorblat, Natasha war super."
         assert scrub_personal_names(review) == review.replace("Natasha", N)
 
-    def test_a_place_that_opens_a_list_is_kept_everywhere(self) -> None:
-        assert scrub_personal_names("Stations: Victoria, Folklore. Ten minutes to Victoria.") == (
-            f"Stations: Victoria, {N}. Ten minutes to Victoria."
+    def test_places_that_are_also_names_make_a_list_of_places(self) -> None:
+        for review in ("Stations: Victoria, Angel.", "Victoria, Chelsea and Hackney are close."):
+            assert scrub_personal_names(review).startswith(review.split(",")[0])
+        assert scrub_personal_names("Victoria, Ben and Theo were lovely.") == (
+            f"{N}, {N} and {N} were lovely."
         )
 
-    @pytest.mark.parametrize("between", [". ", ": ", "; ", ' "', " (", " - ", " (it was late!), "])
+    def test_the_words_of_a_german_list_are_kept(self) -> None:
+        review = "Bettwäsche, Geschirr und Töpfe waren gut. Die Wohnung war sauber und ruhig."
+        assert scrub_personal_names(review) == review
+
+    def test_a_name_found_elsewhere_can_be_the_second_of_a_list(self) -> None:
+        review = "Anna, Ben kam. Gastgeber Ben. Die Lage ist sehr gut und die Wohnung."
+        assert scrub_personal_names(review) == review.replace("Anna", N).replace("Ben", N)
+
+    def test_an_escaped_ampersand_does_not_end_a_sentence(self) -> None:
+        assert scrub_personal_names("Thanks Tom &amp; Sue for the stay.") == (
+            f"Thanks {N} &amp; {N} for the stay."
+        )
+        assert scrub_personal_names("Anna, Ben &amp; Theo for a week.") == (
+            f"{N}, {N} &amp; {N} for a week."
+        )
+        assert scrub_personal_names("Great&#33; Zorblat vibes") == "Great&#33; Zorblat vibes"
+
+    @pytest.mark.parametrize(
+        "between", [". ", ": ", "; ", ' "', " (", " - ", "</b> ", " (it was late!), "]
+    )
     def test_only_what_separates_a_list_makes_one(self, between: str) -> None:
         assert scrub_personal_names(f"Zorblat{between}Natasha helped") == (
             f"Zorblat{between}{N} helped"
@@ -266,6 +291,10 @@ class TestKnownMisses:
     def test_a_name_written_in_lower_case_is_missed(self) -> None:
         assert scrub_personal_names("thanks maria, great stay") == "thanks maria, great stay"
 
+    def test_a_name_in_capitals_is_missed(self) -> None:
+        """It reads as an acronym, and most words in capitals are shouted praise."""
+        assert scrub_personal_names("Thank you MARIA for all.") == "Thank you MARIA for all."
+
     def test_a_name_that_is_also_a_month_is_missed(self) -> None:
         assert scrub_personal_names("June was a great host.") == "June was a great host."
 
@@ -275,10 +304,12 @@ class TestKnownMisses:
             ("Anna Smith, Ben Jones and Theo.", f"Anna {N}, {N} and {N}."),
             ("Anna, June and Theo were lovely.", f"Anna, June and {N} were lovely."),
             ("Anna,<br/>Ben,<br/>Theo", f"Anna,<br/>Ben,<br/>{N}"),
+            ("Anna (host), Ben (guest).", f"Anna (host), {N} (guest)."),
+            ("Anna - Ben - Theo.", f"Anna - {N} - {N}."),
         ],
     )
     def test_the_first_name_of_some_lists_is_missed(self, review: str, scrubbed: str) -> None:
-        """A surname, an everyday word or a line break comes between it and the next name."""
+        """A word, a dash or a line break comes between it and the next name."""
         assert scrub_personal_names(review) == scrubbed
 
     def test_an_unfamiliar_word_before_a_comma_and_a_name_is_removed(self) -> None:

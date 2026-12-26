@@ -150,27 +150,34 @@ review text, which is what the scrubber sees on the way to the embedding: the
 template scrubs first and strips markup after, so a `<br/>` still ends a
 sentence, and the display path will see the same thing.
 
-The rule for a list of names was added on 2026-12-26, after a first name that opened
-one ("the kids: Anna, Ben") was seen in a review on its way to the model. With it came
-35 words that open a sentence the same way and are no name ("Luckily, Natasha was
-home"). Both were measured on another 1% sample, 22,647 reviews, which was not used to
-choose the words. Recall there went from 96.97% to 97.04% (six more of 9,045 mentions).
-The host is rarely the one who opens a list, so recall says little about it. 19 more words
-were removed: 10 are the first name of at least five hosts or reviewers in the snapshot,
-and 8 are the first name of none. 26 were put back, all of them among the 35.
+Three things changed on 2026-12-26, after a first name that opened a list ("the kids:
+Anna, Ben") was seen in a review on its way to the model. The first name of a list is
+now removed. The `&amp;` in "Tom &amp; Sue" no longer ends a sentence, which had kept
+Sue. And 95 words that open a sentence before a comma and a name are known not to be
+names ("Luckily, Natasha was home"). Measured together on another 1% sample, 22,544
+reviews that were not used to choose the words:
+
+- Recall went from 96.80% to 96.89%, which is eight more of 9,168 mentions. The host is
+  rarely the one who opens a list, so recall says little about it.
+- 25 more words were removed. 20 are the first name of at least five hosts or reviewers in
+  the snapshot, and 4 are the first name of none.
+- 49 words were put back, all of them among the 95.
+
+The figures in the table are from before this change.
 
 **What it misses**, which is the part that matters for privacy:
 
-- names written in lower case ("thanks maria");
+- names written in lower case ("thanks maria") or all in capitals ("MARIA"), which
+  read as acronyms;
 - names that are also months, places or everyday words at the start of a
   sentence ("June was a great host", "Victoria" after "to");
 - names in scripts without capital letters: Chinese, Korean, Arabic, Thai;
 - a host's name that starts a sentence with nothing person-shaped after it
   ("Paul. Great flat."), unless it is the last word of the review, where it
   reads as a sign-off and is removed;
-- the first name of a list that opens a sentence, when a surname, an everyday
-  word or a line break stands between it and the next name ("Anna Smith, Ben
-  Jones", "Anna, June and Theo").
+- the first name of a list that opens a sentence, when a word, a dash or a line
+  break stands between it and the next name ("Anna Smith, Ben Jones", "Anna,
+  June and Theo", "Anna - Ben").
 
 **What it removes that it should not:** sentence-initial nouns followed by "is" or
 "and" ("Patio was", "Bedding and towels"), words in short German reviews too

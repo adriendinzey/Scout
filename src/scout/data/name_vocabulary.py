@@ -282,17 +282,25 @@ COMMON_WORDS: frozenset[str] = frozenset(
 )
 
 # Words that open a sentence before a comma and a name: "Luckily, Natasha was home". That
-# has the shape of a list of names, so they have to be known. The first few were the most
-# frequent such words in a 10% sample of the reviews that are nobody's first name, and the
-# rest are others of their kind.
+# has the shape of a list of names, so they have to be known. Some were read from a 10%
+# sample of the reviews, and the rest are others of their kind. "Soon" is left out, because
+# people are called that.
 SENTENCE_OPENERS: frozenset[str] = frozenset(
     {
-        "enfin", "regards", "nevertheless", "fortunately", "secondly", "thankfully",
-        "generally", "ultimately", "nonetheless", "dankjewel", "meanwhile", "particularly",
-        "luckily",
-        "admittedly", "anyway", "apparently", "clearly", "congratulations", "consequently",
-        "conversely", "hello", "hey", "importantly", "incidentally", "obviously", "similarly",
-        "sorry", "surprisingly", "thirdly",
+        "actually", "admittedly", "afortunadamente", "afterwards", "alternatively", "anyway",
+        "apparently", "außerdem", "basically", "certainly", "clearly", "congratulations",
+        "consequently", "conversely", "cordialement", "dankjewel", "desafortunadamente", "enfin",
+        "ensuite", "essentially", "eventually", "evidently", "finalement", "finalmente",
+        "fortunately", "franchement", "frankly", "generally", "gladly", "globalement", "grüße",
+        "hello", "hence", "heureusement", "hey", "importantly", "incidentally", "indeed",
+        "infine", "initially", "inoltre", "ironically", "later", "likewise", "luckily",
+        "malheureusement", "meanwhile", "mostly", "naturally", "nevertheless", "nonetheless",
+        "normally", "notably", "obviously", "occasionally", "oddly", "originally", "particularly",
+        "personally", "possibly", "practically", "presumably", "previously", "purtroppo",
+        "recently", "regardless", "regards", "regrettably", "saludos", "secondly", "seriously",
+        "similarly", "sometimes", "sorry", "specifically", "strangely", "subsequently",
+        "surprisingly", "thankfully", "therefore", "thirdly", "thus", "toutefois", "typically",
+        "ultimately", "understandably", "undoubtedly", "usually", "zudem",
         "cleaner", "landlady", "landlord", "manager", "owner", "superhost",
     }
 )
