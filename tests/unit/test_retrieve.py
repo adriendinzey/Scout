@@ -22,8 +22,6 @@ import pytest
 from psycopg_pool import PoolTimeout
 
 from scout.config import Settings
-from scout.graph.parse import ParseResult
-from scout.graph.retrieve import retrieve
 from scout.retrieval.filters import Filters
 from scout.retrieval.search import (
     Attempt,
@@ -31,7 +29,6 @@ from scout.retrieval.search import (
     Lookups,
     RetrievalError,
     Retriever,
-    SearchResult,
     _candidate,
     _require_brindle_index,
     merge_candidates,
@@ -348,32 +345,6 @@ def test_a_database_failure_raises_with_context_and_is_never_an_empty_result() -
     would loosen filters to fix a dead connection. So this must raise."""
     with pytest.raises(RetrievalError, match="search for 'quiet' failed before the first branch"):
         retriever(pool=DeadPool()).search(Filters(), "quiet")
-
-
-# ---------------------------------------------------------------- the node --
-
-
-class RecordingRetriever:
-    def __init__(self) -> None:
-        self.calls: list[tuple[Filters, str, int | None]] = []
-
-    def search(self, filters: Filters, semantic_query: str, *, limit: int | None = None) -> Any:
-        self.calls.append((filters, semantic_query, limit))
-        return "the result"
-
-
-def test_the_node_searches_for_exactly_what_parse_understood() -> None:
-    parsed = ParseResult(
-        filters=Filters(max_price=150.0, min_accommodates=2),
-        semantic_query="quiet flat near a park",
-        unsupported_constraints=(),
-        ungrounded=(),
-    )
-    searcher = RecordingRetriever()
-    result: SearchResult = retrieve(parsed, retriever=searcher)  # type: ignore[arg-type]
-    assert result == "the result"
-    # No limit: the retriever applies the configured candidate pool.
-    assert searcher.calls == [(parsed.filters, "quiet flat near a park", None)]
 
 
 # ----------------------------------------------------------- the index guard --

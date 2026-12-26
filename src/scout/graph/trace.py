@@ -1,9 +1,10 @@
 """A finished run, rendered two ways: a trace to read, and a JSON shape to rely on.
 
 The trace is a first-class output, not debug logging. It answers, at a glance,
-what was parsed, what could not be expressed, what was searched, how many rows
-came back, and how long it all took -- and it says so whenever a result is
-weaker than it looks: a condition applied after the scan, a capped fan-out,
+what was parsed, what could not be expressed, every step the search took and what
+each one changed from the request, why it stopped, and what it all cost in time
+and money. It also says so whenever a result is weaker than it looks: a filter
+the listings may not meet, a condition applied after the scan, a capped fan-out,
 listings excluded for a missing value.
 
 The JSON is a **stable public shape**, not a dump of the state. The bug-report
@@ -25,15 +26,22 @@ from __future__ import annotations
 import dataclasses
 import textwrap
 import unicodedata
-from collections.abc import Iterable, Mapping, Sequence
+from collections import Counter
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any, Final, Literal
 
 from scout import __version__
+from scout.config import SearchMode
 from scout.graph.parse import Grounding
-from scout.graph.state import RunResult, ToolCall, searched_one_text
+from scout.graph.state import RunResult, ToolCall, ToolRefusal, is_thin, searched_one_text
+from scout.llm.usage import UsageAccumulator
 from scout.retrieval.filters import Filters
 from scout.retrieval.search import Attempt, BranchRun, Candidate
+from scout.retrieval.vocabulary import NamedFilters
+from scout.tools import ToolErrorCode
+from scout.tools.base import filter_arguments
 
 #: Bumped whenever a key is removed, renamed, or changes meaning. Adding a key
 #: is not a breaking change and does not bump it.
@@ -51,10 +59,15 @@ WIDTH: Final = 100
 #: them as an address, and a bug report is no place for them.
 OMITTED_CANDIDATE_FIELDS: Final = frozenset({"latitude", "longitude"})
 
-#: Shown in place of a listing's name in a redacted trace.
+#: What a redacted trace shows in place of a listing's name, of the closing
+#: explanation, and of search text the agent wrote. The last two are written after
+#: reading listing names, and can quote one.
 REDACTED_NAME: Final = "(name removed)"
+REDACTED_EXPLANATION: Final = "(explanation removed)"
+REDACTED_SEARCH: Final = "(search text removed)"
 
 _LABEL_WIDTH: Final = 13
+_DOLLAR_PLACES: Final = 5
 _PRICE_FIELDS: Final = frozenset({"min_price", "max_price"})
 
 
@@ -112,6 +125,11 @@ class LookupNames:
 
 # --- The human trace ---------------------------------------------------------
 
+_WHO_CHOOSES: Final[Mapping[SearchMode, str]] = {
+    "agent": "agent (Claude chooses each step)",
+    "fixed": "fixed (hardcoded rules choose each step)",
+}
+
 
 def render_trace(
     run: RunResult,
@@ -122,9 +140,10 @@ def render_trace(
 ) -> str:
     """The run as a person reads it: what was asked, done, found, and spent.
 
-    ``redact`` leaves out each listing's name, for a trace pasted into a public
-    issue or PR (``docs/DATA.md`` § 4). The trace shows no listing ids either
-    way. Anything later added to it that quotes a listing has to honour this.
+    ``redact`` leaves out each listing's name, the closing explanation and any
+    search text the agent wrote, for a trace pasted into a public issue or PR
+    (``docs/DATA.md`` § 4). The trace shows no listing ids either way. Anything
+    later added to it that quotes a listing has to honour this.
 
     ``startup_ms`` is what the process spent before the run could start --
     loading the embedding model, opening the pool. It is reported apart from the
@@ -135,8 +154,10 @@ def render_trace(
     parsed = run.parsed
     lines = [
         *_labelled("Query:", run.query),
+        *_labelled("Mode:", _WHO_CHOOSES[run.mode]),
         *_labelled("Parsed:", describe_filters(parsed.filters, names, redact=redact)),
-        *_labelled("Semantic:", parsed.semantic_query),
+        # What Parse wrote. A step that ranked by other words says so itself.
+        *_labelled("Search text:", f'"{parsed.semantic_query}"'),
     ]
     for position, item in enumerate(parsed.unsupported_constraints):
         label = "Unsupported:" if position == 0 else ""
@@ -145,14 +166,18 @@ def render_trace(
         lines += _labelled(
             "Parse:", f"answer {position} was rejected and retried: {rejected.error}"
         )
-    for number, attempt in enumerate(run.attempts, start=1):
-        lines += _render_attempt(number, attempt, parsed.filters, names, redact=redact)
-    lines += _render_results(run.candidates, run.attempts, redact=redact)
-    lines += ["", _render_totals(run)]
+    lines += ["", *_render_steps(run, names, redact=redact), ""]
+    lines += _labelled("Stopped:", f"{_why_it_stopped(run)} ({run.stop_reason})")
+    if run.explanation is not None:
+        label = "Agent says:" if run.mode == "agent" else "In short:"
+        lines += _labelled(label, REDACTED_EXPLANATION if redact else run.explanation)
+    lines += _render_results(run, names, redact=redact)
+    lines += ["", *_render_totals(run)]
     if startup_ms is not None:
-        lines.append(
-            f"Startup {_duration(startup_ms)} before that: the embedding model and the "
-            f"connection pool, loaded once per process."
+        lines += _labelled(
+            "Startup:",
+            f"{_duration(startup_ms)} before that, loading the embedding model and connecting "
+            f"to the database",
         )
     return "\n".join(_printable(line) for line in lines)
 
@@ -163,61 +188,281 @@ def describe_filters(filters: Filters, names: LookupNames, *, redact: bool = Fal
     ``redact`` leaves out a ``near`` filter's point, as the redacted JSON does:
     when the agent searches around a listing, it is that listing's point.
     """
-    parts: list[str] = []
-    for field in Filters.model_fields:
-        value = getattr(filters, field)
-        if value is None or value == ():
-            continue
-        if field in _ID_FIELDS:
-            parts.append(f"{_ID_FIELDS[field].names_key}=[{', '.join(names.names(field, value))}]")
-        elif field == "amenities":
-            parts.append(f"amenities=[{', '.join(value)}]")
-        elif field == "near":
-            point = "(point removed)" if redact else f"{value.latitude:.4f},{value.longitude:.4f}"
-            parts.append(f"near={point} within {_number(value.radius_km)} km")
-        else:
-            parts.append(f"{field}={_scalar(field, value)}")
+    parts = _describe_each(filters, names, redact=redact).values()
     return ", ".join(parts) if parts else "nothing constrained: every listing is a candidate"
 
 
-def _render_attempt(
-    number: int, attempt: Attempt, parsed: Filters, names: LookupNames, *, redact: bool
-) -> list[str]:
-    branches = len(attempt.branches)
-    summary = (
-        f"{_plural(branches, 'branch', 'branches')}, {_plural(attempt.rows, 'row')}, "
-        f"{_duration(attempt.latency_ms)} (embedding {_duration(attempt.embed_ms)}"
-        f"{'; cold: the first search on this connection' if attempt.cold else ''})"
-    )
-    lines = _labelled(f"Attempt {number}:", summary)
-    if attempt.filters != parsed:
-        searched = describe_filters(attempt.filters, names, redact=redact)
-        lines += _labelled("", f"searched {searched}")
-    if branches > 1:
-        for branch_run in attempt.branches:
-            lines += _labelled(
-                "",
-                f"  {_describe_branch(branch_run, names)}: {_plural(branch_run.rows, 'row')} "
-                f"in {_duration(branch_run.latency_ms)}",
+def _describe_each(filters: Filters, names: LookupNames, *, redact: bool) -> dict[str, str]:
+    """Each constrained field as ``name=value``, keyed by the name it is shown under."""
+    parts: dict[str, str] = {}
+    for field, value in _constrained(filters, names, redact=redact).items():
+        if isinstance(value, list):
+            parts[field] = f"{field}=[{', '.join(value)}]"
+        else:
+            parts[field] = f"{field}={_scalar(field, value)}"
+    return parts
+
+
+def _constrained(filters: Filters, names: LookupNames, *, redact: bool) -> dict[str, Any]:
+    """Every filter that is set, by name, a ``near`` as the text a person reads."""
+    found = {
+        field: value
+        for field, value in filters_to_json(filters, names).items()
+        if value is not None and value != []
+    }
+    if filters.near is not None:
+        near = filters.near
+        point = "(point removed)" if redact else f"{near.latitude:.4f},{near.longitude:.4f}"
+        found["near"] = f"{point} within {_number(near.radius_km)} km"
+    return found
+
+
+# --- The steps -----------------------------------------------------------------
+
+_NUMBER_WIDTH: Final = 2
+_TOOL_WIDTH: Final = 15
+_RESULT_WIDTH: Final = 21
+_TIME_WIDTH: Final = 7
+_GAP: Final = "  "
+_WHAT_WIDTH: Final = (
+    WIDTH - _NUMBER_WIDTH - _TOOL_WIDTH - _RESULT_WIDTH - _TIME_WIDTH - 4 * len(_GAP)
+)
+#: Where a line under a step starts: below the filters it is about.
+_NOTE_INDENT: Final = " " * (_NUMBER_WIDTH + _TOOL_WIDTH + 2 * len(_GAP))
+
+#: What was wrong with a refused call. The tool's own message is not on the record.
+_REFUSED: Final[Mapping[ToolErrorCode, str]] = {
+    "invalid_argument": "an argument the tool does not accept",
+    "unknown_name": "a name the database does not hold",
+    "unknown_field": "a field there are no statistics for",
+    "guest_floor": "room for fewer guests than the request",
+    "not_found": "a listing that does not exist",
+    "unknown_tool": "a tool that is not offered",
+}
+
+
+#: What a listing may not state, by its column, as "their ..." reads.
+_UNSTATED: Final[Mapping[str, str]] = {
+    "price_gbp": "price",
+    "bedrooms": "bedrooms",
+    "beds": "beds",
+    "bathrooms": "bathrooms",
+    "rating": "rating",
+    "location_score": "location score",
+    "instant_bookable": "instant booking",
+    "host_is_superhost": "superhost status",
+}
+
+
+def _render_steps(run: RunResult, names: LookupNames, *, redact: bool) -> list[str]:
+    """Every tool call in order: what it changed from the request, what came back, how long.
+
+    Filters are compared with the request rather than with the step before, so
+    each line says on its own how far the search had moved from what was asked.
+    A search's are read from its attempt, which is what ran.
+    """
+    # A call the clock cut off leaves no record, so the table cannot show it.
+    timed_out = run.stop_reason == "timeout"
+    if not run.tool_calls:
+        return ["No tool call finished." if timed_out else "No tool was called."]
+    asked = _constrained(run.parsed.filters, names, redact=redact)
+    ranks = {candidate.id: rank for rank, candidate in enumerate(run.candidates, start=1)}
+    lines = _row("#", "Tool", "Filters, compared with the request", "Came back", "Took")
+    searched = 0
+    for number, call in enumerate(run.tool_calls, start=1):
+        attempt = None
+        if _ran_a_search(call) and searched < len(run.attempts):
+            attempt = run.attempts[searched]
+            if 0 < searched <= len(run.relaxations):
+                lines += _note(f"loosened: {run.relaxations[searched - 1].reason}")
+            searched += 1
+        lines += _row(
+            str(number),
+            call.name,
+            _what_it_asked(call, attempt, run, asked, ranks, names, redact=redact),
+            _came_back(call),
+            "repeat" if call.repeated else _duration(call.latency_ms),
+        )
+        if attempt is not None:
+            notes = [*_caveats(attempt, names), *_missed(call, attempt, run.tool_calls)]
+            lines += [line for note in notes for line in _note(note)]
+    for unused in run.relaxations[run.relaxations_searched :]:
+        lines += _note(f"chosen next, but time ran out before a search used it: {unused.reason}")
+    if timed_out:
+        lines += _note("time ran out here. A call that was cut off is not listed")
+    return lines
+
+
+def _ran_a_search(call: ToolCall) -> bool:
+    """Whether the call added an attempt. A refused or repeated one searched nothing."""
+    return call.name == "search_listings" and call.error is None and not call.repeated
+
+
+def _what_it_asked(
+    call: ToolCall,
+    attempt: Attempt | None,
+    run: RunResult,
+    asked: Mapping[str, Any],
+    ranks: Mapping[int, int],
+    names: LookupNames,
+    *,
+    redact: bool,
+) -> str:
+    """The call in terms of the request: which filters it changed, or which listing it opened."""
+    if call.error is not None:
+        return _describe_refusal(call.error)
+    arguments = call.arguments or {}
+    if "listing_id" in arguments:
+        # By its place in the results, never by its id.
+        rank = ranks.get(arguments["listing_id"])
+        return "a listing not in the results" if rank is None else f"listing {rank} in the results"
+    if attempt is not None:
+        used = _constrained(attempt.filters, names, redact=redact)
+    else:
+        used = _filters_in(call)
+    changes = _changes(asked, used)
+    if call.name == "field_stats":
+        return f"{arguments.get('field')}: {changes}"
+    text = attempt.semantic_query if attempt is not None else arguments.get("semantic_query")
+    if text is not None and text != run.parsed.semantic_query:
+        changes += f", ranked by {REDACTED_SEARCH if redact else f'"{text}"'}"
+    return changes
+
+
+def _changes(asked: Mapping[str, Any], used: Mapping[str, Any]) -> str:
+    """How the filters ``used`` differ from the ones ``asked`` for, short enough for a cell."""
+    changed: list[str] = []
+    given_up: list[str] = []
+    for name in dict.fromkeys((*asked, *used)):
+        before, after = _in_order(asked.get(name)), _in_order(used.get(name))
+        if before == after:
+            continue
+        if after is None:
+            given_up.append(name)
+        elif name == "amenities" and set(after) < set(before or ()):
+            # A listing must have them all, so each one is a filter of its own.
+            given_up.append(f"{name} {_cell(name, sorted(set(before) - set(after)))}")
+        elif before is None:
+            changed.append(f"plus {name} {_cell(name, after)}")
+        else:
+            changed.append(f"{name} {_cell(name, before)} → {_cell(name, after)}")
+    if given_up:
+        changed.append(f"without {_join(given_up, 'and')}")
+    return ", ".join(changed) if changed else "as asked"
+
+
+# Any: a filter's value is a number, a boolean or a list of names, by its name.
+def _in_order(value: Any) -> Any:
+    """A list of names sorted, because the order they are written in means nothing."""
+    return sorted(value) if isinstance(value, list) else value
+
+
+def _join(parts: list[str], word: str) -> str:
+    *most, last = parts
+    return f"{', '.join(most)} {word} {last}" if most else last
+
+
+def _cell(name: str, value: object) -> str:
+    return f"[{', '.join(value)}]" if isinstance(value, list) else _scalar(name, value)
+
+
+def _describe_refusal(refusal: ToolRefusal) -> str:
+    at_fault = f" ({', '.join(refusal.fields)})" if refusal.fields else ""
+    return f"{_REFUSED[refusal.code]}{at_fault}"
+
+
+def _came_back(call: ToolCall) -> str:
+    """What the call returned, in the numbers its record keeps."""
+    result = call.result
+    if result is None:
+        return "refused"
+    match call.name:
+        case "search_listings":
+            returned = _plural(int(result["returned"] or 0), "listing")
+            return f"{returned} (limit)" if result["returned"] == result["limit"] else returned
+        case "count_matches":
+            return _plural(int(result["count"] or 0), "match", "matches")
+        case "field_stats":
+            stated, matches = int(result["non_null"] or 0), int(result["matches"] or 0)
+            if result["median"] is None:
+                return f"none of {matches:,} state it" if matches else "no listing matches"
+            # As exact as the agent was given it, so a bound it chose can be recognised.
+            unit = "£" if (call.arguments or {}).get("field") == "price" else ""
+            low, middle, high = (
+                f"{unit}{value or 0:,.15g}"
+                for value in (result["min"], result["median"], result["max"])
             )
+            covers = f", over {stated:,} of {matches:,} listings" if stated < matches else ""
+            return f"median {middle}, from {low} to {high}{covers}"
+        case "get_listing":
+            return "its details"
+        case "get_reviews":
+            # Scout stores a few of a listing's reviews, so this is not its review count.
+            return f"{result['returned']} of {_plural(int(result['stored'] or 0), 'stored review')}"
+        case _:
+            return "done"
+
+
+def _caveats(attempt: Attempt, names: LookupNames) -> list[str]:
+    """What the row of a search does not say, most of it a way the result is weak."""
+    notes = []
+    if attempt.cold:
+        notes.append("cold: the first search on this connection, which loads the index")
+    if len(attempt.branches) > 1:
+        each = "; ".join(
+            f"{_describe_branch(branch_run, names)}: {_plural(branch_run.rows, 'row')} "
+            f"in {_duration(branch_run.latency_ms)}"
+            for branch_run in attempt.branches
+        )
+        notes.append(f"{len(attempt.branches)} scans merged: {each}")
     if attempt.fanout_capped:
-        lines += _labelled(
-            "",
+        notes.append(
             f"fan-out capped: {attempt.requested_branches} branches were needed, so one "
-            f"statement ran with the alternatives checked after the scan",
+            f"statement ran with the alternatives checked after the scan"
         )
     if attempt.post_filter_columns:
-        lines += _labelled(
-            "",
-            f"checked after the scan: {', '.join(attempt.post_filter_columns)}. Only the "
+        columns = attempt.post_filter_columns
+        filters = filter_arguments(columns, attempt.filters) or list(columns)
+        notes.append(
+            f"checked after the scan: {_join(filters, 'and')}. Only the "
             f"{attempt.ef_search} closest listings were checked, so a short result does "
-            f"not mean fewer listings match",
+            f"not mean fewer listings match"
         )
     if attempt.null_excluding_columns:
-        lines += _labelled(
-            "", f"excludes listings with no {', '.join(attempt.null_excluding_columns)}"
-        )
-    return lines
+        unstated = [_UNSTATED.get(column, column) for column in attempt.null_excluding_columns]
+        notes.append(f"leaves out listings that do not state their {_join(unstated, 'or')}")
+    return notes
+
+
+def _missed(call: ToolCall, attempt: Attempt, calls: Iterable[ToolCall]) -> list[str]:
+    """That a search came back short of a count of the same filters, if the run made one.
+
+    Read side by side, "1 match" and then "0 listings" look like a mistake in the
+    trace. It is the search: the index is approximate, and a strict filter is where
+    it misses most. A condition checked after the scan has a note of its own.
+    """
+    searched = _filters_in(call)
+    matches = max(
+        (
+            int((other.result or {})["count"] or 0)
+            for other in calls
+            if other.name == "count_matches" and other.result and _filters_in(other) == searched
+        ),
+        default=0,
+    )
+    if attempt.rows >= min(matches, attempt.limit):
+        return []
+    why = "" if attempt.post_filtered else ": the index is approximate"
+    return [
+        f"{_plural(matches, 'listing matches', 'listings match')} by exact count, but this "
+        f"search returned {attempt.rows}{why}"
+    ]
+
+
+def _filters_in(call: ToolCall) -> dict[str, Any]:
+    """The filters among a call's arguments, which are in one canonical form."""
+    arguments = call.arguments or {}
+    return {name: arguments[name] for name in NamedFilters.model_fields if name in arguments}
 
 
 def _describe_branch(branch_run: BranchRun, names: LookupNames) -> str:
@@ -227,30 +472,105 @@ def _describe_branch(branch_run: BranchRun, names: LookupNames) -> str:
     )
 
 
+def _row(number: str, tool: str, what: str, came_back: str, took: str) -> list[str]:
+    """One step, its two long cells wrapped inside their own columns."""
+    whats = textwrap.wrap(what, _WHAT_WIDTH, break_on_hyphens=False) or [""]
+    results = textwrap.wrap(came_back, _RESULT_WIDTH) or [""]
+    height = max(len(whats), len(results))
+    columns = (
+        ([number], f">{_NUMBER_WIDTH}"),
+        ([tool], f"<{_TOOL_WIDTH}"),
+        (whats, f"<{_WHAT_WIDTH}"),
+        (results, f"<{_RESULT_WIDTH}"),
+        ([took], f">{_TIME_WIDTH}"),
+    )
+    return [
+        _GAP.join(
+            format(cell[line] if line < len(cell) else "", spec) for cell, spec in columns
+        ).rstrip()
+        for line in range(height)
+    ]
+
+
+def _note(text: str) -> list[str]:
+    return textwrap.wrap(
+        text,
+        width=WIDTH,
+        initial_indent=_NOTE_INDENT,
+        subsequent_indent=_NOTE_INDENT + "  ",
+        break_on_hyphens=False,
+    )
+
+
+# --- How it ended ----------------------------------------------------------------
+
+
+def _why_it_stopped(run: RunResult) -> str:
+    """The stop reason in plain words, and what was used up where that is why."""
+    agent = run.mode == "agent"
+    # What the fixed path needed from its last search, as `is_thin` reckons it.
+    enough = min(run.thin_threshold, run.attempts[-1].limit) if run.attempts else 0
+    match run.stop_reason:
+        case "finished" if agent:
+            return "the agent decided it was done"
+        case "finished":
+            # The rules finish for one of two reasons, and look for enough first.
+            if is_thin(run.attempts[-1], run.thin_threshold):
+                return (
+                    f"the last search found fewer than {enough}, and nothing was left that the "
+                    f"rules may loosen"
+                )
+            return f"the last search found enough, meaning {enough} or more"
+        case "tool_budget":
+            used = _plural(len(run.tool_calls), "tool call")
+            return f"the agent had used all {used} it may make"
+        case "search_budget" if agent:
+            used = _plural(len(run.attempts), "search", "searches")
+            return f"the agent had used all {used} it may make"
+        case "search_budget" if run.relaxations:
+            used = _plural(len(run.relaxations), "time")
+            return (
+                f"the last search found fewer than {enough}, and the rules had loosened filters "
+                f"{used}, the most they may"
+            )
+        case "search_budget":
+            return f"the search found fewer than {enough}, and loosening filters was turned off"
+        case "cost_ceiling":
+            return "the query had reached the most it may cost"
+        case "timeout":
+            return "the time allowed for one query ran out"
+        case "error":
+            return "the agent's last answer could not be used: refused, empty or cut short"
+
+
 # The rank and distance columns; a listing's name starts after them, and its
 # details line up under the name.
 _RANK_WIDTH: Final = 4
 _DISTANCE_WIDTH: Final = 6
 _NAME_COLUMN: Final = _RANK_WIDTH + 2 + _DISTANCE_WIDTH + 2
 _NO_BREAK: Final = "\u00a0"
+_LISTING_HEADER: Final = f"{'#':>{_RANK_WIDTH}}  Distance (lower is closer)"
 
 
-def _render_results(
-    candidates: Sequence[Candidate], attempts: Sequence[Attempt], *, redact: bool
-) -> list[str]:
-    last = attempts[-1] if attempts else None
+def _render_results(run: RunResult, names: LookupNames, *, redact: bool) -> list[str]:
+    """How many were found, which filters they may not meet, and the first few of them."""
+    candidates, attempts = run.candidates, run.attempts
+    unmet = _render_unmet(run, names, redact=redact)
+    if not attempts:
+        why = "no search finished" if run.stop_reason == "timeout" else "nothing was searched"
+        return [*_labelled("Results:", f"none: {why}"), *unmet]
     if not candidates:
         caveat = ""
-        if last is not None and last.post_filtered:
+        if any(attempt.post_filtered for attempt in attempts):
             caveat = (
                 ". Some conditions were checked after the scan, so listings meeting "
                 "them may still exist beyond the closest ones searched"
             )
         # "Returned", not "matched": even a fully pushed-down filter can leave
         # the traversal a few matches short, so zero rows is not proof of none.
-        return _labelled("Results:", f"the search returned no listings{caveat}")
+        return [*_labelled("Results:", f"none: no search returned a listing{caveat}"), *unmet]
 
-    order = "closest first" if searched_one_text(attempts) else "the latest search's first"
+    order = "closest first" if searched_one_text(attempts) else "the most recently found first"
     summary = f"{_plural(len(candidates), 'listing')}, {order}."
     # Each search's own count, because the candidates may come from several. One
     # that filled its limit hit its ceiling, which is not a count of matches.
@@ -258,14 +578,33 @@ def _render_results(
         (attempt.limit for attempt in attempts if attempt.rows >= attempt.limit), default=0
     )
     if ceiling:
-        summary += f" {ceiling} is the most one search returns, so more may match."
+        summary += f" A search stopped at its limit of {ceiling}, so more may match."
     if len(candidates) > SHOWN_CANDIDATES:
         everything = "--json --redact" if redact else "--json"
         summary += f" Showing {SHOWN_CANDIDATES}; {everything} has all."
-    lines = [*_labelled("Results:", summary), ""]
+    lines = [*_labelled("Results:", summary), *unmet, "", _LISTING_HEADER]
     for rank, candidate in enumerate(candidates[:SHOWN_CANDIDATES], start=1):
         lines += _render_candidate(rank, candidate, redact=redact)
     return lines
+
+
+def _render_unmet(run: RunResult, names: LookupNames, *, redact: bool) -> list[str]:
+    """Which of the request's filters the listings may not meet, however the run ended.
+
+    Said every time, because a run that ``finished`` may have done so by dropping
+    half of what was asked. Nothing is said only when the request set no filter.
+    """
+    asked = _describe_each(run.parsed.filters, names, redact=redact)
+    if not asked:
+        return []
+    if not run.unmet_filters:
+        return _labelled("Filters met:", "every listing here meets every filter in the request")
+    unmet = ", ".join(asked[name] for name in run.unmet_filters)
+    if not run.candidates:
+        return _labelled("Not met:", f"{unmet}. Nothing was found that meets the request")
+    return _labelled(
+        "Not met:", f"{unmet}. The search loosened these, so some listings here may not meet them"
+    )
 
 
 def _render_candidate(rank: int, candidate: Candidate, *, redact: bool) -> list[str]:
@@ -299,18 +638,82 @@ def _render_candidate(rank: int, candidate: Candidate, *, redact: bool) -> list[
     ]
 
 
-def _render_totals(run: RunResult) -> str:
-    calls = run.usage.call_count
-    search_ms = sum(attempt.latency_ms for attempt in run.attempts)
-    usage = run.usage.total_usage
-    tokens = f"{usage.input_tokens:,} input + {usage.output_tokens:,} output tokens"
-    if usage.cache_read_tokens:
-        tokens += f" ({usage.cache_read_tokens:,} read from cache)"
-    return (
-        f"Took {_duration(run.elapsed_ms)}: parse {_duration(run.parse_ms)} in "
-        f"{_plural(calls, 'call')}, search {_duration(search_ms)}. "
-        f"{tokens}, ${run.usage.total_cost_usd:.4f}"
+def _render_totals(run: RunResult) -> list[str]:
+    """What the run took and cost, with Parse's share apart from the agent's."""
+    calls, searches = len(run.tool_calls), len(run.attempts)
+    tools_ms = sum(call.latency_ms for call in run.tool_calls)
+    took = (
+        f"{_duration(run.elapsed_ms)}: parse {_duration(run.parse_ms)}, "
+        f"{_plural(calls, 'tool call')} {_duration(tools_ms)} "
+        f"({searches} of them {'a search' if searches == 1 else 'searches'})"
     )
+    if run.mode == "agent":
+        took += ", and the rest waiting for the agent to choose"
+    if run.stop_reason == "timeout":
+        took += f"{', or' if run.mode == 'agent' else ', and the rest'} on a call that was cut off"
+    # A call to the model that timed out may have been billed, and never came back
+    # to be priced.
+    at_least = "at least " if run.mode == "agent" and run.stop_reason == "timeout" else ""
+    usage = run.usage.total_usage
+    tokens = [f"{usage.input_tokens:,} input"]
+    if usage.cache_write_tokens:
+        tokens.append(f"{usage.cache_write_tokens:,} written to the cache")
+    if usage.cache_read_tokens:
+        tokens.append(f"{usage.cache_read_tokens:,} read from the cache")
+    tokens.append(f"{usage.output_tokens:,} output")
+    return [
+        *_labelled("Took:", took),
+        *_labelled("Cost:", f"{at_least}{describe_spend(run.usage)}"),
+        *_labelled("Tokens:", ", ".join(tokens)),
+    ]
+
+
+def _who_called(label: str) -> str:
+    """The part of a run behind a label its calls are priced under."""
+    return {"parse": "to parse", "agent": "by the agent"}.get(label, f"for {label}")
+
+
+def describe_spend(usage: UsageAccumulator) -> str:
+    """The dollars and the model calls, split by which part of the run made them."""
+    total = f"{dollars(usage.total_cost_usd)} for {_plural(usage.call_count, 'model call')}"
+    costs = _shares(usage.cost_by_label(), usage.total_cost_usd)
+    if not costs:
+        return total
+    if len(costs) == 1:
+        return f"{total}, {_who_called(*costs)}"
+    counts = Counter(call.label for call in usage.calls)
+    shares = [
+        f"{counts[label]} {_who_called(label)} ({dollars(cost)})" for label, cost in costs.items()
+    ]
+    return f"{total}: {', '.join(shares)}"
+
+
+def _shares(costs: Mapping[str, float], total: float) -> dict[str, float]:
+    """``costs`` rounded as :func:`dollars` prints them, so that they add up to ``total``.
+
+    Each is the running total so far less the one before it, both rounded. Rounded one
+    by one, the parts of a bill often miss its total by a unit. The last running total
+    is ``total`` itself: added up in another order the same calls can land a hair away,
+    which is enough to round differently.
+    """
+    shares: dict[str, float] = {}
+    so_far = printed = 0.0
+    for position, (label, cost) in enumerate(costs.items(), start=1):
+        so_far = total if position == len(costs) else so_far + cost
+        shares[label] = round(so_far, _DOLLAR_PLACES) - printed
+        printed = round(so_far, _DOLLAR_PLACES)
+    return shares
+
+
+def dollars(amount: float) -> str:
+    """To a thousandth of a cent. A parse read from the cache costs about $0.00008."""
+    return f"${amount:.{_DOLLAR_PLACES}f}"
+
+
+def dollar_limit(amount: float) -> str:
+    """A limit as it was set, to the cent or as much further as it goes: $0.10, $0.004."""
+    whole, _, cents = format(Decimal(repr(amount)), "f").partition(".")
+    return f"${whole}.{cents:0<2}"
 
 
 # --- Formatting helpers ------------------------------------------------------
@@ -350,7 +753,7 @@ def _printable(text: str) -> str:
 def _scalar(field: str, value: object) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
-    if isinstance(value, float):
+    if isinstance(value, int | float):
         return f"£{_number(value)}" if field in _PRICE_FIELDS else _number(value)
     return str(value)
 
@@ -383,6 +786,7 @@ def run_to_json(run: RunResult, names: LookupNames) -> dict[str, Any]:
         "scout_version": __version__,
         "redacted": False,
         "query": run.query,
+        "mode": run.mode,
         "parse": {
             "filters": filters_to_json(parsed.filters, names),
             "semantic_query": parsed.semantic_query,
@@ -402,7 +806,19 @@ def run_to_json(run: RunResult, names: LookupNames) -> dict[str, Any]:
         "attempts": [_attempt_to_json(attempt, names) for attempt in run.attempts],
         "candidates": [_candidate_to_json(candidate) for candidate in run.candidates],
         "tool_calls": [_tool_call_to_json(call) for call in run.tool_calls],
+        "relaxations": [
+            {
+                "reason": step.reason,
+                "filters": filters_to_json(step.filters, names),
+                "matches_before": step.matches_before,
+                "matches_after": step.matches_after,
+                "searched": number <= run.relaxations_searched,
+            }
+            for number, step in enumerate(run.relaxations, start=1)
+        ],
         "stop_reason": run.stop_reason,
+        "explanation": run.explanation,
+        "unmet_filters": list(run.unmet_filters),
         "usage": _usage_to_json(run),
         "elapsed_ms": run.elapsed_ms,
     }
@@ -574,6 +990,7 @@ POSTABLE: Final[Mapping[str, Spec]] = {
     "scout_version": SCALAR,
     "redacted": SCALAR,
     "query": SCALAR,
+    "mode": SCALAR,
     "parse": {
         "filters": _FILTERS,
         "semantic_query": SCALAR,
@@ -657,7 +1074,22 @@ POSTABLE: Final[Mapping[str, Spec]] = {
             "turn": SCALAR,
         }
     ),
+    # Only the fixed path has any, and it writes them itself, from Parse's filters
+    # and the vocabulary's names. No model has read a listing by then.
+    "relaxations": Each(
+        {
+            "reason": SCALAR,
+            "filters": _FILTERS,
+            "matches_before": SCALAR,
+            "matches_after": SCALAR,
+            "searched": SCALAR,
+        }
+    ),
     "stop_reason": SCALAR,
+    # Filter names, worked out by code. `explanation` is left out, and has to stay
+    # out: the agent writes it after reading listing titles. The fixed path's is
+    # written by code, and goes with it, so that one rule covers both modes.
+    "unmet_filters": SCALARS,
     "usage": {
         "calls": Each(
             {

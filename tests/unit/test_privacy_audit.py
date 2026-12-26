@@ -32,14 +32,19 @@ import json
 import re
 import shutil
 import subprocess
+from collections import UserDict
 from collections.abc import Iterator, Mapping
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
+from typing import Any, get_args
 
 import pytest
+from langchain_core.tracers import langchain as langchain_tracer
+from langsmith import utils as langsmith_utils
 
-from scout.config import get_settings
+from scout.config import SearchMode, get_settings
 from scout.data.document import NAME_PLACEHOLDER, ListingText, ReviewText, build_doc_text
 
 # Private on purpose, and imported anyway: these two tuples *are* the set of
@@ -48,13 +53,18 @@ from scout.data.document import NAME_PLACEHOLDER, ListingText, ReviewText, build
 # failure -- quieter than a scan that silently stops matching anything.
 from scout.data.load import _LISTING_COLUMNS, _REVIEW_COLUMNS
 from scout.data.parsers import DROPPED_PERSONAL_COLUMNS
+from scout.graph import build
 from scout.graph.agent import run_agent
+from scout.graph.build import build_graph, run_query
 from scout.graph.evidence import fetch_evidence
 from scout.graph.parse import ParseAttempt, ParseResult, UngroundedValue, UnsupportedConstraint
-from scout.graph.state import RunResult, Services, ToolCall, ToolRefusal
+from scout.graph.relaxation import AppliedRelaxation, MoveBound
+from scout.graph.state import RunContext, RunResult, Services, ToolCall, ToolRefusal
 from scout.graph.trace import (
     POSTABLE,
+    REDACTED_EXPLANATION,
     REDACTED_NAME,
+    REDACTED_SEARCH,
     Each,
     LookupNames,
     filters_to_json,
@@ -63,7 +73,7 @@ from scout.graph.trace import (
     run_to_json,
 )
 from scout.llm.backend import ToolResultBlock
-from scout.llm.fake_backend import FakeBackend, text_turn, tool_use_turn
+from scout.llm.fake_backend import FakeBackend, json_turn, text_turn, tool_use_turn
 from scout.llm.pricing import Usage
 from scout.llm.usage import UsageAccumulator
 from scout.retrieval.filters import Filters, NearFilter
@@ -649,7 +659,10 @@ class TestRedactionForPostingFailsClosed:
             # and whether there was a `near` at all are kept.
             "attempts[].filters.near.latitude",
             "attempts[].filters.near.longitude",
+            "relaxations[].filters.near.latitude",
+            "relaxations[].filters.near.longitude",
             # The agent's own words, written after it has read titles.
+            "explanation",
             "attempts[].semantic_query",
             "tool_calls[].arguments.semantic_query",
             "tool_calls[].arguments.near.latitude",
@@ -672,16 +685,23 @@ class TestRedactionForPostingFailsClosed:
 
         assert redacted["redacted"] is True
         assert redacted["query"] == document["query"]
+        assert redacted["mode"] == document["mode"]
+        assert redacted["stop_reason"] == document["stop_reason"]
+        assert redacted["unmet_filters"] == document["unmet_filters"] == ["max_price"]
         assert redacted["usage"] == document["usage"]
         assert redacted["parse"]["responses"] == document["parse"]["responses"]
         assert redacted["attempts"][0]["branches"] == document["attempts"][0]["branches"]
         assert redacted["candidates"][0]["price_gbp"] == document["candidates"][0]["price_gbp"]
-        ran, refused = document["tool_calls"]
+        ran, refused, searched = document["tool_calls"]
         # Everything but the arguments that name a listing, and a refusal whole.
         assert redacted["tool_calls"] == [
             ran | {"arguments": {"max_price": 150, "near": {"radius_km": 1}}},
             refused,
+            searched | {"arguments": {"max_price": 150}},
         ]
+        (step,) = document["relaxations"]
+        near = {"near": {"radius_km": 0.5}}
+        assert redacted["relaxations"] == [step | {"filters": step["filters"] | near}]
         assert redacted["attempts"][0]["filters"]["near"] == {"radius_km": 0.5}
         assert redacted["parse"]["filters"]["near"] is None
 
@@ -707,7 +727,7 @@ class TestRedactionForPostingFailsClosed:
         assert str(AIRBNB_ID) not in posted
         assert "answer" not in redacted
         # An item of the wrong shape keeps its place as a null, so positions hold.
-        assert redacted["tool_calls"][2] is None
+        assert redacted["tool_calls"][3] is None
         assert redacted["parse"]["responses"][-1] is None
         assert "max_price" not in redacted["attempts"][0]["filters"]
         # A list leaf is kept only if every item is flat.
@@ -730,6 +750,7 @@ class TestRedactionForPostingFailsClosed:
             "source_listing_id",
             "listing_id",
             "description",
+            "explanation",
             "latitude",
             "longitude",
         ):
@@ -804,7 +825,8 @@ class TestRedactionForPostingFailsClosed:
                 tool_use_turn(
                     "search_listings", {"semantic_query": "cosy flat", "neighbourhoods": [title]}
                 ),
-                text_turn("I searched for a cosy flat and changed nothing."),
+                # The one place the agent can still say what it read.
+                text_turn(f"{title} suits, and I changed nothing."),
             ]
         )
         parsed = ParseResult(
@@ -844,17 +866,23 @@ class TestRedactionForPostingFailsClosed:
         document = run_to_json(
             RunResult(
                 query="cosy flat",
+                mode="agent",
                 parsed=parsed,
                 candidates=update["candidates"],
                 attempts=tuple(update["attempts"]),
                 tool_calls=tuple(update["tool_calls"]),
+                relaxations=(),
                 stop_reason=update["stop_reason"],
+                explanation=update["explanation"],
+                unmet_filters=update["unmet_filters"],
+                thin_threshold=5,
                 usage=usage,
                 parse_ms=0.0,
                 elapsed_ms=0.0,
             ),
             NO_NAMES,
         )
+        assert document["explanation"] == f"{title} suits, and I changed nothing."
         assert HOST_NAME not in json.dumps(document["tool_calls"])
         assert str(AIRBNB_ID) not in json.dumps(document["tool_calls"])
         posted = json.dumps(redact_for_posting(document))
@@ -871,29 +899,36 @@ class TestRedactionForPostingFailsClosed:
         assert isinstance(arguments.spec, Mapping)
         assert filters <= set(arguments.spec["arguments"])  # type: ignore[arg-type]
 
-    def test_a_redacted_trace_names_and_identifies_no_listing(self) -> None:
+    @pytest.mark.parametrize("mode", get_args(SearchMode))
+    def test_a_redacted_trace_names_and_identifies_no_listing(self, mode: SearchMode) -> None:
         """The human trace is drawn by code, not built from the allowlist.
 
         So it cannot fail closed by construction. This is its tripwire: the
-        run carries a tool call by listing id and an attempt, and a section
-        added to the trace that prints either without honouring `redact` --
-        the agent loop's tool calls, say -- fails here.
+        run carries a tool call by listing id, a search in the agent's own words
+        and an explanation that names a host, and a section of the trace that
+        prints any of them without honouring `redact` fails here.
         """
-        text = render_trace(_hostile_run(), NO_NAMES, redact=True)
+        run = replace(_hostile_run(), mode=mode)
+        text = render_trace(run, NO_NAMES, redact=True)
 
         assert HOST_NAME not in text
         assert str(AIRBNB_ID) not in text
         assert str(SCOUT_ID) not in text
         assert "51.5432" not in text  # the attempt's point
         assert "51.6789" not in text  # the tool call's point
-        assert "near=(point removed) within 0.5 km" in " ".join(text.split())
-        assert REDACTED_NAME in text
-        assert HOST_NAME in render_trace(_hostile_run(), NO_NAMES)
+        assert "plus near (point removed) within 0.5 km" in " ".join(text.split())
+        for stand_in in (REDACTED_NAME, REDACTED_SEARCH, REDACTED_EXPLANATION):
+            assert stand_in in text
+        # And everything it withheld is in the trace that is not redacted.
+        assert " ".join(render_trace(run, NO_NAMES).split()).count(HOST_NAME) == 3
 
 
 HOST_NAME = "Sarah"
-AIRBNB_ID = 987654321
-SCOUT_ID = 4711
+#: Both are looked for in output that also holds timings, so both have more digits
+#: than any timing can print. A float shows at most 17, and a short id would turn up
+#: in one by chance every few hundred runs.
+AIRBNB_ID = 9876543210987654321
+SCOUT_ID = 1234567891234567891
 NO_NAMES = LookupNames(by_field={})
 
 
@@ -1019,19 +1054,155 @@ def _hostile_run() -> RunResult:
         repeated=False,
         turn=2,
     )
+    # The call behind the attempt, which is where the trace shows what was searched.
+    searched = ToolCall(
+        name="search_listings",
+        arguments={"max_price": 150, "semantic_query": attempt.semantic_query},
+        result={"returned": 1, "limit": 100},
+        error=None,
+        latency_ms=6.0,
+        repeated=False,
+        turn=3,
+    )
+    step = AppliedRelaxation(
+        relaxation=MoveBound(field="max_price"),
+        filters=around_the_listing,
+        matches_before=0,
+        matches_after=1,
+        reason="raised max_price from £100 to £150 (matching listings: 0 before, 1 after)",
+    )
     usage = UsageAccumulator()
     usage.record_usage("parse", "claude-haiku-4-5", Usage(input_tokens=10, output_tokens=5))
     return RunResult(
         query="cosy flat",
+        mode="agent",
         parsed=parsed,
         candidates=(listing,),
         attempts=(attempt,),
-        tool_calls=(lookup, refused),
-        stop_reason=None,
+        tool_calls=(lookup, refused, searched),
+        relaxations=(step,),
+        stop_reason="finished",
+        explanation=f"{HOST_NAME}'s cosy flat is the best of them.",
+        unmet_filters=("max_price",),
+        thin_threshold=5,
         usage=usage,
         parse_ms=0.0,
         elapsed_ms=0.0,
     )
+
+
+class RecordingClient:
+    """Stands where the LangSmith client would, and keeps what it was asked to upload."""
+
+    def __init__(self) -> None:
+        self.uploaded: list[dict[str, Any]] = []
+
+    def create_run(self, **run: Any) -> None:
+        self.uploaded.append(run)
+
+    def update_run(self, **run: Any) -> None:
+        self.uploaded.append(run)
+
+
+#: Every way the environment has of asking for uploads. The last is retired, and
+#: makes LangChain refuse to run when tracing is off some other way.
+TRACING_SWITCHES = (
+    "LANGSMITH_TRACING",
+    "LANGSMITH_TRACING_V2",
+    "LANGCHAIN_TRACING_V2",
+    "LANGCHAIN_TRACING",
+)
+
+
+class TestNothingIsUploadedByTheGraphLibrary:
+    """LangGraph uploads a run's whole state to LangSmith if the environment says to.
+
+    That is unscrubbed: titles, ids, coordinates, and the agent's own words. Scout
+    turns it off around every run (docs/DATA.md section 5).
+    """
+
+    @pytest.fixture(params=TRACING_SWITCHES)
+    def client(
+        self, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+    ) -> Iterator[RecordingClient]:
+        """The environment of somebody who traces another project, and a client that records."""
+        for switch in TRACING_SWITCHES:
+            monkeypatch.delenv(switch, raising=False)
+        monkeypatch.setenv(request.param, "true")
+        monkeypatch.setenv("LANGSMITH_API_KEY", "not-a-real-key")
+        client = RecordingClient()
+        monkeypatch.setattr(langchain_tracer, "get_client", lambda: client)
+        # LangSmith reads each variable once a process and remembers it.
+        langsmith_utils.get_env_var.cache_clear()
+        yield client
+        langsmith_utils.get_env_var.cache_clear()
+
+    @staticmethod
+    def _services(mode: SearchMode) -> Services:
+        title = f"{HOST_NAME}'s cosy flat"
+        turns = [json_turn({"semantic_query": "cosy flat", "unsupported_constraints": []})]
+        if mode == "agent":
+            turns += [
+                tool_use_turn("search_listings", {"semantic_query": "cosy flat"}),
+                text_turn(f"{title} suits."),
+            ]
+        return Services(
+            settings=SETTINGS.model_copy(update={"mode": mode}),
+            backend=FakeBackend(turns),
+            grounding=VOCABULARY,
+            retriever=FakeListings(search_candidates=[candidate(SCOUT_ID, name=title)] * 5),
+        )
+
+    @pytest.mark.parametrize("mode", get_args(SearchMode))
+    def test_a_run_uploads_nothing_whatever_the_environment_says(
+        self, client: RecordingClient, mode: SearchMode
+    ) -> None:
+        result = run_query("a cosy flat", self._services(mode))
+
+        assert result.stop_reason == "finished"
+        assert HOST_NAME in repr(result.candidates)
+        assert client.uploaded == []
+
+    def test_the_client_would_have_been_sent_the_listings(self, client: RecordingClient) -> None:
+        """The same graph without the guard. Otherwise the test above proves nothing."""
+        context = RunContext(services=self._services("agent"), usage=UsageAccumulator())
+
+        build_graph("agent").invoke({"query": "a cosy flat"}, context=context)
+
+        uploaded = repr(client.uploaded)
+        assert f"{HOST_NAME}'s cosy flat suits." in uploaded, "the agent's closing words"
+        assert str(SCOUT_ID) in uploaded, "a listing's id"
+        assert "latitude" in uploaded
+
+    def test_a_retired_handler_variable_does_not_stop_a_run(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """LangChain refuses to run with it set, so the guard removes it."""
+        monkeypatch.setenv("LANGCHAIN_HANDLER", "langchain")
+
+        assert run_query("a cosy flat", self._services("agent")).stop_reason == "finished"
+
+    def test_two_runs_may_remove_a_retired_variable_at_once(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class AnotherRunGotThereFirst(UserDict[str, str]):
+            def __delitem__(self, key: str) -> None:
+                raise KeyError(key)
+
+        environment = AnotherRunGotThereFirst({"LANGCHAIN_TRACING": "true"})
+        monkeypatch.setattr(build, "os", SimpleNamespace(environ=environment))
+
+        assert run_query("a cosy flat", self._services("agent")).stop_reason == "finished"
+
+    def test_every_graph_run_goes_through_the_one_function_with_the_guard(self) -> None:
+        callers = sorted(
+            f"{path.relative_to(SRC)}:{function}"
+            for path in SRC.rglob("*.py")
+            if path.parent.name != "data"  # A database cursor streams rows there.
+            for method in ("invoke", "ainvoke", "stream", "astream")
+            for function in _callers_of(method, ast.parse(path.read_text(encoding="utf-8")))
+        )
+        assert callers == ["graph/build.py:run_query"]
 
 
 class TestReviewTextIsScrubbedBeforeItIsEmbedded:

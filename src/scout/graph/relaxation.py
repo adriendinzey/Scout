@@ -244,6 +244,24 @@ def choose(options: Sequence[Option], matches: int) -> Option:
     return max(same_request or helpful or options, key=lambda option: option.matches)
 
 
+@dataclass(frozen=True, slots=True)
+class AppliedRelaxation:
+    """One filter the rules chose to loosen, what that opens up, and why.
+
+    Chosen, not necessarily searched with: if time ran out before the next
+    search, the last one was never used, although ``reason`` still reads as done.
+    """
+
+    relaxation: Relaxation
+    #: The whole filter set afterwards, which the next search runs on if there
+    #: is time for one.
+    filters: Filters
+    #: Exact counts, before and after. Not what a search returned.
+    matches_before: int
+    matches_after: int
+    reason: str
+
+
 # --- Saying what changed ---------------------------------------------------------
 
 _PRICE_ARGUMENTS: Final = frozenset({"min_price", "max_price"})
@@ -267,7 +285,8 @@ def describe_change(before: Mapping[str, Any], after: Mapping[str, Any]) -> str:
     ]
     if not changes:
         raise ValueError("the two filter sets are the same; there is no change to describe")
-    return " and ".join(changes)
+    *most, last = changes
+    return f"{', '.join(most)} and {last}" if most else last
 
 
 def _describe_field(field: str, old: Any, new: Any) -> str:

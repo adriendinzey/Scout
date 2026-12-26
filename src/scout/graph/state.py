@@ -11,10 +11,10 @@ Two things are kept apart on purpose:
   alongside the state. A connection pool is not a fact about a run, and keeping
   it off the state is what lets the state be printed, compared and stored.
 
-The state carries what a search loop records -- ``tool_calls``, ``stop_reason``,
-``explanation``, ``unmet_filters`` -- although the two-node graph never sets
-them. The agent loop and the fixed path both write all four. :class:`RunResult`
-carries only the first two so far.
+Whichever mode ran, the state ends with the same record: every search, every tool
+call, why the run stopped, and which of the request's filters its listings may
+not meet. The fixed path adds the filters it loosened. :class:`RunResult` is that
+record once the run is over.
 """
 
 from __future__ import annotations
@@ -26,8 +26,9 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Annotated, Any, Literal, Required, Self, TypedDict
 
-from scout.config import Settings
+from scout.config import SearchMode, Settings
 from scout.graph.parse import Grounding, ParseResult
+from scout.graph.relaxation import AppliedRelaxation
 from scout.llm.backend import LlmBackend, ToolDefinition
 from scout.llm.usage import UsageAccumulator
 from scout.retrieval.filters import Filters
@@ -127,6 +128,16 @@ def searched_one_text(attempts: Iterable[Attempt]) -> bool:
     return len({attempt.semantic_query for attempt in attempts}) <= 1
 
 
+def is_thin(attempt: Attempt, threshold: int) -> bool:
+    """Whether a search returned too few listings to stop at.
+
+    Its own rows, not everything the run has gathered. A search that filled its
+    limit is never thin, even with a threshold above it: the limit cut it
+    short, not the filters, and loosening them could not return more.
+    """
+    return attempt.rows < min(threshold, attempt.limit)
+
+
 def unmet_filters(asked: Filters, searches: Sequence[SearchResult]) -> tuple[str, ...]:
     """The filters the request asked for that some candidate may not meet, by name.
 
@@ -191,7 +202,7 @@ class ScoutState(TypedDict, total=False):
     #: Every search, in order, with its real per-branch counts and latencies.
     attempts: Annotated[list[Attempt], operator.add]
     tool_calls: Annotated[list[ToolCall], operator.add]
-    #: ``None`` until a loop ends; the two-node graph has no loop to end.
+    #: ``None``, or not there yet, until the run ends. Then always a reason.
     stop_reason: RunStopReason | None
     #: The agent's own closing words: what it searched, what it changed and why,
     #: what it could not satisfy. ``None`` when a limit or an error ended the run
@@ -211,9 +222,14 @@ class Services:
 
     The retriever holds a connection pool whose connections each decode the
     index once, and the encoder takes seconds to load, so neither may be built
-    per query. ``retriever`` is what the tools run on as well as what the
-    Retrieve node searches with; the real one is
-    :class:`scout.retrieval.search.Retriever`.
+    per query. ``retriever`` is what the tools run on, in both modes; the real
+    one is :class:`scout.retrieval.search.Retriever`.
+
+    ``settings`` decide how a query runs, its mode included. To run the same
+    services in another mode, replace them: ``dataclasses.replace(services,
+    settings=...)`` shares the pool, the encoder and the vocabulary. The retriever
+    keeps the settings it was opened with, so what decides how a search runs cannot be
+    changed that way: :func:`scout.graph.build.run_query` lists which can.
     """
 
     settings: Settings
@@ -260,21 +276,51 @@ class RunContext:
         return self.services.settings.query_timeout_s - self.elapsed_s()
 
 
+class RunawayGraphError(RuntimeError):
+    """The graph took more steps than its mode and settings can call for.
+
+    A bug in the wiring, never something a query can cause: every way a run may
+    end comes well before this. It is raised, because the alternative is a run cut
+    short that reads like a complete one.
+    """
+
+
 @dataclass(frozen=True)
 class RunResult:
     """A completed run: the final state's records, what it cost, how long it took.
 
     What the trace renders and ``--json`` serializes. Built from the final state
     by :func:`scout.graph.build.run_query`, so it only exists for a run that
-    finished; a run that failed raised instead.
+    ended normally, a limit reached included; a run that failed raised instead.
     """
 
     query: str
+    mode: SearchMode
     parsed: ParseResult
     candidates: tuple[Candidate, ...]
     attempts: tuple[Attempt, ...]
     tool_calls: tuple[ToolCall, ...]
-    stop_reason: RunStopReason | None
+    #: What the fixed path chose to loosen, in order. Always empty for the agent,
+    #: whose changes are in the calls it made. Not all of them need have been
+    #: searched with: see :attr:`relaxations_searched`.
+    relaxations: tuple[AppliedRelaxation, ...]
+    stop_reason: RunStopReason
+    #: See :attr:`ScoutState.explanation`. Not safe to post.
+    explanation: str | None
+    unmet_filters: tuple[str, ...]
+    #: How few listings counted as thin, as the run was configured. What tells a
+    #: fixed run that ``finished`` with enough from one that had to stop short.
+    thin_threshold: int
     usage: UsageAccumulator
     parse_ms: float
     elapsed_ms: float
+
+    @property
+    def relaxations_searched(self) -> int:
+        """How many of ``relaxations`` a search went on to use, from the first.
+
+        Each one is chosen after a search and used by the next, so the last was
+        never used if the run ended before that search. Counted from
+        ``attempts``, which is the record of what was searched.
+        """
+        return min(len(self.relaxations), max(len(self.attempts) - 1, 0))

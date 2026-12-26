@@ -3,9 +3,9 @@
 A CLI that prints an error and exits 0 breaks every script that wraps it, so
 each way a run can fail is asserted to exit non-zero with its reason on stderr
 and nothing on stdout -- `--json | jq` must see no output rather than half of
-one. The services are replaced by stand-ins (a scripted backend, a canned
-searcher), so the command runs end to end with no database, no encoder and no
-network.
+one. The services are replaced by stand-ins (a scripted backend, canned
+listings), so the command runs end to end, in either mode, with no database, no
+encoder and no network.
 """
 
 from __future__ import annotations
@@ -16,12 +16,13 @@ import json
 import logging
 import os
 import re
+import subprocess
 import sys
 import threading
 import warnings
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import Any, NoReturn
+from typing import Any, Literal, NoReturn
 
 import psycopg
 import pytest
@@ -33,22 +34,28 @@ from scout import cli
 from scout.config import Settings
 from scout.data.embed import EmbeddingError
 from scout.graph import build
-from scout.graph.parse import MAX_ATTEMPTS, Grounding, GroundingError
+from scout.graph.parse import MAX_ATTEMPTS, GroundingError
 from scout.graph.state import Services
-from scout.graph.trace import SCHEMA_VERSION
+from scout.graph.trace import REDACTED_EXPLANATION, SCHEMA_VERSION
 from scout.llm import build_backend as real_build_backend
-from scout.llm.backend import LlmApiError, LlmBackend, LlmRequest, LlmResponse
-from scout.llm.fake_backend import FakeBackend, FakeTurn, error_turn, json_turn
-from scout.retrieval.filters import Filters
-from scout.retrieval.search import Attempt, Candidate, RetrievalError, SearchResult
-
-GROUNDING = Grounding(
-    city="London",
-    neighbourhoods={"Hackney": 7},
-    room_types={"Entire home/apt": 1},
-    property_types={"Entire rental unit": 4},
-    amenities=frozenset(),
+from scout.llm.backend import (
+    LlmApiError,
+    LlmBackend,
+    LlmRequest,
+    LlmResponse,
+    LlmTimeoutError,
 )
+from scout.llm.fake_backend import (
+    FakeBackend,
+    FakeTurn,
+    error_turn,
+    json_turn,
+    text_turn,
+    tool_use_turn,
+)
+from scout.retrieval.search import RetrievalError, SearchResult
+from tests.unit.tool_fakes import VOCABULARY, FakeListings, candidate
+
 REAL_BACKEND = Settings(  # type: ignore[call-arg]
     _env_file=None, llm_backend="anthropic", anthropic_api_key="sk-test-not-a-real-key"
 )
@@ -60,59 +67,30 @@ PARSE_BODY = {
     "unsupported_constraints": [],
 }
 
+CLOSING = "I searched Hackney up to £150 and changed nothing."
+
+#: Parse, one search, and the agent's closing words: the shortest whole agent run.
+AGENT_RUN: tuple[FakeTurn, ...] = (
+    json_turn(PARSE_BODY),
+    tool_use_turn(
+        "search_listings",
+        {"neighbourhoods": ["Hackney"], "max_price": 150, "semantic_query": "quiet flat"},
+    ),
+    text_turn(CLOSING),
+)
+
+TIMED_OUT = error_turn(LlmTimeoutError("no answer in 30 s"))
+
 runner = CliRunner()
 
 
-def candidate(listing_id: int) -> Candidate:
-    return Candidate(
-        id=listing_id,
-        source_listing_id=listing_id,
-        name=f"Listing {listing_id}",
-        distance=0.5,
-        neighbourhood="Hackney",
-        room_type="Entire home/apt",
-        property_type="Entire rental unit",
-        latitude=51.5,
-        longitude=-0.1,
-        price_gbp=120.0,
-        accommodates=2,
-        bedrooms=1,
-        beds=1,
-        bathrooms=1.0,
-        minimum_nights=1,
-        rating=4.8,
-        location_score=4.9,
-        number_of_reviews=12,
-        instant_bookable=None,
-        host_is_superhost=False,
+def listings(rows: int = 2, error: Exception | None = None, counts: int = 0) -> FakeListings:
+    """What every search returns, or raises, and ``counts`` counts of 9."""
+    return FakeListings(
+        search_candidates=[candidate(i) for i in range(1, rows + 1)],
+        search_error=error,
+        reads=[[(9,)] for _ in range(counts)],
     )
-
-
-class StubSearcher:
-    def __init__(self, rows: int = 2, error: Exception | None = None) -> None:
-        self.rows = rows
-        self.error = error
-
-    def search(self, filters: Filters, semantic_query: str) -> SearchResult:
-        if self.error is not None:
-            raise self.error
-        candidates = tuple(candidate(i) for i in range(1, self.rows + 1))
-        attempt = Attempt(
-            filters=filters,
-            semantic_query=semantic_query,
-            limit=100,
-            ef_search=100,
-            branches=(),
-            requested_branches=1,
-            fanout_capped=False,
-            post_filter_columns=(),
-            null_excluding_columns=(),
-            rows=len(candidates),
-            cold=False,
-            embed_ms=1.0,
-            latency_ms=5.0,
-        )
-        return SearchResult(candidates=candidates, attempt=attempt)
 
 
 class Stage:
@@ -127,8 +105,8 @@ def install(
     monkeypatch: pytest.MonkeyPatch,
     *,
     settings: Settings = REAL_BACKEND,
-    turns: tuple[FakeTurn, ...] = (json_turn(PARSE_BODY),),
-    searcher: StubSearcher | None = None,
+    turns: tuple[FakeTurn, ...] = AGENT_RUN,
+    searcher: FakeListings | None = None,
     open_error: Exception | None = None,
     backend: LlmBackend | None = None,
 ) -> Stage:
@@ -145,8 +123,8 @@ def install(
             yield Services(
                 settings=settings,
                 backend=backend,
-                grounding=GROUNDING,
-                retriever=searcher or StubSearcher(),
+                grounding=VOCABULARY,
+                retriever=searcher or listings(),
             )
         finally:
             stage.closed = True
@@ -161,6 +139,11 @@ def ask(*args: str) -> Result:
     return runner.invoke(cli.app, ["ask", *args])
 
 
+def configured(**settings: Any) -> Settings:
+    """The settings a real run needs, with ``settings`` on top."""
+    return REAL_BACKEND.model_copy(update=settings)
+
+
 # --- A run that completes ---------------------------------------------------------
 
 
@@ -171,11 +154,84 @@ def test_a_completed_run_prints_the_trace_and_exits_zero(monkeypatch: pytest.Mon
 
     assert result.exit_code == 0, result.output
     assert "Parsed:      neighbourhoods=[Hackney], max_price=£150" in result.stdout
-    assert "Attempt 1:" in result.stdout
+    assert " 1  search_listings  as asked" in result.stdout
     assert "Listing 1" in result.stdout
-    assert "Startup " in result.stdout.splitlines()[-1]
+    assert "Startup:" in result.stdout.splitlines()[-1]
     assert result.stderr == ""
     assert stage.closed
+
+
+# --- Which mode runs ----------------------------------------------------------------
+
+
+def test_by_default_the_agent_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert Settings.model_fields["mode"].default == "agent"
+    install(monkeypatch)
+
+    result = ask(QUERY)
+
+    assert "Mode:        agent" in result.stdout
+    assert f"Agent says:  {CLOSING}" in result.stdout
+    assert "2 by the agent" in result.stdout
+
+
+def test_mode_fixed_runs_the_baseline_and_calls_the_model_only_to_parse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install(monkeypatch, turns=(json_turn(PARSE_BODY),), searcher=listings(counts=20))
+
+    result = ask(QUERY, "--mode", "fixed")
+
+    assert result.exit_code == 0, result.output
+    assert "Mode:        fixed" in result.stdout
+    assert "count_matches" in result.stdout
+    assert "for 1 model call, to parse" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("configured_mode", "flags", "ran"),
+    [
+        ("fixed", (), "fixed"),
+        ("fixed", ("--mode", "agent"), "agent"),
+        ("agent", ("--mode", "fixed"), "fixed"),
+    ],
+)
+def test_the_setting_chooses_the_mode_and_the_flag_overrides_it(
+    monkeypatch: pytest.MonkeyPatch,
+    configured_mode: Literal["agent", "fixed"],
+    flags: tuple[str, ...],
+    ran: str,
+) -> None:
+    install(
+        monkeypatch,
+        settings=configured(mode=configured_mode),
+        searcher=listings(rows=5),
+    )
+
+    result = ask(QUERY, "--json", *flags)
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["mode"] == ran
+
+
+@pytest.mark.parametrize("flags", [("--mode", "fixed"), ()], ids=["flag", "setting"])
+def test_no_relax_searches_once_and_loosens_nothing(
+    monkeypatch: pytest.MonkeyPatch, flags: tuple[str, ...]
+) -> None:
+    found = listings()
+    install(
+        monkeypatch,
+        settings=configured(mode="agent" if flags else "fixed"),
+        turns=(json_turn(PARSE_BODY),),
+        searcher=found,
+    )
+
+    result = ask(QUERY, "--no-relax", *flags)
+
+    assert result.exit_code == 0, result.output
+    assert len(found.searches) == 1
+    assert found.transactions == [], "nothing was counted"
+    assert "loosening filters was turned off (search_budget)" in result.stdout
 
 
 def test_json_prints_exactly_one_document_on_stdout(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -210,9 +266,9 @@ def test_redact_leaves_listing_names_and_ids_out_of_json(
     document = json.loads(result.stdout)
     assert document["redacted"] is True
     assert "Listing " not in result.stdout
-    for candidate in document["candidates"]:
-        assert not {"name", "id", "source_listing_id"} & set(candidate)
-        assert candidate["price_gbp"] == 120.0
+    for found in document["candidates"]:
+        assert not {"name", "id", "source_listing_id"} & set(found)
+        assert found["price_gbp"] == 120.0
 
 
 def test_redact_leaves_listing_names_out_of_the_trace(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -226,6 +282,26 @@ def test_redact_leaves_listing_names_out_of_the_trace(monkeypatch: pytest.Monkey
     assert "Parsed:" in result.stdout
 
 
+@pytest.mark.parametrize("flags", [(), ("--json",)], ids=["trace", "json"])
+@pytest.mark.parametrize("mode", ["agent", "fixed"])
+def test_redact_leaves_the_closing_explanation_out_in_both_modes(
+    monkeypatch: pytest.MonkeyPatch, mode: str, flags: tuple[str, ...]
+) -> None:
+    """The agent has read listing titles by then. The fixed path's goes too, for one rule."""
+    quoting = (*AGENT_RUN[:-1], text_turn("Sarah's cosy flat is the best of them."))
+    install(monkeypatch, turns=quoting, searcher=listings(rows=5))
+
+    result = ask(QUERY, "--mode", mode, "--redact", *flags)
+
+    assert result.exit_code == 0, result.output
+    assert "Sarah" not in result.stdout
+    assert "Found 5 listings" not in result.stdout
+    if flags:
+        assert "explanation" not in json.loads(result.stdout)
+    else:
+        assert REDACTED_EXPLANATION in result.stdout
+
+
 def test_without_redact_the_json_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
     install(monkeypatch)
 
@@ -235,47 +311,79 @@ def test_without_redact_the_json_says_so(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 def test_no_match_is_a_completed_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    install(monkeypatch, searcher=StubSearcher(rows=0))
+    install(monkeypatch, searcher=listings(rows=0))
 
     result = ask(QUERY)
 
     assert result.exit_code == 0, result.output
-    assert "the search returned no listings" in result.stdout
+    assert "none: no search returned a listing" in result.stdout
 
 
 # --- Refused before anything loads ------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("flag", "milestone"),
-    [
-        (["--mode", "agent"], "M3"),
-        (["--mode", "fixed"], "M3"),
-        (["--no-relax"], "M3"),
-        (["--trace"], "M3.5"),
-    ],
-)
-def test_a_flag_whose_milestone_has_not_landed_exits_two(
-    monkeypatch: pytest.MonkeyPatch, flag: list[str], milestone: str
-) -> None:
+def test_a_flag_whose_milestone_has_not_landed_exits_two(monkeypatch: pytest.MonkeyPatch) -> None:
     stage = install(monkeypatch)
 
-    result = ask(QUERY, *flag)
+    result = ask(QUERY, "--trace")
 
     assert result.exit_code == 2
-    assert f"lands in {milestone}" in result.stderr
+    assert "lands in M3.5" in result.stderr
     assert result.stdout == ""
     assert not stage.opened
 
 
-def test_a_configured_mode_that_has_not_landed_exits_two(monkeypatch: pytest.MonkeyPatch) -> None:
-    fixed = REAL_BACKEND.model_copy(update={"mode": "fixed"})
-    stage = install(monkeypatch, settings=fixed)
+@pytest.mark.parametrize(
+    ("configured_mode", "flags", "source"),
+    [
+        ("agent", ("--no-relax",), "(from SCOUT_MODE, whose default is agent)"),
+        ("agent", ("--no-relax", "--mode", "agent"), "(from --mode)"),
+        ("fixed", ("--no-relax", "--mode", "agent"), "(from --mode)"),
+    ],
+)
+def test_no_relax_is_refused_in_agent_mode_before_anything_loads(
+    monkeypatch: pytest.MonkeyPatch,
+    configured_mode: Literal["agent", "fixed"],
+    flags: tuple[str, ...],
+    source: str,
+) -> None:
+    """The agent has no rules to turn off. Ignoring the flag would run something else."""
+    backend = FakeBackend(AGENT_RUN)
+    stage = install(monkeypatch, settings=configured(mode=configured_mode), backend=backend)
+
+    result = ask(QUERY, *flags)
+
+    assert result.exit_code == 2
+    assert f"--no-relax is for fixed mode only, and this run is in agent mode {source}" in (
+        result.stderr
+    )
+    assert "add --mode fixed" in result.stderr
+    assert result.stdout == ""
+    assert not stage.opened
+    assert backend.calls == []
+
+
+def test_a_mode_that_does_not_exist_is_refused_with_the_ones_that_do(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stage = install(monkeypatch)
+
+    result = ask(QUERY, "--mode", "clever")
+
+    assert result.exit_code == 2
+    assert "'agent'" in result.stderr and "'fixed'" in result.stderr
+    assert not stage.opened
+
+
+def test_so_is_one_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    stage = install(monkeypatch)
+    monkeypatch.setenv("SCOUT_MODE", "clever")
+    monkeypatch.setattr(cli, "get_settings", lambda: Settings(_env_file=None))  # type: ignore[call-arg]
 
     result = ask(QUERY)
 
     assert result.exit_code == 2
-    assert "SCOUT_MODE=fixed is not implemented yet (lands in M3)" in result.stderr
+    assert "SCOUT_MODE: Input should be 'agent' or 'fixed'" in result.stderr
     assert not stage.opened
 
 
@@ -301,6 +409,44 @@ def test_the_fake_backend_is_refused_before_the_encoder_loads(
     assert "SCOUT_LLM_BACKEND=anthropic" in result.stderr
     assert result.stdout == ""
     assert not stage.opened
+
+
+@pytest.mark.parametrize(
+    ("flags", "said", "unsaid"),
+    [
+        ((), "up to 11 more as the agent searches. The agent stops once the query has cost", ""),
+        (("--mode", "fixed"), "one paid call to Claude to parse it (2 if", "agent"),
+    ],
+)
+def test_whoever_turns_the_real_backend_on_is_told_what_a_query_can_cost(
+    monkeypatch: pytest.MonkeyPatch, flags: tuple[str, ...], said: str, unsaid: str
+) -> None:
+    install(monkeypatch, settings=Settings(_env_file=None, llm_backend="fake"))  # type: ignore[call-arg]
+
+    told = ask(QUERY, *flags).stderr
+
+    assert said in told
+    assert ("$0.10 (SCOUT_MAX_QUERY_COST_USD)" in told) is (not flags)
+    assert not unsaid or unsaid not in told.splitlines()[-1]
+
+
+def test_a_limit_under_a_cent_is_not_shown_as_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = Settings(_env_file=None, llm_backend="fake", max_query_cost_usd=0.004)  # type: ignore[call-arg]
+    install(monkeypatch, settings=fake)
+
+    assert "once the query has cost $0.004 (SCOUT_MAX_QUERY_COST_USD)" in ask(QUERY).stderr
+
+    monkeypatch.setattr(cli, "_check_database", lambda settings: True)
+    assert "4 searches, $0.004, 60s" in runner.invoke(cli.app, ["doctor"]).stdout
+
+
+def test_the_help_states_the_limits_the_settings_default_to() -> None:
+    """The help is written by hand, so nothing but this ties its numbers to the code."""
+    told = " ".join(ask("--help").stdout.split())
+    default = {name: field.default for name, field in Settings.model_fields.items()}
+
+    assert f"makes up to {default['max_tool_calls'] + 1} more" in told
+    assert f"has cost ${default['max_query_cost_usd']:.2f} (SCOUT_MAX_QUERY_COST_USD)" in told
 
 
 def test_a_missing_api_key_is_refused_before_the_encoder_loads(
@@ -373,7 +519,7 @@ RUN_FAILURES: list[tuple[str, Callable[[], dict[str, Any]], str]] = [
     ),
     (
         "search",
-        lambda: {"searcher": StubSearcher(error=RetrievalError("failed at branch 2 of 3"))},
+        lambda: {"searcher": listings(error=RetrievalError("failed at branch 2 of 3"))},
         "search failed: failed at branch 2 of 3",
     ),
 ]
@@ -407,18 +553,42 @@ def test_a_parse_rejected_twice_reports_both_billed_calls(monkeypatch: pytest.Mo
     result = ask(QUERY)
 
     assert result.exit_code == 1
-    assert re.search(r"spent \$0\.\d{4} on 2 calls to Claude before failing", result.stderr)
+    assert re.search(r"spent before failing: \$0\.\d{5} for 2 model calls, to parse", result.stderr)
 
 
-def test_a_search_failure_after_parse_reports_the_parse_spend(
+def test_a_search_failure_reports_what_parse_and_the_agent_had_spent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    install(monkeypatch, searcher=StubSearcher(error=RetrievalError("statement timeout")))
+    install(monkeypatch, searcher=listings(error=RetrievalError("statement timeout")))
 
     result = ask(QUERY)
 
     assert result.exit_code == 1
-    assert "on 1 call to Claude before failing" in result.stderr
+    assert re.search(
+        r"spent before failing: \$0\.\d{5} for 2 model calls: "
+        r"1 to parse \(\$0\.\d{5}\), 1 by the agent \(\$0\.\d{5}\)",
+        result.stderr,
+    )
+
+
+@pytest.mark.parametrize(
+    ("turns", "spent"),
+    [
+        ((TIMED_OUT,), "spent at least $0.00000 for 0 model calls"),
+        ((AGENT_RUN[0], TIMED_OUT), "spent at least $0.00002 for 1 model call, to parse"),
+    ],
+    ids=["in Parse", "in the agent"],
+)
+def test_a_call_that_timed_out_makes_the_spend_a_floor(
+    monkeypatch: pytest.MonkeyPatch, turns: tuple[FakeTurn, ...], spent: str
+) -> None:
+    """The API may have answered, and billed, after Scout stopped listening."""
+    install(monkeypatch, turns=turns)
+
+    result = ask(QUERY)
+
+    assert result.exit_code == 1
+    assert f"{spent}; the call that timed out may also have been billed" in result.stderr
 
 
 def test_a_call_that_was_never_billed_reports_no_spend(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -430,29 +600,46 @@ def test_a_call_that_was_never_billed_reports_no_spend(monkeypatch: pytest.Monke
     assert "spent" not in result.stderr
 
 
-def test_a_parse_model_with_no_rate_is_refused_before_any_call(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("setting", ["model_parse", "model_agent"])
+def test_a_model_with_no_rate_is_refused_before_any_call(
+    monkeypatch: pytest.MonkeyPatch, setting: str
 ) -> None:
-    unpriced = REAL_BACKEND.model_copy(update={"model_parse": "claude-unpriced-model"})
-    stage = install(monkeypatch, settings=unpriced)
+    """The agent would refuse one of its own accord, but only once Parse had been paid for."""
+    stage = install(monkeypatch, settings=configured(**{setting: "claude-unpriced-model"}))
 
     result = ask(QUERY, "--json")
 
     assert result.exit_code == 1
-    assert "SCOUT_MODEL_PARSE=claude-unpriced-model has no published rate" in result.stderr
+    assert f"SCOUT_{setting.upper()}=claude-unpriced-model has no published rate" in result.stderr
     assert result.stdout == ""
     assert not stage.opened
+
+
+def test_fixed_mode_does_not_care_what_the_agent_s_model_is(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install(
+        monkeypatch,
+        settings=configured(model_agent="claude-unpriced-model"),
+        searcher=listings(rows=5),
+    )
+
+    assert ask(QUERY, "--mode", "fixed").exit_code == 0
 
 
 class RenamingBackend:
     """Answers as the fake does, but names a different model as the one that served it."""
 
-    def __init__(self, served_by: str) -> None:
-        self.inner = FakeBackend([json_turn(PARSE_BODY)])
+    def __init__(self, served_by: str, *, from_call: int = 1) -> None:
+        self.inner = FakeBackend(AGENT_RUN)
         self.served_by = served_by
+        self.from_call = from_call
 
     def complete(self, request: LlmRequest) -> LlmResponse:
-        return dataclasses.replace(self.inner.complete(request), model=self.served_by)
+        response = self.inner.complete(request)
+        if len(self.inner.calls) < self.from_call:
+            return response
+        return dataclasses.replace(response, model=self.served_by)
 
 
 def test_a_dated_snapshot_in_the_response_is_priced(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -461,9 +648,11 @@ def test_a_dated_snapshot_in_the_response_is_priced(monkeypatch: pytest.MonkeyPa
     result = ask(QUERY, "--json")
 
     assert result.exit_code == 0, result.output
-    (call,) = json.loads(result.stdout)["usage"]["calls"]
-    assert call["model"] == "claude-haiku-4-5-20251001"
-    assert call["cost_usd"] > 0
+    calls = json.loads(result.stdout)["usage"]["calls"]
+    assert [call["label"] for call in calls] == ["parse", "agent", "agent"]
+    for call in calls:
+        assert call["model"] == "claude-haiku-4-5-20251001"
+        assert call["cost_usd"] > 0
 
 
 def test_a_served_model_with_no_rate_fails_cleanly(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -475,6 +664,19 @@ def test_a_served_model_with_no_rate_fails_cleanly(monkeypatch: pytest.MonkeyPat
     assert "a call to Claude was billed but could not be priced" in result.stderr
     assert "claude-mystery-9" in result.stderr
     assert result.stdout == ""
+
+
+def test_one_that_appears_mid_run_still_says_what_had_been_spent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install(monkeypatch, backend=RenamingBackend("claude-mystery-9", from_call=2))
+
+    result = ask(QUERY)
+
+    assert result.exit_code == 1
+    assert "for 1 model call, to parse. The call that could not be priced comes on top" in (
+        result.stderr
+    )
 
 
 def test_an_interrupt_while_loading_says_nothing_was_sent(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -498,14 +700,14 @@ def test_a_database_that_is_down_says_how_to_start_it(monkeypatch: pytest.Monkey
     assert "start the database with: docker compose up -d" in result.stderr
 
 
-def test_an_interrupt_after_parse_says_what_was_spent(monkeypatch: pytest.MonkeyPatch) -> None:
-    install(monkeypatch, searcher=StubSearcher(error=KeyboardInterrupt()))
+def test_an_interrupt_mid_run_says_what_was_spent(monkeypatch: pytest.MonkeyPatch) -> None:
+    install(monkeypatch, searcher=listings(error=KeyboardInterrupt()))
 
     result = ask(QUERY)
 
     assert result.exit_code == 130
     assert "interrupted" in result.stderr
-    assert re.search(r"spent at least \$0\.\d{4} on 1 call to Claude", result.stderr)
+    assert re.search(r"spent at least \$0\.\d{5} for 2 model calls: 1 to parse", result.stderr)
     assert "a call in flight when interrupted may also have been billed" in result.stderr
 
 
@@ -598,14 +800,12 @@ REDACTED_FAILURES: list[tuple[str, Callable[[], dict[str, Any]], str]] = [
     ),
     (
         "search",
-        lambda: {
-            "searcher": StubSearcher(error=RetrievalError(f"the search for {PLANTED_TITLE!r}"))
-        },
+        lambda: {"searcher": listings(error=RetrievalError(f"the search for {PLANTED_TITLE!r}"))},
         "search failed (RetrievalError",
     ),
     (
         "unexpected",
-        lambda: {"searcher": StubSearcher(error=ValueError(f"cannot rank {PLANTED_TITLE}"))},
+        lambda: {"searcher": listings(error=ValueError(f"cannot rank {PLANTED_TITLE}"))},
         "scout ask failed unexpectedly while running the query (ValueError",
     ),
 ]
@@ -642,18 +842,18 @@ def test_redact_withholds_the_model_a_response_named(monkeypatch: pytest.MonkeyP
 
 
 def test_redact_still_reports_what_was_spent(monkeypatch: pytest.MonkeyPatch) -> None:
-    install(monkeypatch, searcher=StubSearcher(error=RetrievalError(PLANTED_TITLE)))
+    install(monkeypatch, searcher=listings(error=RetrievalError(PLANTED_TITLE)))
 
     result = ask(QUERY, "--redact")
 
     assert result.exit_code == 1
-    assert "on 1 call to Claude before failing" in result.stderr
+    assert "spent before failing: $0." in result.stderr
 
 
 def test_without_redact_an_unexpected_error_propagates_untouched(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    install(monkeypatch, searcher=StubSearcher(error=ValueError(f"cannot rank {PLANTED_TITLE}")))
+    install(monkeypatch, searcher=listings(error=ValueError(f"cannot rank {PLANTED_TITLE}")))
 
     result = ask(QUERY)
 
@@ -662,12 +862,12 @@ def test_without_redact_an_unexpected_error_propagates_untouched(
     assert PLANTED_TITLE in str(result.exception)
 
 
-class LoggingSearcher(StubSearcher):
+class LoggingListings(FakeListings):
     """Logs what it was handed, as a layer of the agent loop might."""
 
-    def search(self, filters: Filters, semantic_query: str) -> SearchResult:
+    def search(self, *args: Any, **kwargs: Any) -> SearchResult:
         logging.getLogger("scout.retrieval").warning("searching near %s", PLANTED_TITLE)
-        return super().search(filters, semantic_query)
+        return super().search(*args, **kwargs)
 
 
 def test_redact_withholds_log_output_and_restores_logging_afterwards(
@@ -675,8 +875,8 @@ def test_redact_withholds_log_output_and_restores_logging_afterwards(
 ) -> None:
     install(
         monkeypatch,
-        searcher=LoggingSearcher(),
-        turns=(json_turn(PARSE_BODY), json_turn(PARSE_BODY)),
+        searcher=LoggingListings(search_candidates=[candidate(1)]),
+        turns=AGENT_RUN * 2,
     )
     before = logging.root.manager.disable
 
@@ -753,7 +953,22 @@ def test_a_failure_after_a_paid_run_still_says_what_it_cost(
     result = ask(QUERY, "--redact")
 
     assert result.exit_code == 1
-    assert "on 1 call to Claude before failing" in result.stderr
+    assert "spent before failing: $0." in result.stderr
+
+
+@pytest.mark.parametrize("flags", [(), ("--json",)], ids=["trace", "json"])
+def test_a_paid_run_that_cannot_be_printed_says_what_it_cost_and_still_shows_the_error(
+    monkeypatch: pytest.MonkeyPatch, flags: tuple[str, ...]
+) -> None:
+    install(monkeypatch)
+    monkeypatch.setattr(cli, "run_to_json" if flags else "render_trace", _raise_planted)
+
+    result = ask(QUERY, *flags)
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, ValueError)
+    assert "failed while printing the output; spent before failing: $0." in result.stderr
+    assert "for 3 model calls" in result.stderr
 
 
 class _Haunted:
@@ -845,7 +1060,7 @@ def test_redact_lets_a_deliberate_exit_through_unchanged(monkeypatch: pytest.Mon
 
 
 def test_redact_reports_a_handled_failure_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    install(monkeypatch, searcher=StubSearcher(error=RetrievalError(PLANTED_TITLE)))
+    install(monkeypatch, searcher=listings(error=RetrievalError(PLANTED_TITLE)))
 
     result = ask(QUERY, "--redact")
 
@@ -868,3 +1083,62 @@ def test_redact_does_not_turn_an_interrupt_into_a_failure(
 
     assert result.exit_code == 130
     assert result.stderr == ""
+
+
+# --- A run that does not end --------------------------------------------------------
+
+
+@pytest.mark.parametrize("redact", [(), ("--redact",)], ids=["plain", "redacted"])
+def test_a_graph_that_does_not_end_fails_the_command_and_prints_no_result(
+    monkeypatch: pytest.MonkeyPatch, redact: tuple[str, ...]
+) -> None:
+    install(monkeypatch)
+    monkeypatch.setattr(build, "recursion_limit", lambda settings: 1)
+
+    result = ask(QUERY, "--json", *redact)
+
+    assert result.exit_code == 1
+    assert "the run did not end when it should have" in result.stderr
+    assert ("This is a bug in Scout" in result.stderr) is (not redact)
+    assert "spent before failing: $0." in result.stderr
+    assert result.stdout == ""
+
+
+# --- The other commands ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("mode", ["agent", "fixed"])
+def test_scout_graph_prints_the_compiled_graph_and_needs_nothing(
+    monkeypatch: pytest.MonkeyPatch, mode: Literal["agent", "fixed"]
+) -> None:
+    def refuse(*args: object, **kwargs: object) -> NoReturn:
+        raise AssertionError("the diagram needs no settings, no database and no model")
+
+    for needed in ("get_settings", "build_backend"):
+        monkeypatch.setattr(cli, needed, refuse)
+    monkeypatch.setattr(build, "open_services", refuse)
+
+    result = runner.invoke(cli.app, ["graph", "--mermaid", "--mode", mode])
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout.strip() == build.mermaid(mode)
+
+
+def test_scout_graph_without_a_format_says_which_there_is() -> None:
+    result = runner.invoke(cli.app, ["graph"])
+
+    assert result.exit_code == 2
+    assert "--mermaid" in result.stderr
+    assert result.stdout == ""
+
+
+def test_the_other_commands_do_not_pay_for_langgraph() -> None:
+    """It takes most of a second to import, and `scout version` has no use for it."""
+    loaded = subprocess.run(
+        [sys.executable, "-c", "import scout.cli, sys; print('langgraph' in sys.modules)"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert loaded.stdout.strip() == "False"

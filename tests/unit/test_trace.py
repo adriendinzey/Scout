@@ -2,10 +2,10 @@
 
 Both are pure functions of a finished run, so every case here is a run built by
 hand: no graph, no database, no model. The trace is asserted line by line
-where a line carries a fact -- what was parsed, what was searched, how many
-came back, and every way a result can be weaker than it looks -- because a
-trace that quietly stops saying "checked after the scan" reads exactly like a
-complete search.
+where a line carries a fact -- what was parsed, what each step changed, how many
+came back, why the run stopped, what it cost, and every way a result can be
+weaker than it looks -- because a trace that quietly stops saying "checked after
+the scan" reads exactly like a complete search.
 
 The JSON is asserted as a *shape*: the exact keys at every level, names rather
 than ids, nothing that is not JSON-native, and agreement with the example in
@@ -18,13 +18,14 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import replace
-from pathlib import Path
+from decimal import Decimal
 from types import MappingProxyType
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 
 from scout import __version__
+from scout.config import SearchMode
 from scout.graph.parse import (
     Grounding,
     ParseAttempt,
@@ -32,24 +33,37 @@ from scout.graph.parse import (
     UngroundedValue,
     UnsupportedConstraint,
 )
-from scout.graph.state import RunResult, ToolCall, ToolRefusal
+from scout.graph.relaxation import AppliedRelaxation, DropFilter, MoveBound
+from scout.graph.state import RunResult, RunStopReason, ToolCall, ToolRefusal
 from scout.graph.trace import (
     OMITTED_CANDIDATE_FIELDS,
+    REDACTED_EXPLANATION,
+    REDACTED_SEARCH,
     SCHEMA_VERSION,
     SHOWN_CANDIDATES,
     WIDTH,
     LookupNames,
     describe_filters,
+    describe_spend,
+    dollar_limit,
     filters_to_json,
     render_trace,
     run_to_json,
+    tool_arguments,
 )
 from scout.llm.pricing import Usage
 from scout.llm.usage import UsageAccumulator
 from scout.retrieval.filters import Filters, NearFilter
+from scout.retrieval.query import _NULLABLE_COLUMNS
 from scout.retrieval.search import Attempt, BranchRun, Candidate
-
-ARCHITECTURE = Path(__file__).resolve().parents[2] / "docs" / "ARCHITECTURE.md"
+from scout.tools import ToolErrorCode
+from tests.documented_shape import (
+    documented_example,
+    documented_relaxation,
+    documented_tool_calls,
+    documented_trace,
+    key_differences,
+)
 
 HACKNEY, ISLINGTON, CAMDEN = 7, 9, 3
 ENTIRE_HOME, PRIVATE_ROOM = 1, 2
@@ -136,27 +150,82 @@ def parsed(**fields: Any) -> ParseResult:
     return replace(base, **fields)
 
 
-def usage(*calls: Usage) -> UsageAccumulator:
+def usage(*calls: Usage, agent: tuple[Usage, ...] = ()) -> UsageAccumulator:
     accumulator = UsageAccumulator()
     for call in calls:
-        accumulator.record_usage("parse", "claude-haiku-4-5", call)
+        accumulator.record_usage("parse", "claude-haiku-5-5", call)
+    for call in agent:
+        accumulator.record_usage("agent", "claude-haiku-5-5", call)
     return accumulator
 
 
+def tool_call(name: str, arguments: dict[str, Any], result: dict[str, Any], **fields: Any) -> Any:
+    base = ToolCall(
+        name=name,
+        arguments=MappingProxyType(arguments),
+        result=MappingProxyType(result),
+        error=None,
+        latency_ms=12.0,
+        repeated=False,
+        turn=1,
+    )
+    return replace(base, **fields)
+
+
+def search_call(made: Attempt) -> ToolCall:
+    """The call behind an attempt, as either mode records it."""
+    return tool_call(
+        "search_listings",
+        {
+            **tool_arguments(made.filters, NAMES),
+            "semantic_query": made.semantic_query,
+            "limit": made.limit,
+        },
+        {"returned": made.rows, "limit": made.limit},
+        latency_ms=made.latency_ms + 1,
+    )
+
+
+def count_call(count: int, **changed: Any) -> ToolCall:
+    """A count of the request's filters with ``changed`` on top. ``None`` drops one."""
+    filters = FILTERS.model_copy(update=changed)
+    return tool_call("count_matches", tool_arguments(filters, NAMES), {"count": count})
+
+
 def run(**fields: Any) -> RunResult:
+    """A finished agent run. Its searches come with their tool calls unless a test sets those."""
     candidates = fields.pop("candidates", tuple(candidate(i, 0.5 + i / 100) for i in range(1, 4)))
+    attempts = fields.pop("attempts", (attempt(rows=len(candidates)),))
     base = RunResult(
         query=QUERY,
+        mode="agent",
         parsed=parsed(),
         candidates=candidates,
-        attempts=(attempt(rows=len(candidates)),),
-        tool_calls=(),
-        stop_reason=None,
+        attempts=attempts,
+        tool_calls=tuple(search_call(made) for made in attempts),
+        relaxations=(),
+        stop_reason="finished",
+        explanation=EXPLANATION,
+        unmet_filters=(),
+        thin_threshold=5,
         usage=usage(Usage(input_tokens=1412, output_tokens=96)),
         parse_ms=840.0,
         elapsed_ms=1204.0,
     )
     return replace(base, **fields)
+
+
+EXPLANATION = "I searched Hackney and Islington up to £150 and changed nothing."
+
+LOOSER = FILTERS.model_copy(update={"max_price": 172.5})
+#: What the fixed path records when it raises the ceiling once.
+RAISED = AppliedRelaxation(
+    relaxation=MoveBound(field="max_price"),
+    filters=LOOSER,
+    matches_before=2,
+    matches_after=9,
+    reason="raised max_price from £150 to £172.5 (matching listings: 2 before, 9 after)",
+)
 
 
 #: One call that ran and one that was refused: between them, every key a tool
@@ -234,7 +303,12 @@ def test_a_lookup_id_outside_the_vocabulary_is_shown_as_unknown_not_dropped() ->
     assert NAMES.name("neighbourhood_ids", 999) == "<unknown id 999>"
 
 
-# --- The trace -------------------------------------------------------------------
+# --- The trace: what was asked ------------------------------------------------------
+
+
+def flat(text: str) -> str:
+    """The text on one line, for a sentence that wraps."""
+    return " ".join(text.split())
 
 
 def test_the_trace_says_what_was_asked_parsed_and_could_not_be_expressed() -> None:
@@ -246,9 +320,18 @@ def test_the_trace_says_what_was_asked_parsed_and_could_not_be_expressed() -> No
         "max_price=£150,"
     )
     assert "             min_accommodates=2" in lines_of(text)
-    assert line_starting(text, "Semantic:") == "Semantic:    quiet flat"
+    assert line_starting(text, "Search text:") == 'Search text: "quiet flat"'
     assert line_starting(text, "Unsupported:") == (
         'Unsupported: "with wifi" (Scout has no filter for wifi)'
+    )
+
+
+def test_the_trace_says_which_mode_ran_and_who_was_choosing() -> None:
+    assert line_starting(render_trace(run(), NAMES), "Mode:") == (
+        "Mode:        agent (Claude chooses each step)"
+    )
+    assert line_starting(render_trace(run(mode="fixed"), NAMES), "Mode:") == (
+        "Mode:        fixed (hardcoded rules choose each step)"
     )
 
 
@@ -281,28 +364,268 @@ def test_a_rejected_parse_answer_is_shown_with_why() -> None:
     )
 
 
-def test_an_attempt_shows_branches_rows_and_latency() -> None:
-    text = render_trace(run(attempts=(attempt(),)), NAMES)
+# --- The trace: the steps ---------------------------------------------------------------
 
-    assert line_starting(text, "Attempt 1:") == (
-        "Attempt 1:   2 branches, 47 rows, 62 ms (embedding 8 ms)"
+
+def steps(result: RunResult, *, redact: bool = False) -> list[str]:
+    """The lines between the table's header and the reason the run stopped."""
+    listed = lines_of(render_trace(result, NAMES, redact=redact))
+    start = next(i for i, line in enumerate(listed) if line.startswith(" #  Tool"))
+    end = next(i for i, line in enumerate(listed) if line.startswith("Stopped:"))
+    return listed[start + 1 : end - 1]
+
+
+def test_every_tool_call_is_a_step_with_what_changed_what_came_back_and_how_long() -> None:
+    raised = attempt(filters=LOOSER, branches=(), null_excluding_columns=(), rows=11, limit=20)
+    result = run(
+        attempts=(raised,),
+        tool_calls=(
+            count_call(3),
+            count_call(9, max_price=172.5),
+            tool_call(
+                "field_stats",
+                {**tool_arguments(FILTERS.model_copy(update={"max_price": None}), NAMES)}
+                | {"field": "price"},
+                {"matches": 400, "non_null": 400, "min": 38.0, "median": 180.0, "max": 1833.0},
+                latency_ms=44.0,
+            ),
+            search_call(raised),
+        ),
     )
-    assert "               neighbourhood=Hackney: 30 rows in 41 ms" in lines_of(text)
-    assert "               neighbourhood=Islington: 17 rows in 12 ms" in lines_of(text)
+
+    assert steps(result) == [
+        " 1  count_matches    as asked                                         3 matches"
+        "                12 ms",
+        " 2  count_matches    max_price £150 → £172.5                          9 matches"
+        "                12 ms",
+        " 3  field_stats      price: without max_price                         median £180, from"
+        " £38    44 ms",
+        "                                                                      to £1,833",
+        " 4  search_listings  max_price £150 → £172.5                          11 listings"
+        "              63 ms",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("changed", "shown"),
+    [
+        ({}, "as asked"),
+        # The tools sort names and Parse keeps them by id. That is not a change.
+        ({"neighbourhood_ids": (ISLINGTON, HACKNEY)}, "as asked"),
+        ({"max_price": 185}, "max_price £150 → £185"),
+        ({"max_price": None}, "without max_price"),
+        ({"room_type_ids": ()}, "without room_types"),
+        ({"max_price": None, "room_type_ids": ()}, "without room_types and max_price"),
+        ({"neighbourhood_ids": (HACKNEY,)}, "neighbourhoods [Hackney, Islington] → [Hackney]"),
+        ({"min_rating": 4.5}, "plus min_rating 4.5"),
+        ({"instant_bookable": False}, "plus instant_bookable false"),
+        (
+            {"max_price": 185, "min_accommodates": 3, "room_type_ids": ()},
+            "max_price £150 → £185, min_accommodates 2 → 3, without room_types",
+        ),
+        # Zero is a filter, not a missing one.
+        ({"min_reviews": 0}, "plus min_reviews 0"),
+    ],
+)
+def test_a_step_says_how_its_filters_differ_from_the_request(
+    changed: dict[str, Any], shown: str
+) -> None:
+    (row, *more) = steps(run(attempts=(), tool_calls=(count_call(1, **changed),)))
+
+    # Its own column, wrapped, so the text is put back together before comparing.
+    what = " ".join(line[21:70].strip() for line in (row, *more))
+    assert what.strip() == shown
+
+
+def test_one_of_several_amenities_given_up_is_named() -> None:
+    asked = FILTERS.model_copy(update={"amenities": ("Desk", "Gym")})
+    fewer = asked.model_copy(update={"amenities": ("Gym",)})
+    call = tool_call("count_matches", tool_arguments(fewer, NAMES), {"count": 4})
+    result = run(parsed=parsed(filters=asked), attempts=(), tool_calls=(call,))
+
+    assert "without amenities [Desk]" in steps(result)[0]
+
+
+def test_a_search_is_described_by_what_was_searched_not_by_its_arguments() -> None:
+    """The attempt is the record of what ran, and the two must not be able to disagree quietly."""
+    raised = attempt(filters=LOOSER)
+    result = run(attempts=(raised,), tool_calls=(search_call(attempt()),))
+
+    assert "max_price £150 → £172.5" in steps(result)[0]
+
+
+def test_new_search_words_are_shown_and_withheld_from_a_redacted_trace() -> None:
+    """The agent writes them after reading listing names, and can quote one."""
+    reworded = run(attempts=(attempt(), attempt(semantic_query="like Sarah's flat")))
+
+    shown, posted = flat("\n".join(steps(reworded))), flat("\n".join(steps(reworded, redact=True)))
+
+    assert shown.count("ranked by") == 1
+    assert 'as asked, ranked by "like Sarah\'s flat"' in shown
+    assert "Sarah" not in posted
+    assert f"as asked, ranked by {REDACTED_SEARCH}" in posted
+
+
+def test_a_repeated_search_does_not_take_the_next_one_s_record() -> None:
+    """It ran nothing, so it has no attempt, and the search after it still has its own."""
+    first, second = attempt(branches=()), attempt(filters=LOOSER, branches=(), cold=True)
+    again = replace(search_call(first), latency_ms=0.0, repeated=True)
+    result = run(
+        attempts=(first, second), tool_calls=(search_call(first), again, search_call(second))
+    )
+
+    one, repeat, two = (line for line in steps(result) if "search_listings" in line)
+    assert "as asked" in one and "as asked" in repeat
+    assert "max_price £150 → £172.5" in two
+    listed = steps(result)
+    assert "cold:" in "".join(listed[listed.index(two) :])
+    assert "cold:" not in "".join(listed[: listed.index(two)])
+
+
+def test_an_opened_listing_is_named_by_its_place_in_the_results_never_by_id() -> None:
+    result = run(
+        candidates=(candidate(880011, 0.5), candidate(880022, 0.6)),
+        attempts=(),
+        tool_calls=(
+            tool_call("get_listing", {"listing_id": 880022}, {"amenities": 29}),
+            tool_call("get_reviews", {"listing_id": 880011}, {"returned": 3, "stored": 5}),
+            tool_call("get_reviews", {"listing_id": 990099}, {"returned": 0, "stored": 0}),
+        ),
+    )
+
+    opened, read, unknown = steps(result)
+    assert "listing 2 in the results" in opened and "its details" in opened
+    # Not its review count, which the listing itself shows: Scout stores only a few.
+    assert "listing 1 in the results" in read and "3 of 5 stored reviews" in read
+    assert "a listing not in the results" in unknown and "0 of 0 stored reviews" in unknown
+    assert "880022" not in render_trace(result, NAMES)
+    assert "990099" not in render_trace(result, NAMES)
+
+
+def test_a_refused_call_says_what_was_wrong_and_a_repeat_says_nothing_ran() -> None:
+    refused = ToolCall(
+        name="count_matches",
+        arguments=None,
+        result=None,
+        error=ToolRefusal(code="guest_floor", fields=("min_accommodates",)),
+        latency_ms=0.3,
+        repeated=False,
+        turn=1,
+    )
+    again = replace(count_call(3), latency_ms=0.0, repeated=True)
+    first, second = steps(run(attempts=(), tool_calls=(refused, again)))[0::2]
+
+    assert "room for fewer guests than the request" in first
+    assert first.split()[-3:] == ["refused", "0", "ms"]
+    assert second.split()[-3:] == ["3", "matches", "repeat"]
+
+
+def test_every_kind_of_refusal_has_words_for_it() -> None:
+    for code in get_args(ToolErrorCode):
+        call = replace(count_call(0), arguments=None, result=None, error=ToolRefusal(code, ()))
+        (row,) = steps(run(attempts=(), tool_calls=(call,)))
+        assert code not in row
+        assert "refused" in row
+
+
+@pytest.mark.parametrize(
+    ("matches", "said"), [(4, "none of 4 state it"), (0, "no listing matches")]
+)
+def test_statistics_over_no_values_are_not_shown_as_zeros(matches: int, said: str) -> None:
+    nothing = {"matches": matches, "non_null": 0, "min": None, "median": None, "max": None}
+    arguments = {**tool_arguments(FILTERS, NAMES), "field": "price"}
+    result = run(attempts=(), tool_calls=(tool_call("field_stats", arguments, nothing),))
+
+    (row,) = steps(result)
+    assert said in row
+    assert "£" not in row[70:]
+
+
+@pytest.mark.parametrize(
+    ("stated", "covers"), [(37, ", over 37 of 41 listings"), (41, "")], ids=["some", "all"]
+)
+def test_a_median_says_how_many_listings_it_covers_when_some_do_not_state_the_value(
+    stated: int, covers: str
+) -> None:
+    ratings = {"matches": 41, "non_null": stated, "min": 3.5, "median": 4.8, "max": 5}
+    result = run(attempts=(), tool_calls=(tool_call("field_stats", {"field": "rating"}, ratings),))
+
+    came_back = flat(" ".join(line[70:92] for line in steps(result)))
+    assert came_back == f"median 4.8, from 3.5 to 5{covers}"
+
+
+def test_a_statistic_that_is_not_a_price_has_no_pound_sign() -> None:
+    ratings = {"matches": 9, "non_null": 9, "min": 3.5, "median": 4.82, "max": 5}
+    result = run(attempts=(), tool_calls=(tool_call("field_stats", {"field": "rating"}, ratings),))
+
+    assert "median 4.82, from 3.5 to 5" in flat("\n".join(line[70:92] for line in steps(result)))
+
+
+def test_a_price_is_as_exact_as_the_agent_was_given_it() -> None:
+    """It may set its next ceiling at the median, and the two have to be recognisably equal."""
+    prices = {"matches": 9, "non_null": 9, "min": 31.67, "median": 82.5, "max": 1833.0}
+    result = run(attempts=(), tool_calls=(tool_call("field_stats", {"field": "price"}, prices),))
+
+    assert "median £82.5, from £31.67 to £1,833" in flat(
+        "\n".join(line[70:92] for line in steps(result))
+    )
+
+
+@pytest.mark.parametrize("mode", get_args(SearchMode))
+def test_a_run_out_of_time_says_a_call_may_be_missing_and_where_the_time_went(
+    mode: SearchMode,
+) -> None:
+    """A call the clock cut off has no record. Without this its minute is the model's fault."""
+    cut_off = run(
+        mode=mode,
+        stop_reason="timeout",
+        candidates=(),
+        attempts=(),
+        tool_calls=(),
+        explanation=None,
+    )
+    text = flat(render_trace(cut_off, NAMES))
+
+    assert "No tool call finished." in text
+    assert "Results: none: no search finished" in text
+    assert "on a call that was cut off" in text
+    with_a_step = steps(run(mode=mode, stop_reason="timeout"))
+    assert "time ran out here. A call that was cut off is not listed" in with_a_step[-1]
+    assert "cut off" not in render_trace(run(mode=mode), NAMES)
+
+
+def test_a_run_that_called_no_tool_says_so() -> None:
+    text = render_trace(run(candidates=(), attempts=(), tool_calls=()), NAMES)
+
+    assert "No tool was called." in text
+    assert line_starting(text, "Results:") == "Results:     none: nothing was searched"
+
+
+# --- The trace: what is weak about a search ------------------------------------------------
+
+
+def test_a_search_that_fanned_out_shows_each_branch() -> None:
+    text = flat(render_trace(run(attempts=(attempt(),)), NAMES))
+
+    assert (
+        "2 scans merged: neighbourhood=Hackney: 30 rows in 41 ms; "
+        "neighbourhood=Islington: 17 rows in 12 ms" in text
+    )
 
 
 def test_a_single_statement_lists_no_branches() -> None:
     single = attempt(branches=(BranchRun(MappingProxyType({}), 5, 9.0),), requested_branches=1)
     text = render_trace(run(attempts=(single,)), NAMES)
 
-    assert "1 branch, 47 rows" in line_starting(text, "Attempt 1:")
+    assert "merged" not in text
     assert "rows in" not in text
 
 
-def test_a_cold_attempt_says_so() -> None:
+def test_a_cold_search_says_so() -> None:
     text = render_trace(run(attempts=(attempt(cold=True, latency_ms=336.0),)), NAMES)
 
     assert "cold: the first search on this connection" in text
+    assert "cold" not in render_trace(run(), NAMES)
 
 
 def test_every_way_a_result_is_weaker_than_it_looks_is_stated() -> None:
@@ -313,35 +636,244 @@ def test_every_way_a_result_is_weaker_than_it_looks_is_stated() -> None:
         post_filter_columns=("neighbourhood_id", "room_type_id"),
         null_excluding_columns=("bedrooms", "price_gbp"),
     )
-    text = " ".join(render_trace(run(attempts=(weakened,)), NAMES).split())
+    text = flat(render_trace(run(attempts=(weakened,)), NAMES))
 
     assert "fan-out capped: 6 branches were needed" in text
-    assert "checked after the scan: neighbourhood_id, room_type_id" in text
+    assert "checked after the scan: neighbourhoods and room_types" in text
     assert "Only the 100 closest listings were checked" in text
     assert "a short result does not mean fewer listings match" in text
-    assert "excludes listings with no bedrooms, price_gbp" in text
+    assert "leaves out listings that do not state their bedrooms or price" in text
 
 
-def test_a_clean_attempt_states_no_caveats() -> None:
-    clean = attempt(null_excluding_columns=())
-    text = render_trace(run(attempts=(clean,)), NAMES)
+def test_every_value_a_listing_may_not_state_has_a_plain_name() -> None:
+    """ "No bedrooms" reads as a studio, and `price_gbp` as nothing a guest would say."""
+    columns = tuple(sorted(_NULLABLE_COLUMNS))
+    text = flat("\n".join(steps(run(attempts=(attempt(null_excluding_columns=columns),)))))
 
-    assert "after the scan" not in text
-    assert "fan-out" not in text
-    assert "excludes" not in text
+    said = text.split("do not state their ")[1]
+    assert said.count(",") == len(columns) - 2
+    assert said.endswith("rating"), said
+    assert "_" not in said
 
 
-def test_an_attempt_that_searched_other_filters_than_parse_shows_them() -> None:
-    relaxed = attempt(filters=FILTERS.model_copy(update={"max_price": 185.0}))
-    text = render_trace(run(attempts=(attempt(), relaxed)), NAMES)
+def test_a_clean_search_states_no_caveats() -> None:
+    clean = attempt(null_excluding_columns=(), branches=())
+    assert len(steps(run(attempts=(clean,)))) == 1
 
-    assert line_starting(text, "Attempt 2:")
-    flat = " ".join(text.split())
-    assert flat.count("searched ") == 1
+
+def test_a_search_that_missed_listings_a_count_found_says_so() -> None:
+    """Otherwise "2 matches" and then "0 listings" reads as a mistake in the trace."""
+    short = attempt(rows=0, limit=20, branches=())
+    result = run(candidates=(), attempts=(short,), tool_calls=(count_call(2), search_call(short)))
+
     assert (
-        "searched neighbourhoods=[Hackney, Islington], room_types=[Entire home/apt], "
-        "max_price=£185, min_accommodates=2" in flat
+        "2 listings match by exact count, but this search returned 0: the index is approximate"
+        in flat("\n".join(steps(result)))
     )
+
+
+@pytest.mark.parametrize(
+    ("rows", "count", "counted"),
+    [
+        (2, 2, {}),
+        # A search stops at its limit, however many match.
+        (20, 900, {}),
+        # A count of other filters says nothing about this search.
+        (0, 9, {"max_price": 185}),
+    ],
+    ids=["all of them", "a full search", "another filter set"],
+)
+def test_a_search_that_missed_nothing_is_not_said_to_have(
+    rows: int, count: int, counted: dict[str, Any]
+) -> None:
+    made = attempt(rows=rows, limit=20, branches=())
+    result = run(attempts=(made,), tool_calls=(count_call(count, **counted), search_call(made)))
+
+    assert "exact count" not in render_trace(result, NAMES)
+
+
+# --- The trace: what the fixed path loosened ---------------------------------------------
+
+
+def fixed_run(**fields: Any) -> RunResult:
+    return run(**{"mode": "fixed", "explanation": "Found 3 listings in 2 searches.", **fields})
+
+
+def test_a_loosened_filter_is_shown_before_the_search_that_used_it() -> None:
+    result = fixed_run(
+        attempts=(attempt(rows=2), attempt(filters=LOOSER, rows=9)),
+        relaxations=(RAISED,),
+        unmet_filters=("max_price",),
+    )
+
+    listed = steps(result)
+    loosened = next(i for i, line in enumerate(listed) if "loosened: raised max_price" in line)
+    searches = [i for i, line in enumerate(listed) if "search_listings" in line]
+    assert searches[0] < loosened < searches[1]
+    assert "chosen next" not in "\n".join(listed)
+
+
+def test_a_relaxation_no_search_used_is_not_shown_as_searched() -> None:
+    """Time ran out after it was chosen, although its reason still reads as done."""
+    result = fixed_run(attempts=(attempt(rows=2),), relaxations=(RAISED,), stop_reason="timeout")
+
+    text = flat("\n".join(steps(result)))
+    assert result.relaxations_searched == 0
+    assert "loosened:" not in text
+    assert (
+        "chosen next, but time ran out before a search used it: raised max_price from £150 to "
+        "£172.5" in text
+    )
+    assert [step["searched"] for step in run_to_json(result, NAMES)["relaxations"]] == [False]
+
+
+def test_only_the_last_of_several_relaxations_can_go_unused() -> None:
+    dropped = replace(
+        RAISED,
+        relaxation=DropFilter(field="room_type_ids"),
+        filters=LOOSER.model_copy(update={"room_type_ids": ()}),
+        reason="dropped room_types [Entire home/apt] (matching listings: 9 before, 12 after)",
+    )
+    result = fixed_run(
+        attempts=(attempt(rows=2), attempt(filters=LOOSER, rows=3)),
+        relaxations=(RAISED, dropped),
+        stop_reason="timeout",
+    )
+
+    text = flat("\n".join(steps(result)))
+    assert "loosened: raised max_price" in text
+    assert "before a search used it: dropped room_types" in text
+    assert [step["searched"] for step in run_to_json(result, NAMES)["relaxations"]] == [True, False]
+
+
+# --- The trace: how it ended ----------------------------------------------------------------
+
+AGENT_STOPS: dict[RunStopReason, str] = {
+    "finished": "the agent decided it was done",
+    "tool_budget": "the agent had used all 1 tool call it may make",
+    "search_budget": "the agent had used all 1 search it may make",
+    "cost_ceiling": "the query had reached the most it may cost",
+    "timeout": "the time allowed for one query ran out",
+    "error": "the agent's last answer could not be used: refused, empty or cut short",
+}
+
+
+@pytest.mark.parametrize("reason", get_args(RunStopReason))
+def test_why_the_agent_stopped_is_said_in_words_beside_the_reason_s_name(
+    reason: RunStopReason,
+) -> None:
+    text = render_trace(run(stop_reason=reason), NAMES)
+
+    assert line_starting(text, "Stopped:") == f"Stopped:     {AGENT_STOPS[reason]} ({reason})"
+
+
+@pytest.mark.parametrize(
+    ("fields", "words"),
+    [
+        (
+            {"stop_reason": "finished", "attempts": (attempt(rows=5),)},
+            "the last search found enough",
+        ),
+        (
+            # With nothing to loosen either, which is not why it stopped.
+            {
+                "stop_reason": "finished",
+                "attempts": (attempt(filters=Filters(min_accommodates=2), rows=20, limit=20),),
+            },
+            "the last search found enough, meaning 5 or more (finished)",
+        ),
+        (
+            {"stop_reason": "finished", "attempts": (attempt(rows=4),)},
+            "the last search found fewer than 5, and nothing was left that the rules may loosen",
+        ),
+        (
+            # Enough is what this run was configured to call it.
+            {"stop_reason": "finished", "attempts": (attempt(rows=8),), "thin_threshold": 8},
+            "the last search found enough, meaning 8 or more (finished)",
+        ),
+        (
+            # A search that filled its limit is enough, however few that is.
+            {"stop_reason": "finished", "attempts": (attempt(rows=3, limit=3),)},
+            "the last search found enough, meaning 3 or more (finished)",
+        ),
+        (
+            {"stop_reason": "search_budget", "relaxations": (RAISED,)},
+            "the last search found fewer than 5, and the rules had loosened filters 1 time, the "
+            "most they may",
+        ),
+        (
+            {"stop_reason": "search_budget"},
+            "the search found fewer than 5, and loosening filters was turned off",
+        ),
+        ({"stop_reason": "timeout"}, "the time allowed for one query ran out"),
+    ],
+)
+def test_why_the_fixed_path_stopped_is_said_in_words(fields: dict[str, Any], words: str) -> None:
+    assert f"Stopped: {words}" in flat(render_trace(fixed_run(**fields), NAMES))
+
+
+def test_the_closing_explanation_is_shown_as_whoever_wrote_it() -> None:
+    assert line_starting(render_trace(run(), NAMES), "Agent says:") == f"Agent says:  {EXPLANATION}"
+    assert line_starting(render_trace(fixed_run(), NAMES), "In short:") == (
+        "In short:    Found 3 listings in 2 searches."
+    )
+
+
+@pytest.mark.parametrize("mode", get_args(SearchMode))
+def test_the_explanation_is_never_in_a_redacted_trace(mode: SearchMode) -> None:
+    text = render_trace(run(mode=mode, explanation="Sarah's flat suits."), NAMES, redact=True)
+
+    assert "Sarah" not in text
+    assert REDACTED_EXPLANATION in text
+
+
+def test_a_run_a_limit_ended_has_no_words_from_the_agent_to_show() -> None:
+    text = render_trace(run(stop_reason="tool_budget", explanation=None), NAMES)
+
+    assert "Agent says:" not in text
+    assert "None" not in text
+
+
+@pytest.mark.parametrize("mode", get_args(SearchMode))
+@pytest.mark.parametrize("reason", get_args(RunStopReason))
+def test_filters_the_listings_may_not_meet_are_shown_however_the_run_ended(
+    reason: RunStopReason, mode: SearchMode
+) -> None:
+    result = run(mode=mode, stop_reason=reason, unmet_filters=("room_types", "max_price"))
+
+    assert (
+        "Not met: room_types=[Entire home/apt], max_price=£150. The search loosened these, so "
+        "some listings here may not meet them" in flat(render_trace(result, NAMES))
+    )
+
+
+def test_a_run_that_kept_every_filter_says_that_too() -> None:
+    text = render_trace(run(), NAMES)
+
+    assert line_starting(text, "Filters met:") == (
+        "Filters met: every listing here meets every filter in the request"
+    )
+    assert "Not met:" not in text
+
+
+def test_with_nothing_found_every_filter_asked_for_is_listed() -> None:
+    names = ("neighbourhoods", "room_types", "max_price", "min_accommodates")
+    text = render_trace(run(candidates=(), unmet_filters=names), NAMES)
+
+    assert "Not met: neighbourhoods=[Hackney, Islington], room_types=[Entire home/apt]" in flat(
+        text
+    )
+    assert "min_accommodates=2. Nothing was found that meets the request" in flat(text)
+
+
+def test_a_request_with_no_filter_has_none_to_meet() -> None:
+    text = render_trace(run(parsed=parsed(filters=Filters())), NAMES)
+
+    assert "Not met:" not in text
+    assert "Filters met:" not in text
+
+
+# --- The trace: what was found ----------------------------------------------------------------
 
 
 def test_candidates_are_listed_closest_first_with_the_fields_a_filter_tests() -> None:
@@ -364,30 +896,23 @@ def test_candidates_are_listed_closest_first_with_the_fields_a_filter_tests() ->
     assert "£1,267/night" in text
     assert "unrated, 3 reviews" in text
     assert line_starting(text, "Results:") == "Results:     3 listings, closest first."
+    assert listed[first - 1] == "   #  Distance (lower is closer)"
 
 
 def test_only_the_first_few_candidates_are_printed() -> None:
     many = tuple(candidate(i, i / 100) for i in range(1, 31))
     text = render_trace(run(candidates=many), NAMES)
 
-    assert f"Showing {SHOWN_CANDIDATES}; --json has all." in " ".join(text.split())
+    assert f"Showing {SHOWN_CANDIDATES}; --json has all." in flat(text)
     assert f"{SHOWN_CANDIDATES:>4}   " in text
     assert f"{SHOWN_CANDIDATES + 1:>4}   " not in text
 
 
 def test_a_redacted_trace_points_at_the_redacted_json() -> None:
     many = tuple(candidate(i, i / 100) for i in range(1, 31))
-    text = " ".join(render_trace(run(candidates=many), NAMES, redact=True).split())
+    text = flat(render_trace(run(candidates=many), NAMES, redact=True))
 
     assert f"Showing {SHOWN_CANDIDATES}; --json --redact has all." in text
-
-
-def test_a_full_candidate_pool_is_not_presented_as_a_count_of_matches() -> None:
-    full = tuple(candidate(i, i / 1000) for i in range(1, 101))
-    text = " ".join(render_trace(run(candidates=full), NAMES).split())
-
-    assert "100 listings, closest first. 100 is the most one search returns" in text
-    assert "so more may match" in text
 
 
 def test_only_a_search_that_filled_its_limit_says_more_may_match() -> None:
@@ -397,41 +922,51 @@ def test_only_a_search_that_filled_its_limit_says_more_may_match() -> None:
 
     def results(*rows: int) -> str:
         attempts = tuple(attempt(rows=found, limit=20) for found in rows)
-        return render_trace(run(candidates=gathered, attempts=attempts), NAMES)
+        return flat(render_trace(run(candidates=gathered, attempts=attempts), NAMES))
 
     assert "25 listings, closest first. Showing 10" in results(13, 12)
     for full in (results(12, 20), results(20, 12)):
-        assert "25 listings, closest first. 20 is the most one search returns" in full
+        assert "A search stopped at its limit of 20, so more may match." in full
+        assert "20 listings (limit)" in full
 
 
-def test_searches_for_different_things_are_not_called_closest_first() -> None:
-    text = render_trace(
-        run(attempts=(attempt(rows=3), attempt(rows=3, semantic_query="flat by a park"))), NAMES
+@pytest.mark.parametrize("last", [3, 0], ids=["the last search found some", "it found none"])
+def test_searches_for_different_things_are_not_called_closest_first(last: int) -> None:
+    """Nor said to start with the last search's, which may have found nothing."""
+    attempts = (attempt(rows=3), attempt(rows=last, semantic_query="flat by a park"))
+    text = render_trace(run(attempts=attempts), NAMES)
+
+    assert line_starting(text, "Results:") == (
+        "Results:     3 listings, the most recently found first."
     )
-
-    assert line_starting(text, "Results:") == "Results:     3 listings, the latest search's first."
 
 
 def test_no_match_is_reported_as_a_result() -> None:
     text = render_trace(run(candidates=(), attempts=(attempt(rows=0),)), NAMES)
 
-    assert line_starting(text, "Results:") == "Results:     the search returned no listings"
+    assert line_starting(text, "Results:") == "Results:     none: no search returned a listing"
 
 
 def test_no_match_after_a_post_filter_says_more_may_exist() -> None:
     post_filtered = attempt(rows=0, post_filter_columns=("has_gym",))
-    text = " ".join(render_trace(run(candidates=(), attempts=(post_filtered,)), NAMES).split())
+    text = flat(render_trace(run(candidates=(), attempts=(post_filtered,)), NAMES))
 
-    assert "returned no listings. Some conditions were checked after the scan" in text
+    assert "no search returned a listing. Some conditions were checked after the scan" in text
 
 
 def test_a_long_name_is_cut_with_an_ellipsis_and_every_line_fits() -> None:
     long_name = "An extraordinarily long listing title " * 4
     asks = (UnsupportedConstraint(constraint="x " * 80, reason="a very long reason"),)
+    everything = Filters(**dict.fromkeys(("max_price", "min_price"), 9), min_bedrooms=3)
     text = render_trace(
         run(
             candidates=(candidate(1, 0.5, name=long_name, neighbourhood="Kensington and Chelsea"),),
             parsed=parsed(unsupported_constraints=asks),
+            attempts=(
+                attempt(filters=everything, semantic_query="a long way of saying it " * 9),
+                attempt(cold=True, fanout_capped=True, post_filter_columns=("bedrooms",) * 9),
+            ),
+            relaxations=(RAISED,),
         ),
         NAMES,
     )
@@ -458,11 +993,17 @@ def test_a_wrapped_detail_line_never_splits_a_neighbourhood_name() -> None:
     )
 
 
-def test_control_characters_in_a_listing_name_never_reach_the_terminal() -> None:
+def test_control_characters_never_reach_the_terminal() -> None:
     hostile = candidate(1, 0.5, name="Cosy flat\x1b]0;pwned\x07\x1b[2J by the park")
     asks = (UnsupportedConstraint(constraint="a\x1b[31m red\x1b[0m door", reason="no filter"),)
     text = render_trace(
-        run(candidates=(hostile,), parsed=parsed(unsupported_constraints=asks)), NAMES
+        run(
+            candidates=(hostile,),
+            parsed=parsed(unsupported_constraints=asks),
+            explanation="All\x1b[2J done",
+            attempts=(attempt(semantic_query="by\x1b[2J a park"),),
+        ),
+        NAMES,
     )
 
     assert "\x1b" not in text
@@ -472,30 +1013,123 @@ def test_control_characters_in_a_listing_name_never_reach_the_terminal() -> None
 
 
 def test_bidirectional_overrides_cannot_reorder_a_line() -> None:
-    reversed_name = candidate(1, 0.5, name="Cosy flat \u202e0001£ ylthgin\u202c by the park")
+    reversed_name = candidate(1, 0.5, name="Cosy flat ‮0001£ ylthgin‬ by the park")
     text = render_trace(run(candidates=(reversed_name,)), NAMES)
 
-    assert not set(text) & {"\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\u2066", "\u2069"}
+    assert not set(text) & {"‪", "‫", "‬", "‭", "‮", "⁦", "⁩"}
     assert "Cosy flat 0001£ ylthgin by the park" in text
 
 
-def test_the_totals_line_says_how_long_and_what_it_cost() -> None:
-    cached = usage(Usage(input_tokens=1412, output_tokens=96, cache_read_tokens=1300))
-    text = render_trace(run(usage=cached), NAMES)
-    totals = lines_of(text)[-1]
+# --- The trace: what it took ------------------------------------------------------------------
 
-    assert totals.startswith("Took 1.2 s: parse 840 ms in 1 call, search 62 ms. ")
-    assert "1,412 input + 96 output tokens (1,300 read from cache)" in totals
-    assert re.search(r"\$0\.\d{4}$", totals)
+#: A parse read from the cache, at Haiku 5.5's prices: $0.0000838.
+CACHED_PARSE = Usage(input_tokens=24, output_tokens=128, cache_read_tokens=1736)
+#: The agent's first turn, which writes its own prefix, and its second, which reads it.
+FIRST_TURN = Usage(input_tokens=300, output_tokens=200, cache_write_tokens=4000)
+SECOND_TURN = Usage(input_tokens=700, output_tokens=100, cache_read_tokens=4000)
+
+
+def test_what_parse_cost_is_split_from_what_the_agent_cost() -> None:
+    spent = usage(CACHED_PARSE, agent=(FIRST_TURN, SECOND_TURN))
+    text = render_trace(run(usage=spent), NAMES)
+
+    assert line_starting(text, "Cost:") == (
+        "Cost:        $0.00087 for 3 model calls: 1 to parse ($0.00008), 2 by the agent ($0.00079)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("parse", "agent"),
+    # Tokens of output at $0.50 a million: each pair rounds, one by one, to a sum a
+    # unit away from its total.
+    [(168, 1008), (248, 2248), (172, 988), (1, 9)],
+)
+def test_the_parts_of_a_bill_add_up_to_its_total(parse: int, agent: int) -> None:
+    spent = usage(Usage(output_tokens=parse), agent=(Usage(output_tokens=agent),))
+
+    total, *parts = (
+        Decimal(found) for found in re.findall(r"\$(\d\.\d{5})", describe_spend(spent))
+    )
+
+    assert len(parts) == 2
+    assert sum(parts) == total
+    assert total == Decimal(f"{spent.total_cost_usd:.5f}")
+
+
+@pytest.mark.parametrize(
+    ("parse", "agent"),
+    # Totals halfway between two units, where the same calls added up in another order
+    # land a hair to the other side and round the other way.
+    [(177, (2633, 1060)), (1083, (265, 2744, 1698)), (1194, (1470, 242, 2718, 472, 2314))],
+)
+def test_the_parts_add_up_whatever_order_the_calls_are_summed_in(
+    parse: int, agent: tuple[int, ...]
+) -> None:
+    turns = tuple(Usage(output_tokens=turn) for turn in agent)
+
+    total, *parts = (
+        Decimal(found)
+        for found in re.findall(
+            r"\$(\d\.\d{5})", describe_spend(usage(Usage(output_tokens=parse), agent=turns))
+        )
+    )
+
+    assert sum(parts) == total
+
+
+def test_a_limit_is_shown_as_it_was_set() -> None:
+    shown = [dollar_limit(limit) for limit in (0.1, 5.0, 0.004, 0.0125, 0.0000001)]
+
+    assert shown == ["$0.10", "$5.00", "$0.004", "$0.0125", "$0.0000001"]
+
+
+def test_a_run_with_one_kind_of_call_does_not_repeat_the_total() -> None:
+    assert describe_spend(usage(CACHED_PARSE)) == "$0.00008 for 1 model call, to parse"
+    assert describe_spend(usage()) == "$0.00000 for 0 model calls"
+
+
+def test_every_kind_of_token_is_counted_cache_writes_included() -> None:
+    spent = usage(CACHED_PARSE, agent=(FIRST_TURN, SECOND_TURN))
+
+    assert line_starting(render_trace(run(usage=spent), NAMES), "Tokens:") == (
+        "Tokens:      1,024 input, 4,000 written to the cache, 5,736 read from the cache, "
+        "428 output"
+    )
+    uncached = usage(Usage(input_tokens=1412, output_tokens=96))
+    assert line_starting(render_trace(run(usage=uncached), NAMES), "Tokens:") == (
+        "Tokens:      1,412 input, 96 output"
+    )
+
+
+def test_the_time_is_split_between_parsing_the_tools_and_the_rest() -> None:
+    result = run(
+        attempts=(attempt(), attempt()),
+        tool_calls=(count_call(1), search_call(attempt()), search_call(attempt())),
+        elapsed_ms=6100.0,
+    )
+
+    assert flat(render_trace(result, NAMES)).count(
+        "Took: 6.1 s: parse 840 ms, 3 tool calls 138 ms (2 of them searches), and the rest "
+        "waiting for the agent to choose"
+    )
+    assert "waiting" not in render_trace(replace(result, mode="fixed"), NAMES)
+
+
+def test_an_agent_run_that_ran_out_of_time_reports_its_cost_as_a_floor() -> None:
+    """A model call cut off by the clock may have been billed, and never came back to say."""
+    late = run(stop_reason="timeout", explanation=None)
+
+    assert line_starting(render_trace(late, NAMES), "Cost:").startswith("Cost:        at least $")
+    for exact in (run(), replace(late, mode="fixed")):
+        assert "at least" not in line_starting(render_trace(exact, NAMES), "Cost:")
 
 
 def test_startup_is_reported_apart_from_the_run() -> None:
     text = render_trace(run(), NAMES, startup_ms=6900.0)
 
-    assert lines_of(text)[-2].startswith("Took 1.2 s:")
+    assert line_starting(text, "Took:").startswith("Took:        1.2 s:")
     assert lines_of(text)[-1] == (
-        "Startup 6.9 s before that: the embedding model and the connection pool, loaded once "
-        "per process."
+        "Startup:     6.9 s before that, loading the embedding model and connecting to the database"
     )
     assert "Startup" not in render_trace(run(), NAMES)
 
@@ -511,11 +1145,15 @@ TOP_LEVEL_KEYS = [
     "scout_version",
     "redacted",
     "query",
+    "mode",
     "parse",
     "attempts",
     "candidates",
     "tool_calls",
+    "relaxations",
     "stop_reason",
+    "explanation",
+    "unmet_filters",
     "usage",
     "elapsed_ms",
 ]
@@ -671,14 +1309,32 @@ def test_usage_carries_each_call_and_the_totals() -> None:
     assert block["cost_usd"] > 0
 
 
-def test_the_loop_fields_are_present_before_any_loop_sets_them() -> None:
-    document = run_to_json(run(), NAMES)
+def test_how_the_run_went_is_carried_whichever_mode_it_was() -> None:
+    agent = run_to_json(run(unmet_filters=("max_price",)), NAMES)
+    fixed = run_to_json(fixed_run(stop_reason="search_budget"), NAMES)
 
-    assert document["tool_calls"] == []
-    assert document["stop_reason"] is None
+    assert (agent["mode"], agent["stop_reason"]) == ("agent", "finished")
+    assert agent["explanation"] == EXPLANATION
+    assert agent["unmet_filters"] == ["max_price"]
+    assert agent["relaxations"] == []
+    assert (fixed["mode"], fixed["stop_reason"]) == ("fixed", "search_budget")
 
 
-def test_a_tool_call_and_a_stop_reason_serialize_when_a_loop_sets_them() -> None:
+def test_a_relaxation_carries_the_filters_it_gave_and_whether_they_were_searched() -> None:
+    result = fixed_run(attempts=(attempt(), attempt(filters=LOOSER)), relaxations=(RAISED,))
+
+    assert run_to_json(result, NAMES)["relaxations"] == [
+        {
+            "reason": RAISED.reason,
+            "filters": filters_to_json(LOOSER, NAMES),
+            "matches_before": 2,
+            "matches_after": 9,
+            "searched": True,
+        }
+    ]
+
+
+def test_a_tool_call_that_ran_and_one_that_was_refused_serialize_alike() -> None:
     document = run_to_json(run(tool_calls=TOOL_CALLS, stop_reason="tool_budget"), NAMES)
 
     assert document["tool_calls"] == [
@@ -705,7 +1361,7 @@ def test_a_tool_call_and_a_stop_reason_serialize_when_a_loop_sets_them() -> None
 
 
 def test_the_document_survives_a_round_trip_through_json() -> None:
-    document = run_to_json(run(tool_calls=TOOL_CALLS), NAMES)
+    document = run_to_json(run(tool_calls=TOOL_CALLS, relaxations=(RAISED,)), NAMES)
 
     assert json.loads(json.dumps(document)) == document
 
@@ -713,50 +1369,10 @@ def test_the_document_survives_a_round_trip_through_json() -> None:
 # --- The documented example and the code agree -----------------------------------
 
 
-def documented_example() -> dict[str, Any]:
-    """The JSON example under "The `--json` shape" in docs/ARCHITECTURE.md."""
-    text = ARCHITECTURE.read_text(encoding="utf-8")
-    section = text[text.index("#### The `--json` shape") :]
-    block = re.search(r"```json\n(.*?)\n```", section, re.DOTALL)
-    assert block, "docs/ARCHITECTURE.md has no JSON example under the --json shape"
-    example: dict[str, Any] = json.loads(block.group(1))
-    return example
-
-
-def key_differences(documented: Any, emitted: Any, path: str = "$") -> list[str]:
-    """Every place the two documents disagree on keys, at any depth.
-
-    Values are not compared -- the example is illustrative -- but wherever
-    both sides have an object, they must have the same keys in the same order,
-    and wherever both have a non-empty list, its first elements must agree.
-    """
-    if isinstance(documented, dict) and isinstance(emitted, dict):
-        if list(documented) != list(emitted):
-            return [f"{path}: documented {list(documented)}, emitted {list(emitted)}"]
-        return [
-            difference
-            for key in documented
-            for difference in key_differences(documented[key], emitted[key], f"{path}.{key}")
-        ]
-    if isinstance(documented, list) and isinstance(emitted, list) and documented and emitted:
-        return key_differences(documented[0], emitted[0], f"{path}[0]")
-    return []
-
-
 def test_the_documented_example_has_exactly_the_keys_the_code_emits() -> None:
     emitted = run_to_json(run(), NAMES)
 
     assert key_differences(documented_example(), emitted) == []
-
-
-def documented_tool_calls() -> list[dict[str, Any]]:
-    """The two calls under "One tool call" in docs/ARCHITECTURE.md."""
-    text = ARCHITECTURE.read_text(encoding="utf-8")
-    section = text[text.index("##### One tool call") :]
-    block = re.search(r"```json\n(.*?)\n```", section, re.DOTALL)
-    assert block, "docs/ARCHITECTURE.md has no JSON example of a tool call"
-    calls: list[dict[str, Any]] = json.loads(block.group(1))
-    return calls
 
 
 def test_the_documented_tool_calls_have_exactly_the_keys_the_code_emits() -> None:
@@ -769,6 +1385,12 @@ def test_the_documented_tool_calls_have_exactly_the_keys_the_code_emits() -> Non
     assert (ran["error"], refused["arguments"], refused["result"]) == (None, None, None)
 
 
+def test_the_documented_relaxation_has_exactly_the_keys_the_code_emits() -> None:
+    result = fixed_run(attempts=(attempt(), attempt(filters=LOOSER)), relaxations=(RAISED,))
+
+    assert list(documented_relaxation()) == list(run_to_json(result, NAMES)["relaxations"][0])
+
+
 def test_the_key_comparison_catches_a_drift() -> None:
     emitted = run_to_json(run(), NAMES)
     drifted = json.loads(json.dumps(emitted))
@@ -779,6 +1401,86 @@ def test_the_key_comparison_catches_a_drift() -> None:
 
     assert any(d.startswith("$.parse.filters:") for d in differences)
     assert any(d.startswith("$.attempts[0].branches[0]:") for d in differences)
+
+
+def documented_run() -> RunResult:
+    """The invented run whose trace `docs/ARCHITECTURE.md` shows."""
+    asked = Filters(
+        neighbourhood_ids=(HACKNEY,),
+        room_type_ids=(ENTIRE_HOME,),
+        max_price=90,
+        min_accommodates=2,
+        min_rating=4.8,
+    )
+    raised = asked.model_copy(update={"max_price": 115.0})
+    search = attempt(
+        filters=raised,
+        branches=(),
+        limit=5,
+        rows=5,
+        cold=True,
+        latency_ms=335.0,
+        null_excluding_columns=("price_gbp", "rating"),
+    )
+    without_price = tool_arguments(asked.model_copy(update={"max_price": None}), NAMES)
+    prices = {"matches": 412, "non_null": 396, "min": 41.0, "median": 128.0, "max": 640.0}
+    found = (
+        ("Bright flat by the park", 0.592, 97.0, 4.9, 62),
+        ("Top floor flat with a view", 0.604, 112.0, 4.86, 41),
+        ("Garden flat on a quiet street", 0.611, 88.0, 4.95, 19),
+        ("Small flat near the canal", 0.623, 104.0, 4.81, 133),
+        ("Converted workshop, one bedroom", 0.64, 115.0, 5.0, 4),
+    )
+    return RunResult(
+        query="quiet flat for two in Hackney under 90 a night, rated 4.8, with wifi",
+        mode="agent",
+        parsed=parsed(filters=asked, ungrounded=()),
+        candidates=tuple(
+            candidate(
+                number,
+                distance,
+                name=name,
+                price_gbp=price,
+                rating=rating,
+                number_of_reviews=reviews,
+            )
+            for number, (name, distance, price, rating, reviews) in enumerate(found, start=1)
+        ),
+        attempts=(search,),
+        tool_calls=(
+            tool_call("count_matches", tool_arguments(asked, NAMES), {"count": 2}, latency_ms=71.0),
+            tool_call("field_stats", {**without_price, "field": "price"}, prices, latency_ms=44.0),
+            tool_call(
+                "count_matches", tool_arguments(raised, NAMES), {"count": 14}, latency_ms=41.0
+            ),
+            search_call(search),
+        ),
+        relaxations=(),
+        stop_reason="finished",
+        explanation=(
+            "Only two places matched under £90, and half of the well rated flats in Hackney cost "
+            "more than £128, so I raised the ceiling to £115. Scout cannot filter on wifi."
+        ),
+        unmet_filters=("max_price",),
+        thin_threshold=5,
+        usage=usage(
+            Usage(input_tokens=30, output_tokens=162, cache_read_tokens=4600),
+            agent=(
+                Usage(input_tokens=420, output_tokens=310, cache_write_tokens=4300),
+                Usage(input_tokens=790, output_tokens=240, cache_read_tokens=4300),
+                Usage(input_tokens=1130, output_tokens=180, cache_read_tokens=4300),
+                Usage(input_tokens=1380, output_tokens=210, cache_read_tokens=4300),
+                Usage(input_tokens=2370, output_tokens=208, cache_read_tokens=4300),
+            ),
+        ),
+        parse_ms=1400.0,
+        elapsed_ms=9800.0,
+    )
+
+
+def test_the_documented_trace_is_what_the_code_prints() -> None:
+    """Drawn by hand, it kept old wording, and a cost its own tokens did not add up to."""
+    assert documented_trace() == render_trace(documented_run(), NAMES, startup_ms=5800.0)
 
 
 def test_the_documented_example_states_the_current_schema_version() -> None:

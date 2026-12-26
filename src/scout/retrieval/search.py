@@ -1,11 +1,9 @@
 """Filtered vector search: one filter set and one sentence in, ranked listings out.
 
-This is the retrieval path both modes run on. The Retrieve node calls it with
-Parse's output, and the agent's `search_listings` tool must call it with the
-model's arguments rather than reimplement it, so fan-out, merging and
-`ef_search` are handled here once. It lives in the retrieval layer rather than
-beside the node because the tools layer may depend on retrieval but never on
-the graph.
+This is the retrieval path both modes run on, each through the `search_listings`
+tool, so fan-out, merging and `ef_search` are handled here once. It lives in the
+retrieval layer because the tools layer may depend on retrieval but never on the
+graph.
 
 One search is one **attempt**:
 

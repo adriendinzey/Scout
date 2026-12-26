@@ -216,13 +216,18 @@ refused, only the kind of mistake and which fields were at fault -- never the
 rejected values, nor the error's text, which can quote them. Of what a tool
 returned, the record keeps counts and measurements only. A test in
 `tests/unit/test_privacy_audit.py` runs an agent that reads a title and then
-tries to pass it on. The agent's closing explanation is its own words too, and
-is not in the JSON or the trace today. The plain trace cannot fail closed the same
-way, because it is drawn by code rather than built from the allowlist. With
-`--redact` it leaves out listing names and a `near` filter's point, and it
-prints no ids either way. A test renders it for a run carrying a title with a
-host's name, a search around a listing's point and a tool call by listing id, so
-a section that prints any of them without honouring `--redact` fails. **Errors
+tries to pass it on. **The agent's closing explanation is its own words too**, and
+nothing checks them, so `--redact` leaves it out of the JSON and of the trace. It
+does the same in fixed mode, where code writes the explanation and it could not
+quote a listing, so that there is one rule to remember and to test. The plain trace
+cannot fail closed the same way, because it is drawn by code rather than built from
+the allowlist. With `--redact` it leaves out listing names, the search text the
+agent wrote, the explanation and a `near` filter's point, and it prints no ids
+either way: a listing the agent opened is named by its place in the results. A test
+renders it, in both modes, for a run carrying a title with a host's name, a search
+in the agent's words around a listing's point, an explanation that names the host
+and a tool call by listing id, so a section that prints any of them without
+honouring `--redact` fails. **Errors
 and logs fail closed too.** Under `--redact`, an error on stderr names only the
 step that failed and the error's type, never its text, because the text can
 quote the query, the search text or a value the database rejected. That holds
@@ -304,25 +309,33 @@ See `docs/ARCHITECTURE.md` § Schema for the full table definitions. In summary:
 
 ### Data that leaves the machine
 
-Three paths, all deliberate:
+Two paths, both deliberate:
 
 1. **The Anthropic API.** The query, the grounding block, tool definitions, and
    tool results — which include listing fields and scrubbed review excerpts — are
    sent to Claude. That is inherent to the product.
-2. **LangSmith, only if `LANGSMITH_API_KEY` is set.** Optional in the strict
-   sense: unset, nothing is imported and nothing is sent. When it is set, it
-   receives the same scrubbed, truncated summaries the local trace holds — never
-   more. It is a convenience view, never the record a published number is drawn
-   from.
-3. **What a person pastes into a public issue or PR.** The bug-report template
+2. **What a person pastes into a public issue or PR.** The bug-report template
    asks for `scout ask --json`, and the PR template for verification output.
-   Both ask for it to be run with `--redact`, which leaves out listing names and
-   listing ids (§ 4). What remains can still be matched against the public
+   Both ask for it to be run with `--redact`, which leaves out listing names,
+   listing ids and what the agent wrote after reading them (§ 4). What remains can still be matched against the public
    Inside Airbnb data. It is manual, and only ever sent by the person posting
    it.
 
-Nothing else sends data anywhere. Scout does not fetch from Inside Airbnb at
-runtime, and it has no telemetry.
+**LangSmith receives nothing today.** LangGraph can send it a run's whole state by
+itself, which would be listing titles, ids, coordinates and the agent's words, none
+of them scrubbed. It does so whenever the environment has `LANGSMITH_TRACING=true`
+(or one of that variable's older names) and a key, which somebody may have set for
+another project. So `run_query`, the only place a graph is run, turns that off
+whatever the environment says. It also deletes `LANGCHAIN_TRACING` and
+`LANGCHAIN_HANDLER` from the process's environment for good, because LangChain refuses
+to run with either set and tracing off. An optional export is planned. It will send only the
+scrubbed, truncated summaries the run store holds, and only if `LANGSMITH_API_KEY`
+is set for Scout.
+
+Nothing else sends data anywhere. Loading the embedding model can contact the
+Hugging Face Hub to fetch it or to check for a newer copy, and that request carries
+no query and no listing. Scout does not fetch from Inside Airbnb at runtime, and it
+has no telemetry.
 
 ## 6. Enforcement
 
@@ -381,6 +394,11 @@ with no Postgres, alongside the schema-level check below, which needs one.
   building the JSON and redacting it. None of it may reach stderr, and neither
   may a log line, a warning, or the text of an exception in a background thread
   or one Python ignored (`tests/unit/test_cli_ask.py`).
+- **No run is uploaded by the graph library.** With each variable that asks for it
+  set, and a client that records what it is given, a run in either mode uploads
+  nothing. The same graph run without the guard uploads the titles, ids and
+  coordinates, so the test would notice the guard going. Nothing but `run_query`
+  runs a graph (`tests/unit/test_privacy_audit.py`).
 - **The name scrubber removes names from real-shaped review text** before it
   is embedded (`tests/unit/test_scrubber.py`), a name written into a review
   never reaches a stored document (`tests/unit/test_privacy_audit.py` and

@@ -212,7 +212,7 @@ Notable changes to Scout. Format loosely follows
   at 180.8 MiB, on 8 CPU cores.
 - `SCOUT_EF_SEARCH` is capped at 1000, the most `hnsw.ef_search` accepts, since
   the pgvector baseline is queried at the same value as Brindle.
-- The search path both modes run on, and the Retrieve node over it. A search
+- The search path both modes run on. A search
   embeds the semantic query with the corpus's encoder and checks the vector the
   way every stored one was checked, runs one statement per disjunction branch
   in sequence on one pooled connection, merges by distance with ties broken on
@@ -241,12 +241,12 @@ Notable changes to Scout. Format loosely follows
   took 227, 249 and 284 ms in the database and its warm repeat 7 ms; and a
   disjunction past the fan-out cap, which is filtered after the scan by
   design, returned 11 of the 100 rows asked for while 5,276 listings match.
-- `scout ask`, over a hand-written LangGraph `StateGraph` (`START → parse →
-  retrieve → END`) with no prebuilt agent helper, which a unit test enforces.
+- `scout ask`, over a hand-written LangGraph `StateGraph` with no prebuilt agent
+  helper, which a unit test enforces. It first parsed a request and searched once;
+  the two modes described below replaced that.
   The backend, vocabulary, search path and settings reach the nodes as the
   run's context rather than as state, and each run is priced into its own usage
-  accumulator. The state already carries `tool_calls` and `stop_reason` for the
-  agent loop to fill. The trace says what Parse understood, what it could not
+  accumulator. The trace says what Parse understood, what it could not
   express, each search's branches, rows and latency, and every way a result is
   weaker than it looks: a condition checked after the scan, a capped fan-out,
   listings excluded for a missing value, and a full candidate pool. The model
@@ -257,7 +257,7 @@ Notable changes to Scout. Format loosely follows
   are left out. The command exits 0 when a run completes, including an empty
   one. It exits 1 when the run cannot complete, with the reason and anything
   already spent at the API on stderr and nothing on stdout. It exits 2 for a
-  blank query, or for a mode or flag whose milestone has not landed. A run that
+  blank query, or for a flag whose milestone has not landed. A run that
   could not finish is refused before anything loads or is billed: the default
   fake backend, a missing API key, or a parse model with no published rate.
 
@@ -336,11 +336,10 @@ Notable changes to Scout. Format loosely follows
   meet. A failing API or database raises instead, unless it timed out with the
   query's time about used up. Tool calls are recorded in one
   shape for both search modes: validated arguments, results as numbers, and the
-  kind of any mistake, never its text. It is tested with a scripted model.
-  `scout ask` does not run it yet, and it has never called the real one.
-- The hardcoded baseline the agent will be measured against, built and tested but
-  not yet reachable from `scout ask`: `--mode fixed` and `--no-relax` still exit
-  2. It searches, and while a search returns fewer than
+  kind of any mistake, never its text. It is tested with a scripted model, and
+  has run once on the real one, where its closing summary was partly wrong (README,
+  "The first real run").
+- The hardcoded baseline the agent will be measured against. It searches, and while a search returns fewer than
   `SCOUT_THIN_RESULT_THRESHOLD` listings it counts what each permitted
   relaxation would match, applies the one that opens up the most, and searches
   again, at most `SCOUT_MAX_RELAXATIONS` times. The relaxations are a closed set
@@ -352,6 +351,25 @@ Notable changes to Scout. Format loosely follows
   agent's clock, and is recorded the same way. However a run ends it hands on
   every listing found, why it stopped, and which of the request's filters those
   listings may not meet.
+
+- **Both search modes behind `scout ask`.** The agent is the default. `--mode`, or
+  `SCOUT_MODE`, chooses between it and the hardcoded baseline, and `--no-relax`
+  narrows the baseline to a single search. Asked for in agent mode, `--no-relax` is
+  refused before anything loads. The graph that parsed a request and searched once
+  is gone. The trace now lists every tool call with what it changed from the
+  request, what came back and how long it took. It says why the run stopped in plain
+  words, which of the request's filters the listings may not meet, what Parse and the
+  agent each cost, and when a search returned fewer listings than a count of the same
+  filters had found. `--json` gains `mode`, `relaxations`, `explanation` and
+  `unmet_filters` under the same `schema_version`, and `--redact` leaves the
+  explanation out. A graph that takes more steps than its settings can need is an
+  error, not a short result.
+- **LangGraph's own uploads to LangSmith are off for every run**, whatever the
+  environment says. With `LANGSMITH_TRACING=true` and a key set for some other
+  project, it would have sent listing titles, ids, coordinates and the agent's words
+  there unscrubbed.
+- `scout graph --mermaid`, which prints either mode's diagram from the compiled
+  graph. The README carries both, and a test fails when they go stale.
 
 - `scripts/measure_index.py`, which measures what the Brindle index costs to search
   on the real data: cold and warm latency reported apart, the private memory each
