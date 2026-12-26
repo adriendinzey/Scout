@@ -34,10 +34,10 @@ What to return
 - One recommendation for each listing you choose, the best one first. Always recommend at \
 least one, and never more than three. Recommend fewer if the others do not suit the guest.
 - evidence comes first: one to four passages, all from documents about that one listing. \
-For each, give the document's id and words copied from it exactly. Copy one unbroken run \
-of at least five words, with nothing changed, left out or joined together, or one stored \
-fact whole. A passage that is not found in its document is thrown away, and a reason with \
-none left is not shown.
+For each, give the document's id and words copied from it exactly. From a review, copy one \
+unbroken run of at least five words, with nothing changed, left out or joined together. \
+Copy a stored fact as its whole line. A passage that is not found in its document is \
+thrown away, and a reason with none left is not shown.
 - reason comes next, written from that evidence: one or two short sentences, at most 40 \
 words, in plain words, spoken to the guest as "you".
 - listing is the listing's number.

@@ -481,8 +481,9 @@ in that document as one unbroken run, allowing only for what a careful copy may 
 capitals, spacing, curly or straight quotation marks, kinds of dash, and punctuation at
 either end. A review passage must have at least 12 characters, so that "great" is
 evidence of nothing. What is printed is the document's own words, out to the ends of the
-sentence, so that "quiet at all" cannot be lifted from "not quiet at all". A passage that
-fails is thrown away and counted, and a reason with none left goes with it.
+sentence, so that "quiet at all" cannot be lifted from "not quiet at all". A stored fact has
+to be copied whole, for the same reason. A passage that fails is thrown away and counted,
+and a reason with none left goes with it.
 
 The API has a citations feature that does the looking up itself, and it was tried first.
 In five real answers, four of twelve reasons came back citing nothing, and three had the

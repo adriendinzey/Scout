@@ -442,11 +442,15 @@ def test_facts_copied_together_are_each_shown_once() -> None:
         (("review 2", "So quiet at night"), "not_found"),
         (("review 1", "So quiet for work"), "not_found"),
         (("facts", "Sleeps 9 guests"), "not_found"),
-        (("facts", "1 bedro"), "too_short"),
+        (("facts", "1 bedro"), "not_found"),
         (("review 1", "So quiet"), "too_short"),
         (("review 1", "great"), "too_short"),
         (("review 1", " . "), "too_short"),
-        (("facts", "Hackney"), "too_short"),
+        (("review 2", "Lovely host."), "too_short"),
+        (("facts", " . "), "not_found"),
+        (("facts", "Hackney"), "part_of_a_fact"),
+        (("facts", "not a room in one"), "part_of_a_fact"),
+        (("facts", "Sleeps 2 guests. 1 bedroom"), "part_of_a_fact"),
     ],
 )
 def test_a_piece_of_evidence_that_is_not_where_it_says_is_dropped_and_counted(
@@ -463,6 +467,16 @@ def test_a_piece_of_evidence_that_is_not_where_it_says_is_dropped_and_counted(
     assert alone.evidence_dropped == (why,)
     assert alone.dropped == ("no_evidence",)
     assert "No reason: the one written could not be checked" in render_answer(alone)
+
+
+def test_a_fact_cannot_be_clipped_into_saying_the_opposite() -> None:
+    """Each of these is most of a fact that says no."""
+    evidence = replace(ONE_ROOM, amenities=())
+    asked = brief(evidence, filters=Filters(amenities=("Crib",)))
+    for clipped in ("the whole place", "listed among its amenities: Crib"):
+        answer = reply(pick(1, "Just what you asked for.", ("facts", clipped)), to=asked)
+        assert answer.evidence_dropped == ("part_of_a_fact",)
+        assert answer.recommendations[0].reason is None
 
 
 def test_the_name_of_a_document_may_differ_in_its_capitals() -> None:

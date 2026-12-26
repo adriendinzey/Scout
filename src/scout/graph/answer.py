@@ -371,7 +371,7 @@ def response_schema() -> dict[str, Any]:
 
 #: The fewest characters a guest's words must have to be evidence of anything. "Great" and
 #: "so quiet" are in many reviews and say nothing by themselves; "the street is quiet"
-#: does. A stored fact copied whole is enough at any length.
+#: does.
 SHORTEST_PASSAGE: Final = 12
 
 # An amount of money, with a sign or in words.
@@ -403,8 +403,10 @@ def check_piece(
     """The place in its document that a piece of evidence was copied from, or what is wrong.
 
     The words have to be in the document the piece names, as one unbroken run, allowing
-    for what :mod:`scout.graph.passages` allows. The place is then widened to whole
-    sentences, which is what a reader is shown.
+    for what :mod:`scout.graph.passages` allows. The place in a review is then widened to
+    whole sentences, which is what a reader is shown. A stored fact has to be copied
+    whole, because part of one can say the opposite: "the whole place", from "a private
+    room, not the whole place".
     """
     named = " ".join(piece.document.casefold().split())
     source = next((source for source in sources if source.id == named), None)
@@ -412,15 +414,16 @@ def check_piece(
         return "no_such_document"
     if source.listing != listing:
         return "another_listing"
+    copied, a_fact = loosened(piece.words), source.review is None
+    if not a_fact and len(copied) < SHORTEST_PASSAGE:
+        return "too_short"
     place = find(piece.words, source.text)
-    too_short = len(loosened(piece.words)) < SHORTEST_PASSAGE
     if place is None:
-        return "too_short" if too_short else "not_found"
-    a_fact = source.review is None
+        return "not_found"
     span = widened(place, source.text, LINE_END if a_fact else SENTENCE_END)
     whole = source.text[span[0] : span[1]]
-    if too_short and not (a_fact and loosened(whole) == loosened(piece.words)):
-        return "too_short"
+    if a_fact and loosened(whole) != copied:
+        return "part_of_a_fact"
     return "contact" if _CONTACT.search(whole) else Passage(source, span)
 
 

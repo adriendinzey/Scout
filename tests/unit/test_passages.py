@@ -116,3 +116,4 @@ def test_passages_come_back_in_order_and_none_of_it_twice() -> None:
     assert merged([(5, 9), (0, 9)], text) == ["One. Two."]
     assert merged([(5, 9), (0, 4)], text) == ["One. Two."]
     assert merged([(5, 9), (5, 9)], text) == ["Two."]
+    assert merged([(0, 16), (5, 9)], text) == ["One. Two. Three."]

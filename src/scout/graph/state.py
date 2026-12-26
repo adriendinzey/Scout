@@ -194,11 +194,11 @@ def _at_least_as_strict(name: str, used: Filters, asked: Filters) -> bool:
 
 
 #: Why a piece of the model's evidence was thrown away: it names a document that was not
-#: sent, or one about another listing, its words are not in that document, there are too
-#: few of them to mean anything, or the passage holds a link, an address or a phone
-#: number.
+#: sent, or one about another listing, its words are not in that document, a guest's are
+#: too few to mean anything, a stored fact's are only part of it, or the passage holds a
+#: link, an address or a phone number.
 EvidenceDropped = Literal[
-    "no_such_document", "another_listing", "not_found", "too_short", "contact"
+    "no_such_document", "another_listing", "not_found", "too_short", "part_of_a_fact", "contact"
 ]
 
 #: Why a reason was thrown away: it says nothing, none of its evidence was good, it puts
