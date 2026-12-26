@@ -62,7 +62,9 @@ def recommending(*evidence: tuple[str, str]) -> SdkTextBlock:
         "reason": "One guest found it quiet.",
         "listing": 1,
     }
-    return SdkTextBlock(type="text", text=json.dumps({"recommendations": [picked]}))
+    return SdkTextBlock(
+        type="text", text=json.dumps({"first": picked, "second": None, "third": None})
+    )
 
 
 QUIET = recommending(("listing 1 review 1", "so quiet at night"))

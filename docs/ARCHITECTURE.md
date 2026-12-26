@@ -492,10 +492,13 @@ With one, evidence is a field the model has to fill. **What neither can show is 
 evidence supports the reason.** It is printed under it so that the reader can judge.
 
 The schema is the same for every query, because one that listed a query's own documents
-would be compiled afresh and would cost the cached prefix. The API enforces its shape, the
-list of possible document ids, and at least one recommendation with at least one passage.
-It takes no upper limit on a list and does not enforce the length of a string, so the
-limit of three and the shortest passage are code's.
+would be compiled afresh and would cost the cached prefix. It has a place for a first, a
+second and a third recommendation rather than a list. As a list, four of five trial answers
+stopped after one. With places, the model has to write `null` to offer fewer than three,
+and cannot offer more. The API takes no upper limit on a list and does not enforce the
+length of a string, so the most passages and the shortest one are held to in code. Whether
+a listing has each amenity the request asked for or hinted at is printed by code as well,
+because a reason can forget to say.
 
 Every model setting defaults to Claude Haiku 5.5. Parse and the agent are built, and the
 answer is not. Haiku 5.5 thinks before it answers unless told not to. Both kinds of thinking block the API returns, `thinking` and

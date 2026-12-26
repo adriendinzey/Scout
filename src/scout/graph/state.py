@@ -239,6 +239,10 @@ class Recommendation:
     listing: RankedListing
     #: What it costs, in the terms the guest asked in. Written by code.
     price: str
+    #: Of the amenities the request asked for or hinted at, those the listing says it has
+    #: and those it does not. Said by code, because a reason can forget to.
+    listed: tuple[str, ...]
+    not_listed: tuple[str, ...]
     #: The model's words, checked. ``None`` when it wrote none, or none that could stay.
     reason: str | None
     #: What the reason rests on: guests' words, and stored facts as they were sent.

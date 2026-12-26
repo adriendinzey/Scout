@@ -321,9 +321,7 @@ class PickedListing(BaseModel):
     """One listing the model recommends.
 
     In the order the model writes them. The evidence comes before the reason, so that the
-    reason is written from it. The number comes last because the API's documentation warns
-    that an array can stop after one item when each ends in long free text, and says to
-    put a short required field after it.
+    reason is written from it.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -336,13 +334,25 @@ class PickedListing(BaseModel):
 class Reply(BaseModel):
     """The response schema: what the model is asked to return.
 
+    A place for each recommendation rather than a list of them. As a list, four of five
+    real answers stopped after one, and the API takes no upper limit on a list. Here the
+    model has to say of the second and the third that there is none, and there can be no
+    fourth.
+
     More lenient than what is asked for. An empty list of evidence costs its reason, not
     the reply, and every limit the API does not enforce is held to further down.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    recommendations: tuple[PickedListing, ...]
+    first: PickedListing
+    second: PickedListing | None = None
+    third: PickedListing | None = None
+
+    @property
+    def recommendations(self) -> tuple[PickedListing, ...]:
+        """The listings recommended, the best first."""
+        return tuple(picked for picked in (self.first, self.second, self.third) if picked)
 
 
 def response_schema() -> dict[str, Any]:
@@ -350,16 +360,17 @@ def response_schema() -> dict[str, Any]:
 
     It names every document and every number there could be rather than those of one
     query, because a schema that changed would be compiled afresh and would cost the
-    cached prefix. At least one recommendation and one piece of evidence for it are asked
-    for. At most three cannot be: the API takes no upper limit.
+    cached prefix. Every field is required, so a place left empty is written as null.
     """
     schema = Reply.model_json_schema()
     for definition in (schema, *schema["$defs"].values()):
         # Written for whoever maintains this file. The prompt instructs the model.
         definition.pop("title", None)
         definition.pop("description", None)
+        definition["required"] = list(definition["properties"])
         for field in definition["properties"].values():
             field.pop("title", None)
+            field.pop("default", None)
     piece, picked = (schema["$defs"][model.__name__] for model in (EvidencePiece, PickedListing))
     numbers = range(1, CONSIDERED + 1)
     piece["properties"]["document"]["enum"] = [
@@ -369,7 +380,6 @@ def response_schema() -> dict[str, Any]:
     ]
     picked["properties"]["listing"]["enum"] = list(numbers)
     picked["properties"]["evidence"]["minItems"] = 1
-    schema["properties"]["recommendations"]["minItems"] = 1
     return schema
 
 
@@ -746,6 +756,7 @@ def _answer(
     budget = budget_text(asked, brief.attempts)
     meeting = meeting_text(brief.found)
     recommended = [brief.listings[number - 1] for number in reasons]
+    wanted = wanted_amenities(brief.parsed)
     return Answer(
         opening=(
             *([budget] if budget else []),
@@ -753,7 +764,7 @@ def _answer(
             *([meeting] if meeting else []),
         ),
         recommendations=tuple(
-            _recommend(brief.considered[number - 1], reason, asked)
+            _recommend(brief.considered[number - 1], reason, asked, wanted)
             for number, reason in reasons.items()
         ),
         no_reasons=no_reasons,
@@ -761,12 +772,17 @@ def _answer(
 
 
 def _recommend(
-    evidence: Evidence, reason: CheckedReason | ReasonDropped | None, asked: Filters
+    evidence: Evidence,
+    reason: CheckedReason | ReasonDropped | None,
+    asked: Filters,
+    wanted: Sequence[str],
 ) -> Recommendation:
     kept = reason if isinstance(reason, CheckedReason) else None
     return Recommendation(
         listing=evidence.listing,
         price=price_text(evidence.listing.candidate.price_gbp, asked.max_minimum_nights),
+        listed=tuple(name for name in wanted if name in evidence.amenities),
+        not_listed=tuple(name for name in wanted if name not in evidence.amenities),
         reason=None if kept is None else kept.text,
         quotes=() if kept is None else kept.quotes,
         facts=() if kept is None else kept.facts,

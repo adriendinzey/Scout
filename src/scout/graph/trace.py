@@ -277,6 +277,16 @@ def _render_recommendation(
     listing = item.listing.candidate
     name = REDACTED_NAME if redact else _fit(listing.name, WIDTH - len(_RANK_INDENT))
     lines = [f"{number:>3}  {name}", *_joined([item.price, *_about(listing)], _RANK_INDENT)]
+    has = [
+        f"{verb} {_join(list(names), word)}"
+        for verb, names, word in (
+            ("lists", item.listed, "and"),
+            ("does not list", item.not_listed, "or"),
+        )
+        if names
+    ]
+    if has:
+        lines += _indented(f"Amenities: {'; '.join(has)}.")
     if not item.listing.meets_request:
         lines += _indented("It does not meet every filter in your request.")
     if item.reason is not None:
