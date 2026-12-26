@@ -55,7 +55,8 @@ run to the next. Keeping it to one fixed call is what makes the expensive
 schema grounding cacheable, and it means the agent starts from a validated filter
 set rather than inventing one.
 
-Three readings of a request are fixed, so that every query is read the same way:
+Four readings of a request are set by rule, so that queries are read as
+consistently as possible:
 
 - **A price given with a length of stay is the total for the stay**, and is
   divided by its nights, unless the user says it is nightly. "2 nights under £200"

@@ -86,7 +86,7 @@ graph TD;
 
 It shows no loop because the tool loop is code inside one node, not edges between several.
 
-Parse is deliberately not agentic. It makes one grounded, schema-validated call, though the model can still read the same words differently from one run to the next. One call means that the agent starts from validated filters, and that the expensive grounding block stays cacheable.
+Parse is deliberately not agentic. It makes one grounded, schema-validated call, though the model can still read the same words differently from one run to the next. Keeping it to one validated call means that the agent starts from checked filters, and that the expensive grounding block stays cacheable.
 
 The nodes and edges are named and wired by hand, and so is the tool loop inside the agent node. There is no `create_react_agent` and no other prebuilt agent helper anywhere in the project. The control flow and the budgets are the part of this worth showing, and a prebuilt agent would hide both.
 

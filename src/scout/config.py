@@ -93,8 +93,8 @@ class Settings(BaseSettings):
     # Not used yet: storing runs is planned. Each will write a JSONL file here as well
     # as rows in the database, so a trace survives a database that has been rebuilt.
     trace_dir: Path = Path("runs")
-    # Published token prices change. The built-in table is the default; point
-    # this at a TOML file to correct prices without editing code.
+    # Not used yet: a TOML file that corrects published prices is planned. They are in
+    # scout.llm.pricing.
     price_table: Path | None = None
     # Optional, off unless the key is present: Scout is fully usable, and every
     # test passes, without it.
