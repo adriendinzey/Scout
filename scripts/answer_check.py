@@ -336,6 +336,8 @@ def send(
         "cost_usd": cost,
         "cost_is_a_ceiling": usage is None,
     }
+    # Before anything reads it, so that no paid reply is lost to a bug in the reading.
+    keep(path, record, brief, "Answered, and not read yet.")
     if response is None:
         record["error"] = f"{type(failure).__name__}: {failure}"
         keep(path, record, brief, f"No answer. {record['error']}")
@@ -356,12 +358,13 @@ def send(
     }
     keep(path, record, brief, render_answer(answer))
     allowed_s = answer_call_s(settings.answer_timeout_s - ANSWER_READS_S) or 0.0
+    thrown_away = ", ".join(answer.dropped) or "none"
     say(
         f"  {response.stop_reason} in {seconds:.1f} s"
         f"{'' if seconds <= allowed_s else f' (a run may only have {allowed_s:g})'}: "
-        f"{len(lines)} lines, {kept} reasons kept, thrown away {list(answer.dropped)}, "
-        f"without reasons because {answer.no_reasons}, {response.usage.input_tokens} tokens in, "
-        f"{response.usage.output_tokens} out, ${cost:.5f}"
+        f"{len(lines)} lines, {kept} reasons kept, thrown away: {thrown_away}"
+        f"{f', NO REASONS: {answer.no_reasons}' if answer.no_reasons else ''}. "
+        f"{response.usage.input_tokens} tokens in, {response.usage.output_tokens} out, ${cost:.5f}"
     )
     return True
 

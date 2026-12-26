@@ -190,7 +190,8 @@ def run_query(
     effect for the next run: ``mode``, ``model_parse``, ``model_agent``,
     ``max_tool_calls``, ``max_searches``, ``max_query_cost_usd``, ``max_relaxations``,
     ``thin_result_threshold``, ``candidate_pool`` up to the opened ``ef_search``,
-    ``answer_timeout_s``, and a shorter ``query_timeout_s``. The retriever keeps the
+    ``answer_timeout_s``, and a shorter ``query_timeout_s``, which has to stay above it:
+    ``model_copy`` does not check, and there would be no time to search. The retriever keeps the
     others as it was opened with them: ``ef_search``, ``exact_when_short``,
     ``disjunction_fanout_cap``, the embedding model and the database, and it still holds
     each statement to the opened ``query_timeout_s`` when a longer one is set. Changed

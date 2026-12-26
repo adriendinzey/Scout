@@ -209,6 +209,22 @@ def test_a_reply_scout_cannot_read_is_priced_and_kept_and_the_next_is_asked(
     assert "LlmEmptyResponseError" in record(tmp_path, 2)["error"]
 
 
+def test_a_paid_reply_is_on_disk_before_anything_reads_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """This script is there to test the reading, so the reading may well be what breaks."""
+
+    def broken(*_: object) -> None:
+        raise ZeroDivisionError
+
+    monkeypatch.setattr(answer_check, "answer_from", broken)
+    client, purse = StubClient(answered(CITED)), Purse(max_calls=1, max_usd=1.0)
+    with pytest.raises(ZeroDivisionError):
+        check([ASK], services(), tmp_path, sender(client, purse))
+    assert record(tmp_path)["response"]["id"] == "msg_stub"
+    assert record(tmp_path)["cost_usd"] == COST
+
+
 def test_nothing_found_makes_no_call(tmp_path: Path) -> None:
     client, purse = StubClient(answered(CITED)), Purse(max_calls=1, max_usd=1.0)
     empty = Services(

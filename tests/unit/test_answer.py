@@ -120,6 +120,7 @@ ONE_ROOM = Evidence(
 UNREVIEWED = Evidence(ranked(43, **ROOM, number_of_reviews=0, rating=None), ())
 THREE = brief(FLAT, ONE_ROOM, UNREVIEWED)
 
+FLAT_REVIEW = "Listing 1: guest review 1, June 2026"
 QUIET = Cited(
     "One guest found it quiet at night.", (("Listing 1: guest review 1, June 2026", "So"),)
 )
@@ -185,8 +186,23 @@ def test_a_room_is_never_first_while_a_whole_place_that_fits_was_considered(
 
 def test_a_room_can_be_first_when_no_whole_place_fits() -> None:
     considered = [*rooms(1, 2), ranked(3, meets=False)]
-    assert may_come_first(considered, Filters()) == ()
+    assert may_come_first(considered, Filters()) == (1, 2)
     assert in_order((2, 1), considered, Filters()) == (2, 1)
+
+
+@pytest.mark.parametrize("asked", [Filters(), Filters(room_type_ids=(1,))])
+def test_a_listing_that_misses_the_request_is_never_first_while_one_that_meets_it_was_considered(
+    asked: Filters,
+) -> None:
+    """The guest would be offered only a compromise, and never told that none was needed."""
+    considered = [ranked(1), ranked(2, meets=False), ranked(3, meets=False)]
+    assert in_order((2, 3), considered, asked) == (1, 2, 3)
+
+
+def test_any_listing_may_be_first_when_none_meets_the_request() -> None:
+    considered = [*rooms(1, meets=False), ranked(2, meets=False)]
+    assert may_come_first(considered, Filters()) == ()
+    assert in_order((1, 2), considered, Filters()) == (1, 2)
 
 
 def test_a_room_can_be_first_for_a_guest_who_asked_for_one() -> None:
@@ -297,7 +313,7 @@ def test_the_question_is_the_guest_s_words_and_how_the_listings_fit_them() -> No
     assert QUERY in asked
     assert "Meets all the filters taken from the request: listing 1 and listing 2." in asked
     assert "Misses at least one: listing 3." in asked
-    assert "whole place that meets the request: listing 2." in asked
+    assert "one of the listings that fit the request best: listing 2." in asked
 
 
 def test_no_listing_is_said_to_have_to_come_first_when_any_may() -> None:
@@ -339,6 +355,19 @@ def test_a_citation_belongs_to_every_line_its_text_is_on() -> None:
     cited = Citation(0, 0, 1, "Sleeps 2 guests.")
     lines = read_reply((TextBlock("\n1: Room for two.\n2: And here", citations=(cited,)),))
     assert [line.citations for line in lines] == [(cited,), (cited,)]
+
+
+def test_a_span_that_runs_into_the_next_line_s_number_does_not_cite_for_it() -> None:
+    """The next listing's reason would be thrown away for resting on another listing."""
+    quiet, desk = Citation(1, 0, 19, "So quiet at night. "), Citation(4, 0, 34, "The desk")
+    lines = read_reply(
+        (
+            TextBlock("1: "),
+            TextBlock("Quiet.\n**2:** ", citations=(quiet,)),
+            TextBlock("A desk.", citations=(desk,)),
+        )
+    )
+    assert [line.citations for line in lines] == [(quiet,), (desk,)]
 
 
 def test_a_citation_does_not_reach_a_line_its_text_only_touches() -> None:
@@ -413,8 +442,12 @@ IN_ITS_REVIEW = Citation(1, 0, 19, "So quiet at night. ")
         (hand_written("1: A “sauna” too.", IN_ITS_REVIEW), "not_in_the_source"),
         (hand_written("1: Quiet, and £48 a night.", IN_ITS_REVIEW), "price"),
         (hand_written("1: Quiet, for 60€.", IN_ITS_REVIEW), "price"),
-        (hand_written("1: Quiet. Book at www.example.com", IN_ITS_REVIEW), "link"),
-        (hand_written("1: Quiet. Write to me@example.com", IN_ITS_REVIEW), "link"),
+        (hand_written("1: Quiet, about 90 pounds a night.", IN_ITS_REVIEW), "price"),
+        (hand_written("1: Quiet, at GBP 90.", IN_ITS_REVIEW), "price"),
+        (hand_written("1: Quiet. Book at www.example.com", IN_ITS_REVIEW), "contact"),
+        (hand_written("1: Quiet. See example.com/pay", IN_ITS_REVIEW), "contact"),
+        (hand_written("1: Quiet. Write to me@example.com", IN_ITS_REVIEW), "contact"),
+        (hand_written("1: Quiet. Ring +44 (0)20 7946 0018.", IN_ITS_REVIEW), "contact"),
     ],
 )
 def test_a_reason_that_cannot_be_backed_is_dropped_and_its_listing_kept(
@@ -428,6 +461,26 @@ def test_a_reason_that_cannot_be_backed_is_dropped_and_its_listing_kept(
     assert item.dropped == why
     assert answer.dropped == (why,)
     assert "No reason: the one written could not be checked" in render_answer(answer)
+
+
+@pytest.mark.parametrize(
+    "passage", ["Book direct at www.example.com for less.", "Ring [name] on 020 7946 0018."]
+)
+def test_a_link_or_a_number_in_a_review_is_not_passed_on_as_a_quotation(passage: str) -> None:
+    """The reason itself is harmless. What it rests on would be printed under it."""
+    asked = brief(Evidence(ranked(41), reviews(f"Lovely flat. {passage}")))
+    turn = cited_turn("1: ", Cited("One guest thought it lovely.", ((FLAT_REVIEW, passage),)))
+
+    answer = reply(turn, asked)
+
+    assert answer.dropped == ("contact",)
+    assert passage not in render_answer(answer)
+
+
+def test_a_quotation_may_differ_from_the_review_in_its_apostrophes() -> None:
+    asked = brief(Evidence(ranked(41), reviews("It\u2019s so quiet here.")))
+    turn = cited_turn("1: ", Cited('"It\'s so quiet", one said.', ((FLAT_REVIEW, "quiet"),)))
+    assert reply(turn, asked).dropped == ()
 
 
 @pytest.mark.parametrize("words", ["so quiet at night", "So quiet at night.", "3-bed"])

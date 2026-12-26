@@ -195,9 +195,10 @@ def _at_least_as_strict(name: str, used: Filters, asked: Filters) -> bool:
 
 #: Why a reason the model wrote was thrown away: it cites nothing, it cites another
 #: listing's documents, it rests on or quotes words that were not sent, it names a
-#: price, it holds a link or an address, or it is about a listing nobody sent.
+#: price, it holds or rests on a link, an address or a phone number, or it is about a
+#: listing nobody sent.
 ReasonDropped = Literal[
-    "uncited", "another_listing", "not_in_the_source", "price", "link", "unknown_listing"
+    "uncited", "another_listing", "not_in_the_source", "price", "contact", "unknown_listing"
 ]
 
 #: Why an answer has none of the model's reasons. ``cost_ceiling`` and ``no_time`` are

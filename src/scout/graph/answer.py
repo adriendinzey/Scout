@@ -108,16 +108,16 @@ def shortlist(ranked: Sequence[RankedListing], asked: Filters) -> tuple[RankedLi
 def may_come_first(considered: Sequence[RankedListing], asked: Filters) -> tuple[int, ...]:
     """The numbers of the listings that may be recommended first. Empty when any may.
 
-    A guest who named no kind of place is not offered a room first while a whole place
-    that meets the request is on the list. When none is, a room may be the best there is.
+    One that meets the request, if any does, as in the ranking. And for a guest who named
+    no kind of place, a whole one, if any that meets the request is. When none is, a room
+    may be the best there is.
     """
-    if _kind_was_asked_for(asked) or all(_is_whole(listing.candidate) for listing in considered):
-        return ()
-    return tuple(
-        number
-        for number, listing in enumerate(considered, start=1)
-        if _is_a_whole_place_that_fits(listing)
-    )
+    numbered = list(enumerate(considered, start=1))
+    best = [number for number, listing in numbered if listing.meets_request]
+    if not _kind_was_asked_for(asked):
+        whole = [number for number, listing in numbered if _is_a_whole_place_that_fits(listing)]
+        best = whole or best
+    return () if len(best) == len(numbered) else tuple(best)
 
 
 def in_order(
@@ -126,15 +126,15 @@ def in_order(
     """The listings to recommend, by number, best first and at most :data:`RECOMMENDED`.
 
     ``picked`` is in the order the model put them, and that order is kept but for two
-    rules. One that misses the request follows those that meet it, as in the ranking.
-    And a room does not come first where :func:`may_come_first` says a whole place does:
-    one the model picked is moved up, or the best ranked is added.
+    rules. One that misses the request follows those that meet it. And the first is one
+    that :func:`may_come_first` allows: one the model picked is moved up, or the best
+    ranked is added.
     """
     order = sorted(
         dict.fromkeys(picked[:RECOMMENDED]), key=lambda n: not considered[n - 1].meets_request
     )
     first = may_come_first(considered, asked)
-    if first and not _is_whole(considered[order[0] - 1].candidate):
+    if first and order[0] not in first:
         best = next((number for number in picked if number in first), first[0])
         order = [best, *(number for number in order if number != best)]
     return tuple(order[:RECOMMENDED])
@@ -308,32 +308,38 @@ def read_reply(content: Iterable[ContentBlock]) -> tuple[ReplyLine, ...]:
     """The reply's lines that name a listing, in order. Any other line is passed over.
 
     A cited reply comes in blocks that break in the middle of lines, so the blocks are
-    joined with nothing between them, and each one's citations go to every line that
-    holds some of its text.
+    joined with nothing between them. Each one's citations go to every line whose reason
+    holds some of its words. A block that only ends with the next line's number says
+    nothing about the next listing.
     """
-    lines: list[tuple[list[str], list[Citation]]] = [([], [])]
+    lines: list[list[tuple[str, tuple[Citation, ...]]]] = [[]]
     for block in content:
         if not isinstance(block, TextBlock):
             continue
         for position, piece in enumerate(block.text.split("\n")):
             if position:
-                lines.append(([], []))
-            text, citations = lines[-1]
-            text.append(piece)
-            if piece.strip():
-                citations.extend(block.citations)
-    read = []
-    for text, citations in lines:
-        match = _NUMBERED_LINE.fullmatch("".join(text))
-        if match is not None:
-            read.append(
-                ReplyLine(
-                    listing=int(match["listing"]),
-                    text=" ".join(match["text"].split()),
-                    citations=tuple(dict.fromkeys(citations)),
-                )
-            )
-    return tuple(read)
+                lines.append([])
+            lines[-1].append((piece, block.citations))
+    return tuple(line for pieces in lines if (line := _read_line(pieces)) is not None)
+
+
+def _read_line(pieces: Sequence[tuple[str, tuple[Citation, ...]]]) -> ReplyLine | None:
+    whole = "".join(piece for piece, _ in pieces)
+    match = _NUMBERED_LINE.fullmatch(whole)
+    if match is None:
+        return None
+    start, end = match.span("text")
+    cited: list[Citation] = []
+    at = 0
+    for piece, citations in pieces:
+        if whole[max(at, start) : min(at + len(piece), end)].strip():
+            cited += citations
+        at += len(piece)
+    return ReplyLine(
+        listing=int(match["listing"]),
+        text=" ".join(match["text"].split()),
+        citations=tuple(dict.fromkeys(cited)),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -345,9 +351,18 @@ class CheckedReason:
     facts: tuple[str, ...]
 
 
-# Nothing a reason has to say needs one, and it is the one thing a review could get the
-# model to pass on that would do a reader harm.
-_LINK: Final = re.compile(r"https?:|www\.|\S@\S", re.IGNORECASE)
+# An amount of money, with a sign or in words.
+_PRICE: Final = re.compile(
+    r"\d\s*(?:pounds?|quid|gbp|euros?|eur|dollars?|usd)\b|\b(?:gbp|eur|usd)\s*\d", re.IGNORECASE
+)
+# A link, an address or a phone number. Nothing an answer has to say needs one, and it is
+# the one thing a planted review could have passed on that would do a reader harm, whether
+# in the model's words or in the review's own.
+_CONTACT: Final = re.compile(
+    r"https?:|www\.|\S@\S|(?:\d[\s().-]?){10}"
+    r"|\w\.(?:com|co|org|net|info|io|ly|app|link|site|shop|biz|uk|eu)\b",
+    re.IGNORECASE,
+)
 _TYPED_QUOTE: Final = re.compile(r"[\"“”]([^\"“”]+)[\"“”]|\u2018(.+?)\u2019(?!\w)")
 
 
@@ -361,10 +376,10 @@ def check_line(
     """
     if not line.text or not line.citations:
         return "uncited"
-    if any(unicodedata.category(char) == "Sc" for char in line.text):
+    if _PRICE.search(line.text) or any(unicodedata.category(c) == "Sc" for c in line.text):
         return "price"
-    if _LINK.search(line.text):
-        return "link"
+    if _CONTACT.search(line.text):
+        return "contact"
     quotes: list[GuestQuote] = []
     facts: list[str] = []
     for citation in line.citations:
@@ -383,6 +398,8 @@ def check_line(
             passage = citation.quote.strip()
             if not passage or passage not in content:
                 return "not_in_the_source"
+            if _CONTACT.search(passage):
+                return "contact"
             quotes.append(GuestQuote(text=passage, written=source.review.date))
     if not _quotes_only_what_was_sent(line, sources, query):
         return "not_in_the_source"
@@ -401,9 +418,14 @@ def _quotes_only_what_was_sent(line: ReplyLine, sources: Sequence[Source], query
         if source.listing == line.listing:
             content = source.document.content
             sent += [content] if isinstance(content, str) else content
-    haystack = "\n".join(sent).casefold()
+    haystack = _plain("\n".join(sent))
     typed = (match[1] or match[2] for match in _TYPED_QUOTE.finditer(line.text))
-    return all(words.strip(" .,;:!?…").casefold() in haystack for words in typed)
+    return all(_plain(words).strip(" .,;:!?…") in haystack for words in typed)
+
+
+def _plain(text: str) -> str:
+    """``text`` without what copying it may change: case, spacing and curly apostrophes."""
+    return " ".join(text.casefold().replace("\u2019", "'").split())
 
 
 # --- What code writes --------------------------------------------------------------

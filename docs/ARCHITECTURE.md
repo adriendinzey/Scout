@@ -259,7 +259,7 @@ before every tool call:
 | Guest count | — | A filter set that lowers `min_accommodates` below the parsed value is **rejected** with a structured error. A place that cannot fit the group is useless however well it scores |
 | Repeated calls | — | An identical call with identical arguments is not executed twice: the cached result is returned and the repeat is noted in the trace |
 | Cost | $0.10/query | Priced from real token counts as the loop runs, not estimated |
-| Wall clock | 60 s, the last 15 of them kept for the answer | Counted from before Parse. Parsing and searching stop at 45 s, so a search that ran out of time still ends in an answer |
+| Wall clock | 60 s, the last 15 of them kept for the answer | Counted from before Parse. Parsing and searching stop at 45 s, so that a search that ran out of time can still end in an answer |
 
 How each is counted:
 
@@ -303,7 +303,8 @@ How each is counted:
   reply in, and with under 5 seconds for it the call is not made. Settings that would
   give the answer the whole query are refused at startup. **These numbers are guesses.**
   They come from two real runs and a few probes, and the evaluation has to reset them
-  from the slowest answers it sees.
+  from the slowest answers it sees. **Nothing uses this time yet**, because the node that
+  writes the answer is not wired in (§ 1).
 
 What the clock does not bound:
 

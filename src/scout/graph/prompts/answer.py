@@ -5,8 +5,10 @@ that the evaluation compares two ways of searching and not two ways of writing, 
 that it can be cached where a model caches a prefix this short. Everything about one
 query goes in the user turn: the documents first, then :func:`request_message`.
 
-Every rule here that matters is also held in code, by :mod:`scout.graph.answer`: a
-line that breaks one is thrown away. The prompt is what makes that rare.
+Code holds the reply to some of these rules whatever it says: what a line may cite, that
+it names no price, and which listing comes first (:mod:`scout.graph.answer`). The rest is
+only asked for. A reason that is badly chosen, or that gives a rating it was told to leave
+out, is shown.
 """
 
 from __future__ import annotations
@@ -62,8 +64,8 @@ def request_message(
     """What comes after the documents: the request, and how the listings fit it.
 
     ``meeting`` is the listings that meet every filter Parse took from the request, and
-    ``first`` the ones the recommendation has to open with, empty if any may. Both are
-    worked out by code, and both are held to by code whatever the model does with them.
+    ``first`` the ones the answer has to open with, empty if any may. Code works out both,
+    and moves one of ``first`` up if the model did not open with it.
     """
     lines = ["The guest's request:", query.strip(), ""]
     if len(meeting) == listings:
@@ -80,7 +82,7 @@ def request_message(
         )
     if first:
         lines.append(
-            f"Your first line has to be about a whole place that meets the request: "
+            f"Your first line has to be about one of the listings that fit the request best: "
             f"{_numbers(first, 'or')}."
         )
     return "\n".join(lines)

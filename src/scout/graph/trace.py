@@ -262,7 +262,7 @@ def render_answer(answer: Answer, *, redact: bool = False) -> str:
     if answer.no_reasons is not None:
         said.append(
             f"I could not write reasons for these, because {_NO_REASONS[answer.no_reasons]}. "
-            f"They are the best matches I found, the best first."
+            f"They were picked by rule, without weighing the reviews."
         )
     lines = _labelled("Answer:", " ".join(said))
     for number, item in enumerate(answer.recommendations, start=1):
@@ -275,6 +275,7 @@ def _render_recommendation(
 ) -> list[str]:
     """A listing's name, what code knows about it, and the reason with what backs it."""
     listing = item.listing.candidate
+    whole = listing.room_type == ROOM_TYPE_OF_HOME["flat_or_house"]
     name = REDACTED_NAME if redact else _fit(listing.name, WIDTH - len(_RANK_INDENT))
     lines = [f"{number:>3}  {name}", *_joined([item.price, *_about(listing)], _RANK_INDENT)]
     if not item.listing.meets_request:
@@ -284,9 +285,9 @@ def _render_recommendation(
     elif item.dropped is not None:
         lines += _indented("No reason: the one written could not be checked against the listing.")
     elif answer.no_reasons is None:
+        kind = "is a whole place that meets" if whole else "meets"
         lines += _indented(
-            "No reason was written. It is first because it is a whole place that meets every "
-            "filter in your request."
+            f"No reason was written. It is first because it {kind} every filter in your request."
         )
     for quote in item.quotes:
         words = REDACTED_QUOTE if redact else f"“{quote.text}”"
