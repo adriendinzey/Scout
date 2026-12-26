@@ -302,18 +302,25 @@ def _render_steps(run: RunResult, names: LookupNames, *, redact: bool) -> list[s
 def _render_searches(run: RunResult, names: LookupNames, *, redact: bool) -> list[str]:
     """What each search changed from the request and found, from the record.
 
-    Said by code because the agent's own account of it cannot be relied on.
+    Said by code because the agent's own account of it cannot be relied on. A line
+    each, because run together they read as one change on top of another.
     """
-    if not run.attempts:
-        return []
     asked = _constrained(run.parsed.filters, names, redact=redact)
+    steps = [n for n, call in enumerate(run.tool_calls, start=1) if _ran_a_search(call)]
     told = []
-    for attempt in run.attempts:
+    for position, attempt in enumerate(run.attempts):
+        step = f"step {steps[position]}, " if position < len(steps) else ""
         changes = _changes(asked, _constrained(attempt.filters, names, redact=redact))
         changes += _ranked_by(attempt.semantic_query, run, redact=redact)
-        full = ", the limit" if attempt.rows >= attempt.limit else ""
-        told.append(f"{changes} ({_plural(attempt.rows, 'listing')}{full})")
-    return _labelled("Searched:", ", then ".join(told))
+        limit = " (limit)" if attempt.rows >= attempt.limit else ""
+        told.append(f"{step}{changes}: {_plural(attempt.rows, 'listing')}{limit}")
+    if len(told) > 1:
+        told.insert(0, "each compared with the request, not with the search before")
+    return [
+        line
+        for position, text in enumerate(told)
+        for line in _labelled("Searched:" if position == 0 else "", text)
+    ]
 
 
 def _ran_a_search(call: ToolCall) -> bool:

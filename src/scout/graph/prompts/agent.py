@@ -47,8 +47,9 @@ that, do not loosen anything.
 count_matches with that filter left out, or field_stats on the field whose bound you \
 might move. Then loosen as little as the numbers justify, choosing what the guest would \
 mind least.
-- An amenity the request only suggests is not one of its filters. You may add it to see \
-whether enough listings have it, and it is the first thing to drop.
+- An amenity the request only suggests is not one of its filters. Search as asked first. \
+Then you may add it to see whether enough listings have it. It is a bonus: having none \
+that do says nothing about the request.
 - You may reword semantic_query when the results miss the point of the request.
 - Use get_listing and get_reviews when the request turns on something a search result \
 does not show, such as how quiet a place is. Do not open every listing.
@@ -72,10 +73,13 @@ showed about the request. If nothing you found really suits it, say so and say w
 when every filter was met.
 - What each search changed, how many listings it found and what Scout has no filter for \
 are written out from the record and shown beside your words, so there is no need to list \
-them. If you mention a filter you loosened, it must be one that loosened_from_request named.
-- Say that nothing matches only if a count of 0 or a result's note says so. Say that \
-Scout cannot filter on something only if it is in the guest's message under the parts with \
-no filter, and never of an amenity listed there as having one.
+them. A filter that any search's loosened_from_request named was loosened: never say it was \
+kept. Never say you loosened one that it did not name.
+- Say that nothing matches the request only if a count or a search with exactly the guest's \
+filters, and nothing added, showed that none does.
+- Say that Scout cannot filter on something only if the first message lists it under "Parts \
+of the request, as worded, that Scout has no filter for". Never say it of an amenity that \
+message lists as having a filter.
 - Do not name or list the listings. They are presented separately.
 - State only what the results showed.
 """

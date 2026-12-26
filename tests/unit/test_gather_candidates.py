@@ -139,6 +139,7 @@ def test_a_tighter_filter_still_meets_the_request(changed: dict[str, object]) ->
 def test_one_loosened_search_among_several_is_enough_to_say_so() -> None:
     """Its listings are among the candidates, and some may break the filter."""
     assert unmet_filters(ASKED, [found_with(), found_with(max_price=185)]) == ("max_price",)
+    assert unmet_filters(ASKED, [found_with(max_price=185), found_with()]) == ("max_price",)
 
 
 def test_a_loosened_search_that_found_nothing_changes_nothing() -> None:

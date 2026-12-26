@@ -986,30 +986,37 @@ def test_what_each_search_changed_is_said_from_the_record() -> None:
     """The agent's own account of it was wrong on its first real run."""
     first = attempt(rows=0, index_rows=0, exact=True)
     second = attempt(filters=FILTERS.model_copy(update={"max_price": None}), rows=5)
+    third = attempt(filters=LOOSER, rows=100)
     result = run(
-        attempts=(first, second),
-        tool_calls=(search_call(first), search_call(second)),
+        attempts=(first, second, third),
+        tool_calls=(search_call(first), count_call(3), search_call(second), search_call(third)),
         explanation="I did not loosen any filter.",
     )
 
     for redact in (False, True):
-        text = flat(render_trace(result, NAMES, redact=redact))
-        assert "Searched: as asked (0 listings), then without max_price (5 listings)" in text
+        lines = render_trace(result, NAMES, redact=redact).splitlines()
+        start = next(i for i, line in enumerate(lines) if line.startswith("Searched:"))
+        assert [line.strip() for line in lines[start : start + 4]] == [
+            "Searched:    each compared with the request, not with the search before",
+            "step 1, as asked: 0 listings",
+            "step 3, without max_price: 5 listings",
+            # The price is back, so this did not build on the search before it.
+            "step 4, max_price £150 → £172.5: 100 listings (limit)",
+        ]
 
 
-def test_a_search_that_only_changed_its_words_or_hit_its_limit_says_so() -> None:
-    """Otherwise two searches read as the same one run twice, and 10 of 400 as 10."""
+def test_a_search_that_only_changed_its_words_says_so() -> None:
+    """Otherwise two searches read as the same one run twice."""
     first = attempt(rows=3, limit=10)
-    second = attempt(rows=10, limit=10, semantic_query="top floor flat")
+    second = attempt(rows=4, limit=10, semantic_query="top floor flat")
     result = run(attempts=(first, second), tool_calls=(search_call(first), search_call(second)))
 
-    said = (
-        'as asked (3 listings), then as asked, ranked by "top floor flat" (10 listings, the limit)'
-    )
-    assert f"Searched: {said}" in flat(render_trace(result, NAMES))
-    redacted = flat(render_trace(result, NAMES, redact=True))
-    assert "top floor flat" not in redacted
-    assert f"as asked, ranked by {REDACTED_SEARCH} (10 listings, the limit)" in redacted
+    said = flat(render_trace(result, NAMES))
+    posted = flat(render_trace(result, NAMES, redact=True))
+
+    assert 'step 2, as asked, ranked by "top floor flat": 4 listings' in said
+    assert "top floor flat" not in posted
+    assert f"step 2, as asked, ranked by {REDACTED_SEARCH}: 4 listings" in posted
 
 
 def test_a_run_that_searched_nothing_has_no_line_about_its_searches() -> None:

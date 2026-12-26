@@ -201,6 +201,28 @@ def test_every_search_result_says_which_of_the_request_s_filters_it_let_go() -> 
     assert repeated == loosened
 
 
+def test_the_instructions_name_the_fields_the_model_is_sent() -> None:
+    """Renamed in one place only, either would be ignored without a sound."""
+    backend = FakeBackend(
+        [calls_turn(("search_listings", search())), text_turn(CLOSING)],
+    )
+    unsupported = PARSED.unsupported_constraints
+    assert unsupported, "the opening message has to carry the heading"
+
+    run(backend, FakeListings(search_candidates=[candidate(1)]))
+
+    (sent,) = results_sent(backend.calls[1])
+    (opening,) = backend.calls[0].messages[0].content
+    assert isinstance(opening, TextBlock)
+    instructions = backend.calls[0].system
+    assert instructions is not None
+    assert "loosened_from_request" in json.loads(sent.content)
+    assert "loosened_from_request" in instructions
+    heading = "Parts of the request, as worded, that Scout has no filter for"
+    assert f"{heading}:" in opening.text
+    assert heading in instructions
+
+
 def test_the_agent_is_told_of_an_amenity_the_request_only_hints_at() -> None:
     """Told nothing, it reported a workspace as something Scout cannot filter on."""
 

@@ -335,8 +335,8 @@ first real run the agent searched without the rating, then wrote that it had not
 loosened it. So the trace's `Searched` line lists what each search changed and found,
 from the attempts. Every search result the model reads also carries
 `loosened_from_request`, the request's filters that search did not hold to, worked out
-by the function behind `unmet_filters`. That makes the model's own words likelier to be
-right. Nothing enforces it, so nothing may rely on them.
+by the function behind `unmet_filters`. That is meant to make the model's own words
+likelier to be right. Nothing enforces it, so nothing may rely on them.
 
 ### Why `--mode fixed` exists
 
@@ -1059,7 +1059,7 @@ Unsupported: "with wifi" (Scout has no filter for wifi)
                      leaves out listings that do not state their price or rating
 
 Stopped:     the agent decided it was done (finished)
-Searched:    max_price £90 → £115 (5 listings, the limit)
+Searched:    step 4, max_price £90 → £115: 5 listings (limit)
 Agent says:  Under £90 the choice was only two places, while half of the well rated flats in Hackney
              cost more than £128, so a small step up in price opened up the most.
 Results:     5 listings, closest first. A search stopped at its limit of 5, so more may match.
