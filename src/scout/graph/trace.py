@@ -262,7 +262,7 @@ def render_answer(answer: Answer, *, redact: bool = False) -> str:
     if answer.no_reasons is not None:
         said.append(
             f"I could not write reasons for these, because {_NO_REASONS[answer.no_reasons]}. "
-            f"They are the best matches in the order they ranked."
+            f"They are the best matches I found, the best first."
         )
     lines = _labelled("Answer:", " ".join(said))
     for number, item in enumerate(answer.recommendations, start=1):

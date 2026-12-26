@@ -33,9 +33,10 @@ docker compose up -d --wait   # first build compiles Brindle; takes a few minute
 uv run scout doctor           # confirms Postgres + both extensions
 ```
 
-`--all-extras` is needed for `scout data embed`, `scout eval label`, `scout ask` and
-`scripts/measure_index.py`, which all load the embedding model. For everything else
-`uv sync` is enough and much faster — which is why CI does not use it.
+`--all-extras` is needed for `scout data embed`, `scout eval label`, `scout ask`,
+`scripts/measure_index.py` and `scripts/answer_check.py`, which all load the embedding
+model. For everything else `uv sync` is enough and much faster — which is why CI does not
+use it.
 
 ## 3. The daily loop
 
@@ -269,6 +270,28 @@ fails again once the answer comes out right.
 Never edit a recording by hand, and never re-run the script to get a passing
 answer. Commit the refreshed recordings with the change that made them stale,
 and put the script's output in the PR.
+
+### Checking what the answer model writes
+
+No test can say whether the answer's prompt works on the real model. After changing that
+prompt, the documents it is sent, the effort level or the answer model, ask for a few
+answers and read them:
+
+```bash
+uv run python scripts/answer_check.py --eval hackney-four-nights-total lambeth-for-three
+```
+
+That calls nothing. It runs the searches, writes the exact request each answer would send,
+and says what sending it would cost. With `SCOUT_LLM_BACKEND=anthropic` and `--send` it
+makes one call for each request, up to `--max-calls` (5) and `--max-usd` (0.02), both
+checked before every call. `--eval` takes queries of the eval set, whose filters are
+already written, so nothing is parsed. `--run` takes a file that `scout ask --json`
+printed, and runs its searches again.
+
+For each answer it writes the request, the whole response, the tokens and the cost, and a
+page with the answer beside everything it could have cited. The files hold listing titles
+and reviews, so they go under `data/`, which git ignores, and the script refuses any other
+place in the repository.
 
 ## 8. Branch protection
 

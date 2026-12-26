@@ -1,9 +1,9 @@
 """The words the answer's model is sent, kept apart from the code that checks its reply.
 
 The system prompt is one fixed string, the same for every query and in both modes, so
-it is cached and so the evaluation compares two ways of searching and not two ways of
-writing. Everything about one query goes in the user turn: the documents first, then
-:func:`request_message`.
+that the evaluation compares two ways of searching and not two ways of writing, and so
+that it can be cached where a model caches a prefix this short. Everything about one
+query goes in the user turn: the documents first, then :func:`request_message`.
 
 Every rule here that matters is also held in code, by :mod:`scout.graph.answer`: a
 line that breaks one is thrown away. The prompt is what makes that rare.

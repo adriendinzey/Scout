@@ -217,7 +217,7 @@ def _sources_of(number: int, evidence: Evidence, wanted: Sequence[str]) -> list[
 
 
 _KIND_OF_PLACE: Final = {
-    WHOLE_PLACE: "The whole place, for the guest alone.",
+    WHOLE_PLACE: "A whole place, not a room in one.",
     "Private room": "A private room, not the whole place.",
     "Shared room": "A shared room, not the whole place.",
     "Hotel room": "A hotel room, not a whole place.",

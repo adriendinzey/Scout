@@ -234,7 +234,7 @@ def test_each_listing_goes_as_its_facts_and_then_its_reviews() -> None:
     ]
     assert documents[1].content == "So quiet at night. Fast wifi for work."
     assert documents[0].content == (
-        "The whole place, for the guest alone.",
+        "A whole place, not a room in one.",
         "Type of property: Entire rental unit.",
         "Area: Hackney.",
         "Sleeps 2 guests.",
