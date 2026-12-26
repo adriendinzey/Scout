@@ -1,5 +1,8 @@
 # Scout — The first real runs
 
+The listing data behind these runs comes from [Inside Airbnb](http://insideairbnb.com),
+under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
 This is the agent on the real model and the real London index, on 2026-12-26. It is what `scout ask --redact` prints, made through a small script that calls the same code, saves every form of the output, and lowers the cost ceiling to $0.03. Redaction leaves out what the agent wrote after reading listing titles. The eight listings are cut as well, because this repository holds no listing data.
 
 ```

@@ -1,6 +1,8 @@
 # Scout — Getting started
 
-Every step, with what it does. The short version is in the [README](../README.md).
+Every step, with what it does. The short version is in the [README](../README.md), with
+what you need first. Before step 5, set `SCOUT_SNAPSHOT_DATE` in `.env`. Before step 12,
+set `ANTHROPIC_API_KEY`.
 
 These steps work today:
 

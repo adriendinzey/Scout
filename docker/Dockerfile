@@ -12,8 +12,8 @@
 # ---------------------------------------------------------------- builder ---
 FROM postgres:17-bookworm AS builder
 
-# Pinned deliberately. Scout's README reports which Brindle commit produced its
-# numbers; bumping this is a decision with an eval re-run attached, not a chore.
+# Pinned deliberately. Scout's README and docs/STATUS.md say which Brindle commit
+# produced its numbers; bumping this is a decision with an eval re-run attached, not a chore.
 ARG BRINDLE_REPO=https://github.com/adriendinzey/Brindle.git
 ARG BRINDLE_REF=025b1315f40a1384695d81ff846bfc8c104c5aea
 ARG PGVECTOR_REF=v0.8.0
@@ -69,7 +69,7 @@ FROM postgres:17-bookworm
 COPY --from=builder /out/usr/lib/postgresql/17/lib/     /usr/lib/postgresql/17/lib/
 COPY --from=builder /out/usr/share/postgresql/17/extension/ /usr/share/postgresql/17/extension/
 # Recorded so a running container can state exactly which Brindle it carries —
-# the README's pinned-commit claim is verifiable from the artifact itself.
+# the pinned commit those documents name is verifiable from the artifact itself.
 COPY --from=builder /brindle-commit.txt /etc/brindle-commit.txt
 
 # Runs once, on an empty data directory, as part of the official image's initdb.

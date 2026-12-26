@@ -599,4 +599,4 @@ Notable changes to Scout. Format loosely follows
 ### Notes
 
 Nothing is claimed as working beyond what the tests above assert. The README
-claims nothing about quality until it can be filled from a single real run.
+says how good the results are only once a single real run can fill it in.

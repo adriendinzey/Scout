@@ -14,7 +14,7 @@ Python 3.12 · LangGraph · Claude · PostgreSQL · vector search with [Brindle]
 
 ## What a run looks like
 
-A real run, shortened. The listings themselves are left out, because this repository holds no listing data.
+A real run, shortened: the notes under each search, the 6.5 s of startup and the listings are left out. This repository holds no listing data.
 
 ```
 Query:       3-bed in Hackney under £60 a night, 5-star, good for working remotely
@@ -37,7 +37,7 @@ Cost:        $0.00296 for 5 model calls: 1 to parse ($0.00073), 4 by the agent (
 
 **What it did well.** Only one listing meets this request, and eight do without the rating. The agent counted both before it searched, then dropped only the rating.
 
-**What it did badly.** Seven of the eight results are private rooms for one guest, which is probably not what "3-bed" meant, and it did not say so. The day before, on the same request, its summary was wrong in three ways. [Both runs in full, with what changed between them](docs/FIRST_RUNS.md).
+**What it did badly.** Seven of the eight results are private rooms for one guest, which is probably not what "3-bed" meant, and it did not say so. The day before, on the same request, its summary was wrong in three ways. Its instructions were then rewritten to rule those out, so one better run does not prove they are gone. [Both runs in full, with what changed between them](docs/FIRST_RUNS.md).
 
 ## How it works
 
@@ -45,7 +45,7 @@ Cost:        $0.00296 for 5 model calls: 1 to parse ($0.00073), 4 by the agent (
 2. **Search.** Claude picks tools one at a time until it has enough or a limit stops it.
 3. **Report.** Code, not the model, writes down every step, why the run stopped, what it cost, and which of your filters the results may not meet.
 
-This is the search step, drawn by hand:
+This is a sketch of the search step:
 
 ```mermaid
 flowchart LR
@@ -59,7 +59,7 @@ flowchart LR
 
 ### The limits are code
 
-A limit that lives only in the prompt is a suggestion. Each of these has a test that fails if the limit is removed.
+A limit that lives only in the prompt is a suggestion. Each of these has a test that fails if the limit is removed. They are the agent's. `--mode fixed` shares the clock and the group size, and has its own rule for when to stop.
 
 | Limit | What happens |
 |---|---|
@@ -73,39 +73,40 @@ A limit that lives only in the prompt is a suggestion. Each of these has a test 
 
 ## Decisions worth a look
 
-- **The agent loop is written out by hand**, with no prebuilt agent helper anywhere, so its control flow can be read and tested. [`agent.py`](src/scout/graph/agent.py), [`limits.py`](src/scout/graph/limits.py)
+- **The agent loop is written out in full**, with no prebuilt agent helper anywhere, so its control flow can be read and tested. [`agent.py`](src/scout/graph/agent.py), [`limits.py`](src/scout/graph/limits.py)
 - **It has a rival.** `--mode fixed` answers the same request with hardcoded rules, the same tools and no model after parsing. If it turns out as good for less money, this page will say so. [What the two share, and what they do not](docs/STATUS.md#the-baseline---mode-fixed)
 - **A failure is never an empty result.** If the database breaks, the run stops with an error. Otherwise an agent would read "no results" and loosen filters to fix a broken connection.
-- **The vector index misses matches when few exist, and Scout checks for that.** For one strict filter it found 4 of 8 on average, and for another usually none of 1. A search that comes back short now reads every listing, which took about 60 ms and found all 8. In the run above, the index alone missed the one listing that fits. [The details](docs/ARCHITECTURE.md#4-retrieval)
-- **Personal data is dropped as the files are read.** Host and reviewer names and ids are never stored. Review text is stored as written, and a filter removes names before it is embedded, shown or sent to Claude. That is best effort: it catches 96.5% of mentions of the host's name, and about one word in five that it removes is not a name. [How that was measured](docs/DATA.md)
-- **Nothing is spent by default.** Until you choose the real model, Scout uses a scripted fake, and CI has no API key.
+- **The vector index misses matches when few exist, and Scout checks for that.** For one strict filter it found 4 of 8 on average, and for another usually none of 1. A search that comes back short now reads every listing, unless the query's time runs out first. That took about 60 ms and found all 8. In the run above, the index alone missed the one listing that fits. [The details](docs/ARCHITECTURE.md#4-retrieval)
+- **The name and id columns are dropped as the files are read**, for hosts and reviewers alike. Names that people typed into reviews, titles and descriptions are still stored as written. A filter removes names from review text before it is embedded, shown or sent to Claude. That is best effort: it catches 96.5% of mentions of the host's name, and about one word in five that it removes is not a name. [How that was measured](docs/DATA.md)
+- **Nothing is spent by default.** Until you choose the real model, `scout ask` refuses to run. Tests use a scripted fake, and CI has no API key.
 
-Over 2,500 tests run on every push, against a real PostgreSQL database where it matters, with `mypy --strict` and `ruff` clean.
+Over 2,500 tests run on every pull request, against a real PostgreSQL database where it matters, with `mypy --strict` and `ruff` clean.
 
 ## Measured so far
 
-These are recorded runs on one machine, on the London snapshot of 19 June 2026. They describe speed and cost, not quality.
+All but the last row are recorded runs on one machine, on the London snapshot of 19 June 2026. They describe speed and cost, not whether the results are good. The index figures are for the version of Brindle that Scout pins, [`025b131`](https://github.com/adriendinzey/Brindle/commit/025b1315f40a1384695d81ff846bfc8c104c5aea), and newer versions store the index differently.
 
 | | |
 |---|---|
 | Loaded and searchable | 92,633 listings, with 291,004 reviews to read |
 | Index search, connection already warm | 4.3 ms median, 10.6 ms p95 (200 searches) |
-| Index search, first on a connection | 156 ms median, 210 ms p95 (40 searches) |
+| Index search, first on a connection | 156 ms median, 210 ms p95 (40 searches). This is the index alone: in the three real runs the first search took 317 to 869 ms in all |
 | One agent query | $0.0030 and $0.0033, in 10 and 13 s (two runs) |
 | One `--mode fixed` query | $0.0002 in 2 s (one run, with its prompt already cached) |
 | Startup before any query | 5 to 7 s, to load the embedding model |
-| Turning requests into filters | Every filter right on all 21 recorded requests, 8 of them never used to adjust the prompt. Two miss on the words to rank by. They use a small made-up vocabulary, not London's |
+| Turning requests into filters | Every filter right on all 21 recorded requests, in the fifth recording. The prompt was not corrected on 8 of them. Two miss on the words to rank by. They use a small made-up vocabulary, not London's |
 
-**Not measured yet:** whether the results are good, whether the agent beats the hardcoded rules, and whether Brindle beats pgvector. The evaluation is built to answer all three, and losses will be published beside wins. So far there are 75 test queries, which Claude drafted and no person has reviewed as a whole, and I have judged 48 listings for 5 of them. [How it will work](docs/EVALUATION.md).
+**Not measured yet:** whether the results are good, whether the agent beats the hardcoded rules, and whether Brindle beats pgvector. The evaluation is planned to answer all three, and losses will be published beside wins. Only its queries and a judging tool exist so far: 75 queries, which Claude drafted and no person has reviewed as a whole, and 48 listings I have judged, for 5 of them. [How it will work](docs/EVALUATION.md).
 
 ## Try it
 
-**You need** Docker, [uv](https://docs.astral.sh/uv/), about 10 GB of disk (most of it PyTorch), and Claude API credits for the last step. The database container may use up to 4 GB of memory. Scout does not ship the data, so [download two files from Inside Airbnb](docs/DATA.md#1-getting-the-data) first.
+**You need** Linux, macOS or WSL2, Docker, [uv](https://docs.astral.sh/uv/), and Claude API credits for the last step. The setup takes about 8.5 GB of disk, most of it PyTorch, and more while Brindle compiles. The database container may use up to 4 GB of memory. Scout does not ship the data, so [download two files from Inside Airbnb](docs/DATA.md#1-getting-the-data) first.
 
 ```bash
+git clone https://github.com/adriendinzey/Scout.git && cd Scout
 docker compose up -d --wait      # PostgreSQL with Brindle and pgvector. The first build takes minutes
 uv sync --all-extras
-cp .env.example .env             # Then set SCOUT_SNAPSHOT_DATE, and ANTHROPIC_API_KEY to run queries
+cp .env.example .env             # Then set SCOUT_SNAPSHOT_DATE, the files' release date, and ANTHROPIC_API_KEY
 
 uv run scout doctor              # Checks the database and settings
 uv run scout data migrate        # Creates the tables
@@ -113,7 +114,7 @@ uv run scout data load           # Reads the two files
 uv run scout data embed          # About 30 minutes on 8 CPU cores. Safe to interrupt and resume
 uv run scout data index          # About 6 minutes
 
-# This one costs money: about a third of a cent, and it stops at 10 cents
+# This one costs money: about a third of a cent in the two real runs so far. It stops at 10 cents
 SCOUT_LLM_BACKEND=anthropic uv run scout ask "quiet place near the water for two, under £200, good for working remotely"
 ```
 
@@ -123,12 +124,12 @@ Add `--mode fixed` for the hardcoded rules, `--json` for output a program can re
 
 ## What it cannot do
 
-- **Check availability.** It has no calendar, so "free in June" is reported as something it cannot filter on.
+- **Check availability.** It has no calendar. Claude is told to report "free in June" as something Scout cannot filter on.
 - **Measure distance.** Listing locations are approximate and Scout has no map. "Near the water" only affects ranking.
 - **Search inside reviews.** A few recent review excerpts shape how a listing ranks, but the search is over listings. Something only one guest mentioned may be missed.
 - **Include listings with gaps.** A new listing with no rating is left out when you ask for a rating. The run says when a filter did this.
 - **Remove every name.** Names in lower case, and in scripts without capital letters, get through. A host's name in their own listing title is shown as written.
-- **Speak for other cities.** It has one city and one snapshot.
+- **Speak for other cities.** It has one city and one snapshot. Another snapshot will give different numbers.
 
 [All the known limits, in more detail](docs/STATUS.md#limitations).
 

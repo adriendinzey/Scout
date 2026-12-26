@@ -35,9 +35,9 @@ column this repo assumes may have been renamed.
 ## 2. License and attribution
 
 Inside Airbnb data is licensed **[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)**.
-Attribution is required, and Scout carries it in three places: the README, the
-`NOTICE` file, and any UI or demo that displays results. If you add a fourth
-surface that shows listings, it needs the attribution too.
+Attribution is required, and Scout carries it in four places: the README, the
+`NOTICE` file, `docs/FIRST_RUNS.md`, and any UI or demo that displays results. If you
+add another surface that shows listings, it needs the attribution too.
 
 Inside Airbnb describes itself as a mission-driven housing-advocacy project.
 Scout is a **guest-side search demo**. It does not build features aimed at hosts
