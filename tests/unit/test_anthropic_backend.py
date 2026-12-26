@@ -12,8 +12,14 @@ from typing import Any, cast, get_args, get_type_hints
 
 import anthropic
 import pytest
+from anthropic.types import (
+    CitationCharLocation,
+    CitationContentBlockLocation,
+    CitationPageLocation,
+    OutputConfigParam,
+    RefusalStopDetails,
+)
 from anthropic.types import Message as SdkMessage
-from anthropic.types import OutputConfigParam, RefusalStopDetails
 from anthropic.types import RedactedThinkingBlock as SdkRedactedThinkingBlock
 from anthropic.types import TextBlock as SdkTextBlock
 from anthropic.types import ThinkingBlock as SdkThinkingBlock
@@ -36,6 +42,8 @@ from scout.llm.anthropic_backend import (
     to_usage,
 )
 from scout.llm.backend import (
+    Citation,
+    DocumentBlock,
     Effort,
     LlmApiError,
     LlmEmptyResponseError,
@@ -445,6 +453,108 @@ def test_prose_where_json_was_asked_for_raises() -> None:
 
 
 # --- Messages out, response back -------------------------------------------
+
+
+PROSE = DocumentBlock(title="Listing 1: guest review 1", content="Very quiet. A desk too.")
+PIECES = DocumentBlock(title="Listing 1: facts", content=("Sleeps 2.", "1 bedroom."))
+
+
+def test_documents_go_out_with_citations_on_and_facts_in_their_own_pieces() -> None:
+    """Prose the API splits into sentences; pieces it cites one at a time, as given."""
+    (message,) = to_message_params((Message("user", (PIECES, PROSE, TextBlock("Which?"))),))
+
+    assert message["content"] == [
+        {
+            "type": "document",
+            "title": "Listing 1: facts",
+            "source": {
+                "type": "content",
+                "content": [
+                    {"type": "text", "text": "Sleeps 2."},
+                    {"type": "text", "text": "1 bedroom."},
+                ],
+            },
+            "citations": {"enabled": True},
+        },
+        {
+            "type": "document",
+            "title": "Listing 1: guest review 1",
+            "source": {
+                "type": "text",
+                "media_type": "text/plain",
+                "data": "Very quiet. A desk too.",
+            },
+            "citations": {"enabled": True},
+        },
+        {"type": "text", "text": "Which?"},
+    ]
+
+
+def test_citations_come_back_beside_the_text_they_support() -> None:
+    quiet = CitationCharLocation(
+        type="char_location",
+        cited_text="Very quiet. ",
+        document_index=1,
+        document_title="Listing 1: guest review 1",
+        start_char_index=0,
+        end_char_index=12,
+    )
+    sleeps = CitationContentBlockLocation(
+        type="content_block_location",
+        cited_text="Sleeps 2.",
+        document_index=0,
+        document_title="Listing 1: facts",
+        start_block_index=0,
+        end_block_index=1,
+    )
+    backend, _ = backend_for(
+        sdk_message(
+            content=[
+                SdkTextBlock(type="text", text="1: "),
+                SdkTextBlock(type="text", text="Quiet, for two.", citations=[quiet, sleeps]),
+            ]
+        )
+    )
+
+    response = backend.complete(request(messages=(Message("user", (PIECES, PROSE)),)))
+
+    assert response.content == (
+        TextBlock("1: "),
+        TextBlock(
+            "Quiet, for two.",
+            citations=(Citation(1, 0, 12, "Very quiet. "), Citation(0, 0, 1, "Sleeps 2.")),
+        ),
+    )
+
+
+def test_a_citation_scout_cannot_check_raises_with_what_the_call_cost() -> None:
+    """A page of a PDF, which Scout never sends: nothing here to hold it against."""
+    page = CitationPageLocation(
+        type="page_location",
+        cited_text="Very quiet.",
+        document_index=0,
+        start_page_number=1,
+        end_page_number=2,
+    )
+    backend, _ = backend_for(
+        sdk_message(content=[SdkTextBlock(type="text", text="Quiet.", citations=[page])])
+    )
+
+    with pytest.raises(LlmResponseError, match="page_location") as caught:
+        backend.complete(request())
+    assert caught.value.usage == Usage(input_tokens=10, output_tokens=5)
+
+
+def test_documents_and_a_schema_are_refused_together_before_the_call() -> None:
+    """The API answers the pair with a 400."""
+    backend, stub = backend_for(sdk_message())
+
+    with pytest.raises(LlmApiError, match="documents to cite and a response schema") as caught:
+        backend.complete(
+            request(messages=(Message("user", (PROSE,)),), response_schema=PRICE_SCHEMA)
+        )
+    assert not caught.value.retryable
+    assert stub.messages.kwargs == {}
 
 
 def test_tool_use_and_tool_result_blocks_round_trip_to_the_wire() -> None:

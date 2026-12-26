@@ -33,9 +33,11 @@ from anthropic import transform_schema
 from anthropic.types import ContentBlock as AnthropicContentBlock
 from anthropic.types import (
     ContentBlockParam,
+    DocumentBlockParam,
     MessageParam,
     OutputConfigParam,
     TextBlockParam,
+    TextCitation,
     ToolParam,
     ToolUnionParam,
 )
@@ -45,7 +47,10 @@ from anthropic.types.message_create_params import MessageCreateParamsNonStreamin
 from pydantic import SecretStr
 
 from scout.llm.backend import (
+    WORTH_TRYING_S,
+    Citation,
     ContentBlock,
+    DocumentBlock,
     Effort,
     LlmApiError,
     LlmRefusalError,
@@ -61,7 +66,7 @@ from scout.llm.backend import (
     ToolDefinition,
     ToolResultBlock,
     ToolUseBlock,
-    check_effort,
+    check_request,
     require_an_answer,
     structured_output,
 )
@@ -90,11 +95,6 @@ _RETRYABLE_STATUSES: frozenset[int] = frozenset({408, 409, 429})
 # Before the first retry of a call held to a deadline, when the server did not
 # say how long to wait. The SDK's own figure.
 _FIRST_RETRY_WAIT_S = 0.5
-
-# The least time in which a try could plausibly be answered. With less than this
-# left after the wait, a retry would only turn the API's own error into a
-# timeout, and spend the last of the query's time doing it.
-_WORTH_TRYING_S = 5.0
 
 # How far past its timeout a try is allowed for. The timeout is on the socket, so
 # connecting comes on top of it, and a try cut off at the ceiling ends a little
@@ -129,7 +129,7 @@ class AnthropicBackend:
 
     def complete(self, request: LlmRequest) -> LlmResponse:
         """Run one turn against the API."""
-        check_effort(request)
+        check_request(request)
 
         params = to_create_params(request)
         try:
@@ -171,7 +171,8 @@ class AnthropicBackend:
         same timeout, so a healthy answer would have to fit in half the time,
         and between tries they sleep for as long as the server's Retry-After
         asks. So they are off here, and a failed try is made again only if there
-        is time to wait and then to be answered.
+        is time to wait and then to be answered. With less, a retry would only turn
+        the API's own error into a timeout.
 
         A try gets the time that is left, up to the client's own ceiling, which
         is there so that one hung socket cannot use up a whole query. When what
@@ -191,7 +192,7 @@ class AnthropicBackend:
             except (anthropic.APIStatusError, anthropic.APIConnectionError) as exc:
                 wait_s = _retry_wait_s(exc, retry)
                 left_s = give_up_at - time.monotonic()
-                if wait_s is None or left_s < wait_s + _WORTH_TRYING_S:
+                if wait_s is None or left_s < wait_s + WORTH_TRYING_S:
                     raise
                 logger.warning(
                     "retrying an Anthropic call in %.1f s (%s)", wait_s, type(exc).__name__
@@ -202,7 +203,7 @@ class AnthropicBackend:
         )
 
     def _try_timeout_s(self, left_s: float) -> float:
-        if left_s < self._timeout_s + _OVERRUN_S + _FIRST_RETRY_WAIT_S + _WORTH_TRYING_S:
+        if left_s < self._timeout_s + _OVERRUN_S + _FIRST_RETRY_WAIT_S + WORTH_TRYING_S:
             # Never zero or less, which the client refuses rather than timing out.
             return max(_MIN_TRY_S, left_s)
         return self._timeout_s
@@ -332,6 +333,8 @@ def _to_message_param(message: Message) -> MessageParam:
 def _to_block_param(block: ContentBlock) -> ContentBlockParam:
     if isinstance(block, TextBlock):
         return {"type": "text", "text": block.text}
+    if isinstance(block, DocumentBlock):
+        return _to_document_param(block)
     if isinstance(block, ThinkingBlock):
         return {
             "type": "thinking",
@@ -357,6 +360,23 @@ def _to_block_param(block: ContentBlock) -> ContentBlockParam:
     # A block type added to the union and missed here fails type-checking,
     # rather than going out on the wire as whatever the last branch built.
     assert_never(block)
+
+
+def _to_document_param(document: DocumentBlock) -> DocumentBlockParam:
+    param: DocumentBlockParam = {
+        "type": "document",
+        "title": document.title,
+        "source": (
+            {"type": "text", "media_type": "text/plain", "data": document.content}
+            if isinstance(document.content, str)
+            else {
+                "type": "content",
+                "content": [{"type": "text", "text": piece} for piece in document.content],
+            }
+        ),
+        "citations": {"enabled": True},
+    }
+    return param
 
 
 # --- Translation, back -----------------------------------------------------
@@ -434,7 +454,13 @@ def _from_block(block: AnthropicContentBlock, *, model: str, usage: Usage) -> Co
     safety-redacted.
     """
     if block.type == "text":
-        return TextBlock(block.text)
+        return TextBlock(
+            block.text,
+            citations=tuple(
+                _from_citation(citation, model=model, usage=usage)
+                for citation in block.citations or ()
+            ),
+        )
     if block.type == "thinking":
         return ThinkingBlock(thinking=block.thinking, signature=block.signature)
     if block.type == "redacted_thinking":
@@ -448,6 +474,28 @@ def _from_block(block: AnthropicContentBlock, *, model: str, usage: Usage) -> Co
         f"so part of this answer cannot be read",
         model=model,
         usage=usage,
+    )
+
+
+def _from_citation(citation: TextCitation, *, model: str, usage: Usage) -> Citation:
+    """One citation, of either kind of document Scout sends.
+
+    Any other kind points into something Scout never sent, so there is nothing to
+    check it against. It raises, as a content block Scout does not model does.
+    """
+    if citation.type == "char_location":
+        start, end = citation.start_char_index, citation.end_char_index
+    elif citation.type == "content_block_location":
+        start, end = citation.start_block_index, citation.end_block_index
+    else:
+        raise LlmResponseError(
+            f"a citation of type {citation.type!r} is one Scout does not model, so what this "
+            f"answer rests on cannot be read",
+            model=model,
+            usage=usage,
+        )
+    return Citation(
+        document=citation.document_index, start=start, end=end, quote=citation.cited_text
     )
 
 

@@ -13,6 +13,7 @@ from scout.llm import build_backend
 from scout.llm.backend import (
     EFFORT_MODELS,
     FINISHED_STOP_REASONS,
+    Citation,
     LlmBackend,
     LlmEmptyResponseError,
     LlmError,
@@ -234,6 +235,13 @@ def test_a_broken_character_is_replaced_before_a_turn_is_sent_back() -> None:
     assert call.arguments == {"�": ["�x", 2, None], "limit": 5}
     # What the model asked for is still there to be judged as it was sent.
     assert response.tool_uses[0].arguments[half] == [f"{half}x", 2, None]
+
+
+def test_a_cited_answer_goes_back_as_its_words_alone() -> None:
+    cited = TextBlock("It is quiet.", citations=(Citation(0, 0, 9, "So quiet."),))
+    response = LlmResponse(model="m", content=(cited,), stop_reason="end_turn", usage=Usage())
+
+    assert response.as_message().content == (TextBlock("It is quiet."),)
 
 
 def test_only_a_natural_stop_counts_as_finished() -> None:

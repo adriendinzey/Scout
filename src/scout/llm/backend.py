@@ -30,7 +30,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from typing import Any, Literal, Protocol, runtime_checkable
+from typing import Any, Final, Literal, Protocol, runtime_checkable
 
 from scout.llm.pricing import Usage, model_alias
 
@@ -72,6 +72,11 @@ Effort = Literal["low", "medium", "high", "xhigh", "max"]
 #: level and thinks at its own default, while a model wrongly on it rejects
 #: every request. A test fails until each model in the rate table is placed.
 EFFORT_MODELS: frozenset[str] = frozenset({"claude-haiku-5-5", "claude-sonnet-5", "claude-opus-5"})
+
+
+#: The least time in which a call could plausibly be answered. With less than this
+#: left, asking spends the time and most likely comes back with nothing.
+WORTH_TRYING_S: Final = 5.0
 
 
 def takes_effort(model: str) -> bool:
@@ -185,10 +190,49 @@ class LlmEmptyResponseError(LlmResponseError):
 
 
 @dataclass(frozen=True, slots=True)
+class DocumentBlock:
+    """Source material sent for the model to cite, always with citations on.
+
+    Always on because the API refuses a request that mixes documents with
+    citations on and off, and nothing in Scout sends one it does not want cited.
+    """
+
+    #: Shown to the model and never citable, so it may say what the document is.
+    title: str
+    #: What can be cited. A string is prose, which the API splits into sentences.
+    #: A tuple is cited by the piece: each item is the least that can be cited.
+    content: str | tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Citation:
+    """A passage the API says a span of its answer rests on.
+
+    The API builds it from the documents it was sent rather than from what the
+    model typed. Whether it is a passage worth relying on, such as one from the
+    right document, is for the caller to check.
+    """
+
+    #: Which of the request's documents, counted from 0 over every message.
+    document: int
+    #: From `start` up to but not including `end`: characters of a document sent as
+    #: prose, and pieces of one sent in pieces.
+    start: int
+    end: int
+    #: The passage, as the API copied it out.
+    quote: str
+
+
+@dataclass(frozen=True, slots=True)
 class TextBlock:
-    """A span of assistant prose."""
+    """A span of prose, and what it cites.
+
+    A cited answer arrives as many of these, split in the middle of lines. Join
+    their text with nothing between, not with :attr:`LlmResponse.text`.
+    """
 
     text: str
+    citations: tuple[Citation, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -240,7 +284,14 @@ class ToolResultBlock:
     is_error: bool = False
 
 
-ContentBlock = TextBlock | ThinkingBlock | RedactedThinkingBlock | ToolUseBlock | ToolResultBlock
+ContentBlock = (
+    TextBlock
+    | DocumentBlock
+    | ThinkingBlock
+    | RedactedThinkingBlock
+    | ToolUseBlock
+    | ToolResultBlock
+)
 
 Role = Literal["user", "assistant"]
 
@@ -333,7 +384,10 @@ class LlmResponse:
 
     @property
     def text(self) -> str:
-        """Every text block, joined. Empty when the turn was only a tool call."""
+        """Every text block, a line each. Empty when the turn was only a tool call.
+
+        Not for a cited answer, whose lines are split across blocks.
+        """
         return "\n".join(block.text for block in self.content if isinstance(block, TextBlock))
 
     @property
@@ -358,7 +412,8 @@ class LlmResponse:
         a blank text block, which the API refuses, and a broken character (half
         of a surrogate pair), which cannot be encoded at all. Either would fail
         the next request and lose the run with it. Thinking blocks are never
-        touched, because one is valid only exactly as it was produced.
+        touched, because one is valid only exactly as it was produced. Citations
+        are left behind, because no conversation of Scout's goes on past one.
         """
         return Message(
             role="assistant",
@@ -402,7 +457,8 @@ class LlmBackend(Protocol):
         """Run one turn.
 
         Raises:
-            LlmApiError: the call failed; ``retryable`` says whether to try again.
+            LlmApiError: the call failed, or :func:`check_request` refused to make
+                it; ``retryable`` says whether to try again.
             LlmTimeoutError: the call failed because no answer came in time.
             LlmRefusalError: the model declined.
             LlmEmptyResponseError: the turn finished with no content, or with
@@ -413,13 +469,33 @@ class LlmBackend(Protocol):
         ...
 
 
-def check_effort(request: LlmRequest) -> None:
-    """Refuse, before the call, an effort level for a model not listed as taking one.
+def check_request(request: LlmRequest) -> None:
+    """Refuse, before the call, a request the API is known to answer with a 400.
 
-    Shared by both backends, so the boundary enforces :data:`EFFORT_MODELS`
-    rather than trusting each node to have asked :func:`takes_effort`. The API
-    answers Haiku 4.5 with a 400; a model Scout has no rate for could not be
-    priced anyway.
+    Shared by both backends, so a test on the fake cannot pass with a request the
+    real one would refuse.
+    """
+    _check_effort(request)
+    _check_citations(request)
+
+
+def _check_citations(request: LlmRequest) -> None:
+    """The API will not cite and hold an answer to a schema in one request."""
+    sent = (block for message in request.messages for block in message.content)
+    if request.response_schema is not None and any(isinstance(b, DocumentBlock) for b in sent):
+        raise LlmApiError(
+            "the request sends documents to cite and a response schema, and the API refuses "
+            "the two together; ask for one line per field and read the lines instead",
+            retryable=False,
+        )
+
+
+def _check_effort(request: LlmRequest) -> None:
+    """An effort level goes only to a model listed as taking one.
+
+    So the boundary enforces :data:`EFFORT_MODELS` rather than trusting each node
+    to have asked :func:`takes_effort`. The API answers Haiku 4.5 with a 400; a
+    model Scout has no rate for could not be priced anyway.
     """
     if request.effort is not None and not takes_effort(request.model):
         raise LlmApiError(
