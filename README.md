@@ -119,7 +119,7 @@ Both modes share the tools, the 20-row cap on a search, the group-size floor, th
 
 ### The first real runs
 
-This is the agent on the real model and the real London index, on 2026-12-26. It is the output of `scout ask --redact`, which leaves out what the agent wrote after reading listing titles. The eight listings are cut as well, because this repository holds no listing data.
+This is the agent on the real model and the real London index, on 2026-12-26. It is what `scout ask --redact` prints, which leaves out what the agent wrote after reading listing titles. The eight listings are cut as well, because this repository holds no listing data.
 
 ```
 Query:       3-bed in Hackney under £60 a night, 5-star, good for working remotely
@@ -158,11 +158,15 @@ Tokens:      5,601 input, 11,595 written to the cache, 19,983 read from the cach
 Startup:     6.5 s before that, loading the embedding model and connecting to the database
 ```
 
-The request is hard on purpose: one listing in 92,633 meets it. The agent counted before it searched, saw that the rating excluded seven of the eight that met everything else, and dropped only that filter. In its own words, removed above, it said that one listing met everything, that dropping the rating gave eight, and that three of those had a workspace. Each of those was checked against exact counts and was true.
+The request is hard on purpose: one listing in 92,633 meets it. The agent counted before it searched, saw that the rating excluded seven of the eight that met everything else, and dropped only that filter. These are its closing words, quoted after a check that they name no listing or host, with one listing's details cut:
+
+> "Only one Hackney listing meets all of your filters […]. Dropping the 5-star floor gives eight listings, all under £60 with 3 or more bedrooms, but most are unrated or have few reviews, so the rating floor was what removed nearly all of them. Adding a dedicated workspace leaves three of those eight, which is a useful bonus but not a requirement."
+
+Every claim in it was checked against the saved results and exact counts, and was true. **True is not the same as useful.** Seven of the eight are private rooms for one guest, in homes with three or more bedrooms, which is probably not what "3-bed" meant. The agent did not say so, although its instructions ask it to say when what it found does not really suit the request. The cut part describes a single listing, which its instructions also tell it not to do.
 
 The index by itself missed that one listing. Checking every listing found it ([why](docs/ARCHITECTURE.md#4-retrieval)).
 
-**The run before this one went wrong**, on the same request the day before. The agent said that no listing met the request when one did, that it had not loosened the rating when it had, and that Scout cannot filter on a workspace when it can. Three things changed in between: a search that comes back short checks every listing, each search result tells the agent which of the request's filters it let go, and the agent is told which amenities a request hints at. One good run does not show that this holds. The evaluation has to.
+**The run before this one went wrong**, on the same request the day before. The agent said that no listing met the request when one did, that it had not loosened the rating when it had, and that Scout cannot filter on a workspace when it can. Four things changed in between. A search that comes back short checks every listing. Each search result tells the agent which of the request's filters it let go. The agent is told which amenities a request hints at. And its instructions were rewritten to rule out each of these mistakes, so part of the improvement may be that it was told not to make them. One run without them does not show that they are gone. The evaluation has to.
 
 | Same request, one run each | Agent, 2026-12-25 | Agent, 2026-12-26 | Fixed, 2026-12-25 |
 |---|---|---|---|
@@ -171,7 +175,7 @@ The index by itself missed that one listing. Checking every listing found it ([w
 | Time | 13.1 s | 9.7 s | 2.2 s |
 | Cost | $0.00329 | $0.00296 | $0.00016 |
 
-Fixed mode has not run on the real model since the search changed. Parse is not consistent either: over these runs it read "5-star" as a rating of at least 4.5 once and 5 twice.
+Fixed mode's cost is not like for like: its run read Parse's prompt from the cache, and both agent runs paid about $0.0006 to write it there. It has not run on the real model since the search changed. Parse is not consistent either: over these runs it read "5-star" as a rating of at least 4.5 once and 5 twice.
 
 ## What it costs to run
 

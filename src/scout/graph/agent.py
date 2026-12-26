@@ -114,8 +114,8 @@ AGENT_EFFORT: Final[Effort] = "medium"
 #: sentences. The rest is room to think. A turn that runs out ends the run with
 #: ``error``, so too little is expensive, while too much costs nothing unless it
 #: is used, and then at most $0.004 a turn at Haiku 5.5's price. A turn that did
-#: use it all might not fit in the 30 seconds the client gives one try. No real
-#: agent turn has been measured yet.
+#: use it all might not fit in the 30 seconds the client gives one try. The nine
+#: turns of the first two real runs wrote 195 to 548 tokens.
 AGENT_MAX_TOKENS: Final = 8192
 
 

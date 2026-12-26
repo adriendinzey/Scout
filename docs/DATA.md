@@ -219,7 +219,11 @@ returned, the record keeps counts and measurements only. A test in
 tries to pass it on. **The agent's closing explanation is its own words too**, and
 nothing checks them, so `--redact` leaves it out of the JSON and of the trace. It
 does the same in fixed mode, where code writes the explanation and it could not
-quote a listing, so that there is one rule to remember and to test. The plain trace
+quote a listing, so that there is one rule to remember and to test. **One quotation is
+published on purpose:** the README has the closing words of one real run (owner's
+decision, 2026-12-26), checked first to name no listing
+or host, with the details of a single listing cut. That is not a rule for others: each
+would need the same. The plain trace
 cannot fail closed the same way, because it is drawn by code rather than built from
 the allowlist. With `--redact` it leaves out listing names, the search text the
 agent wrote, the explanation and a `near` filter's point, and it prints no ids
