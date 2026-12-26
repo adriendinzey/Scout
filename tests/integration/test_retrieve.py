@@ -573,18 +573,42 @@ def test_listings_that_vanish_before_the_check_are_an_error_not_a_complete_answe
 ) -> None:
     run_branch = search_module._fetch_branch
 
+    """One gone is enough, however many others the check found instead."""
+
     def reloaded_in_between(
         cursor: psycopg.Cursor[DictRow], query: RetrievalQuery
     ) -> list[DictRow]:
         rows = run_branch(cursor, query)
-        reads.append(query)
-        return rows if len(reads) == 1 else []
+        reads.append(rows)
+        if len(reads) == 1:
+            return rows
+        assert len(rows) > len(reads[0])
+        return [row for row in rows if row["id"] != reads[0][0]["id"]]
 
-    reads: list[RetrievalQuery] = []
+    reads: list[list[DictRow]] = []
     monkeypatch.setattr(search_module, "_fetch_branch", reloaded_in_between)
 
-    with pytest.raises(RetrievalError, match=r"fewer than the .* the index had just returned"):
+    with pytest.raises(RetrievalError, match=r"1 of the \d+ listings the index found"):
         retriever.search(FEW, QUERY_TEXT, limit=EF_SEARCH)
+
+
+def test_a_check_the_query_has_no_time_for_keeps_what_the_index_found(
+    retriever: Retriever, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Those listings match. Only the claim that they are all of them is lost."""
+    alone = _index_alone(retriever).search(FEW, QUERY_TEXT, limit=EF_SEARCH)
+
+    def cancelled(conn: Connection, query: RetrievalQuery) -> None:
+        raise psycopg.errors.QueryCanceled("canceling statement due to statement timeout")
+
+    monkeypatch.setattr(search_module, "_refuse_an_index", cancelled)
+    result = retriever.with_deadline(lambda: 1.0).search(FEW, QUERY_TEXT, limit=EF_SEARCH)
+
+    assert alone.candidates and result.candidates == alone.candidates
+    assert not result.attempt.exact and not result.attempt.found_all
+
+    with pytest.raises(RetrievalError):  # Cancelled with time to spare: the database failing.
+        retriever.with_deadline(lambda: 30.0).search(FEW, QUERY_TEXT, limit=EF_SEARCH)
 
 
 def test_an_amenity_without_a_column_is_a_recorded_post_filter(

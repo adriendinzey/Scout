@@ -153,7 +153,7 @@ it lists.
                "neighbourhood": "Hackney", "room_type": "Entire home/apt",
                "price": 120.0, "accommodates": 2, "rating": 4.85, "reviews": 41}],
  "excludes_unknown": ["max_price"],
- "note": "Every listing was checked: no others match these filters."}
+ "note": "Every searchable listing was checked: no others match these filters."}
 ```
 
 Every row carries those nine fields. A field the filter set narrowed on is
@@ -218,8 +218,8 @@ leaves it out, is refused. Raising it is fine.
 `where_clause`, composed by the same code as the search's, so a `float4` bound
 rounds the same way and an amenity reaches the same column. It leaves out any
 listing without an embedding, because a ranked scan never returns one. The
-count is exact whichever conditions the index could have taken, so it is the
-check on a short search. A test runs the search's own statements, every
+count is exact whichever conditions the index could have taken. A search that comes
+back short reads every row too, so the two agree. A test runs the search's own statements, every
 fan-out branch, as exact scans with no limit, and compares the ids they match
 with the count.
 
@@ -610,8 +610,13 @@ the same statement as `search_exact`. That is the classic pre-filter, which is r
 exactly when few rows match and wrong when many do. Raising `ef_search` to its ceiling
 of 1,000 was no faster, at about 110 ms, and still missed some. A search whose index fills
 the limit never pays for the check. It is still approximate: it may not hold the very
-closest. If the check finds fewer listings than the index just had, the data has changed
-between the two, and the search raises.
+closest.
+
+The promise has three edges. It covers *searchable* listings, those with an embedding: one
+waiting to be embedded again after its text changed is in no search and no count. If the
+query's own time runs out during the check, the search hands on what the index found and
+says that it may not be all. And if a listing the index found is gone by the time every
+listing is checked, the data has changed in between, and the search raises.
 
 **Nothing exact is counted as the index's work.** The attempt keeps what the index found
 by itself in `index_rows`, and says in `exact` whether every listing was then checked.

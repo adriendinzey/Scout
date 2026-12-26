@@ -425,7 +425,7 @@ def test_a_query_nothing_matches_completes_with_no_candidates_and_no_error(
     warnings = [record for record in caplog.records if record.levelno >= logging.WARNING]
     assert warnings == [], f"an empty result was logged as a problem: {warnings}"
 
-    assert "none: every listing was checked, and none matches" in render_trace(
+    assert "none: every searchable listing was checked, and none matches" in render_trace(
         result, outcome.names
     )
     document = run_to_json(result, outcome.names)

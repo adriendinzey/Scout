@@ -159,8 +159,9 @@ def short_result_note(search: SearchResult) -> str | None:
     """What fewer listings than the limit says about how many match.
 
     ``None`` when the search filled its limit. Usually that these are all of them,
-    because every listing was checked. When the check is turned off, one sentence
-    on why they may not be, because the model cannot see it: conditions the
+    because every searchable listing was checked. When the check is turned off, or
+    ran out of time, one sentence on why they may not be, because the model cannot see
+    it: conditions the
     index could not take were applied to the at most ``ef_search`` rows the
     ranked scan returned on the others alone (on London a 3x2 disjunction
     returned 11 of 100 while 5,276 matched), and even fully pushed down, when few
@@ -170,7 +171,7 @@ def short_result_note(search: SearchResult) -> str | None:
     if attempt.rows >= attempt.limit:
         return None
     if attempt.found_all:
-        return "Every listing was checked: no others match these filters."
+        return "Every searchable listing was checked: no others match these filters."
     if attempt.post_filtered:
         arguments = filter_arguments(attempt.post_filter_columns, attempt.filters)
         many = len(arguments) > 1

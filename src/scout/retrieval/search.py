@@ -62,6 +62,12 @@ from scout.retrieval.query import (
     measure_query,
 )
 
+#: How near its time limit a query has to be for something that ran out of time
+#: to be the query's own clock. Not zero, because the clocks differ: Postgres
+#: times a statement on the wall clock, which can jump, and a jump cancels the
+#: statement early. Jumps of about 1.4 seconds were seen under WSL.
+CLOCK_SLACK_S: Final = 2.0
+
 
 class RetrievalError(RuntimeError):
     """A search could not be run. Never "no results": those are an empty tuple."""
@@ -157,8 +163,10 @@ class Attempt:
     null_excluding_columns: tuple[str, ...]
     #: What the index found by itself: after the merge, the dedupe, and the truncation.
     index_rows: int
-    #: Whether every listing was then checked, because `index_rows` fell short of
-    #: `limit`. The candidates are then exact, whatever the branches missed.
+    #: Whether every searchable listing was then checked, because `index_rows` fell
+    #: short of `limit`. The candidates are then exact, whatever the branches missed.
+    #: Searchable means it has an embedding: one waiting to be embedded again is in
+    #: no search and no count.
     exact: bool
     #: Candidates returned. `index_rows`, unless the search was exact.
     rows: int
@@ -180,7 +188,7 @@ class Attempt:
 
     @property
     def found_all(self) -> bool:
-        """Whether the candidates are every listing that matches, not only the closest."""
+        """Whether the candidates are every searchable listing that matches."""
         return self.exact and self.rows < self.limit
 
 
@@ -590,7 +598,8 @@ class Retriever:
         Returns at most `limit` candidates -- the configured candidate pool when
         not given.
 
-        **A short or empty result is every listing that matches** (`found_all`).
+        **A short or empty result is every searchable listing that matches**
+        (`found_all`), unless the query ran out of time before that could be checked.
         The index alone cannot promise that. Its walk has a budget, and when a
         handful of listings in the whole table match, it often ends before it
         reaches them. A post-filter (`attempt.post_filtered`, which a capped
@@ -647,15 +656,9 @@ class Retriever:
         index_rows = len(candidates)
         exact = self._settings.exact_when_short and index_rows < limit
         if exact:
-            candidates = self._read_every_row(filters, vector, semantic_query, limit=limit)
-            if len(candidates) < index_rows:
-                # Every row is a superset of what the index walked, so rows have gone
-                # since. Called complete, this would say that nothing else matches.
-                raise RetrievalError(
-                    f"checking every listing for {semantic_query!r} found {len(candidates)}, "
-                    f"fewer than the {index_rows} the index had just returned; the data was "
-                    f"reloaded under a running process, so run the query again"
-                )
+            checked = self._check_every_row(candidates, filters, vector, semantic_query, limit)
+            exact = checked is not None
+            candidates = candidates if checked is None else checked
         attempt = Attempt(
             filters=filters,
             semantic_query=semantic_query,
@@ -830,6 +833,37 @@ class Retriever:
         return self._read_every_row(
             filters, self._embed(semantic_query), semantic_query, limit=limit
         )
+
+    def _check_every_row(
+        self,
+        found: tuple[Candidate, ...],
+        filters: Filters,
+        vector: Sequence[float],
+        semantic_query: str,
+        limit: int,
+    ) -> tuple[Candidate, ...] | None:
+        """The true closest, after the index `found` fewer than `limit`.
+
+        ``None`` if the query's own time ran out first. What the index found is
+        still worth handing on, as long as nobody calls it complete.
+        """
+        try:
+            checked = self._read_every_row(filters, vector, semantic_query, limit=limit)
+        except RetrievalError as exc:
+            held = self._remaining_s
+            if exc.timed_out and held is not None and held() <= CLOCK_SLACK_S:
+                return None
+            raise
+        # Below the limit this is every match, so it has to hold all the index found.
+        # By id, because as many may have come as gone.
+        gone = {candidate.id for candidate in found} - {candidate.id for candidate in checked}
+        if gone and len(checked) < limit:
+            raise RetrievalError(
+                f"{len(gone)} of the {len(found)} listings the index found for "
+                f"{semantic_query!r} were gone when every listing was checked; the data was "
+                f"reloaded under a running process, so run the query again"
+            )
+        return checked
 
     def _read_every_row(
         self, filters: Filters, vector: Sequence[float], semantic_query: str, *, limit: int

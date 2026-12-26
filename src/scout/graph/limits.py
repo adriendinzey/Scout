@@ -38,20 +38,14 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Final, Literal
+from typing import Any, Literal
 
 from scout.config import Settings
-from scout.retrieval.search import RetrievalError
+from scout.retrieval.search import CLOCK_SLACK_S, RetrievalError
 
 #: A limit that ended a run, as the run records it. The other ways a run ends,
 #: finishing and failing, are not limits.
 LimitReached = Literal["tool_budget", "search_budget", "cost_ceiling", "timeout"]
-
-#: How near its time limit a query has to be for something that ran out of time
-#: to be the query's own clock. Not zero, because the clocks differ: Postgres
-#: times a statement on the wall clock, which can jump, and a jump cancels the
-#: statement early. Jumps of about 1.4 seconds were seen under WSL.
-CLOCK_SLACK_S: Final = 2.0
 
 
 @dataclass(frozen=True, slots=True)

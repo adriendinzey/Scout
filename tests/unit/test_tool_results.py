@@ -121,7 +121,9 @@ class TestShortResults:
 
         body = SearchListingsResult(result).to_json()
 
-        assert body["note"] == "Every listing was checked: no others match these filters."
+        assert (
+            body["note"] == "Every searchable listing was checked: no others match these filters."
+        )
         assert "post_filtered" not in body, "a warning about a check that no longer matters"
 
     def test_a_full_result_needs_no_note_even_when_every_listing_was_checked(self) -> None:

@@ -378,7 +378,7 @@ def steps(result: RunResult, *, redact: bool = False) -> list[str]:
 
 
 def test_every_tool_call_is_a_step_with_what_changed_what_came_back_and_how_long() -> None:
-    raised = attempt(filters=LOOSER, branches=(), null_excluding_columns=(), rows=11, limit=20)
+    raised = attempt(filters=LOOSER, branches=(), null_excluding_columns=(), rows=11, limit=11)
     result = run(
         attempts=(raised,),
         tool_calls=(
@@ -404,7 +404,7 @@ def test_every_tool_call_is_a_step_with_what_changed_what_came_back_and_how_long
         " £38    44 ms",
         "                                                                      to £1,833",
         " 4  search_listings  max_price £150 → £172.5                          11 listings"
-        "              63 ms",
+        " (limit)      63 ms",
     ]
 
 
@@ -659,8 +659,26 @@ def test_every_value_a_listing_may_not_state_has_a_plain_name() -> None:
 
 
 def test_a_clean_search_states_no_caveats() -> None:
-    clean = attempt(null_excluding_columns=(), branches=())
+    clean = attempt(null_excluding_columns=(), branches=(), rows=100, index_rows=100)
     assert len(steps(run(attempts=(clean,)))) == 1
+
+
+def test_a_short_search_that_was_not_checked_says_more_may_match() -> None:
+    """With the check turned off, or with no time left for it."""
+    short = attempt(null_excluding_columns=(), branches=(), rows=4, index_rows=4)
+    assert "not every listing was checked, and the index can miss some that match" in flat(
+        render_trace(run(attempts=(short,)), NAMES)
+    )
+
+
+def test_a_count_and_a_checked_search_that_disagree_are_blamed_on_the_data() -> None:
+    checked = attempt(rows=2, index_rows=1, exact=True, branches=())
+    result = run(attempts=(checked,), tool_calls=(count_call(3), search_call(checked)))
+
+    text = flat("\n".join(steps(result)))
+
+    assert "but this search returned 2: the data changed between the two" in text
+    assert "approximate" not in text
 
 
 def test_a_search_that_missed_listings_a_count_found_says_so() -> None:
@@ -953,21 +971,29 @@ def test_no_match_after_checking_every_listing_is_said_to_be_proof() -> None:
     checked = attempt(rows=0, index_rows=0, exact=True, post_filter_columns=("has_gym",))
     text = flat(render_trace(run(candidates=(), attempts=(checked,)), NAMES))
 
-    assert "Results: none: every listing was checked, and none matches" in text
+    assert (
+        "Results: none: every searchable listing was checked, and none matches these searches"
+        in text
+    )
     assert "after the scan" not in text
 
 
 @pytest.mark.parametrize(
     ("index_rows", "rows", "says"),
     [
-        (4, 8, "the index found only 4, so every listing was checked, which found all 8"),
+        (
+            4,
+            8,
+            "the index found only 4, so every searchable listing was checked, which found all 8",
+        ),
         (
             12,
             100,
-            "the index found only 12, so every listing was checked, which found the closest 100",
+            "the index found only 12, so every searchable listing was checked, which found the "
+            "closest 100",
         ),
-        (8, 8, "every listing was checked: no others match"),
-        (0, 0, "every listing was checked: none matches"),
+        (8, 8, "every searchable listing was checked: no others match"),
+        (0, 0, "every searchable listing was checked: none matches"),
     ],
 )
 def test_a_search_that_checked_every_listing_says_what_the_index_had_missed(
