@@ -93,9 +93,30 @@ the trace are the part of this project worth showing, and a prebuilt agent hides
 exactly those. The same reasoning applies to the graph itself: an explicit
 `StateGraph` for each mode (`src/scout/graph/build.py`), with named nodes and
 visible edges. `scout graph --mermaid --mode agent` or `--mode fixed` prints its
-diagram from the compiled graph, and a test fails when the README's copy is not
+diagram from the compiled graph, and a test fails when the copies below are not
 that output. The agent's tool loop is not in its diagram, because it is code inside
-one node rather than edges between several.
+one node rather than edges between several. The README has a sketch of it, drawn by
+hand.
+
+<!-- Printed by `scout graph --mermaid --mode agent`. Do not edit by hand. -->
+```mermaid
+graph TD;
+	__start__ --> parse;
+	parse --> agent;
+	agent --> __end__;
+```
+
+Fixed mode's loop is made of edges, so its diagram shows it:
+
+<!-- Printed by `scout graph --mermaid --mode fixed`. Do not edit by hand. -->
+```mermaid
+graph TD;
+	__start__ --> parse;
+	check -. &nbsp;answer&nbsp; .-> __end__;
+	check -. &nbsp;relax&nbsp; .-> retrieve;
+	parse --> retrieve;
+	retrieve --> check;
+```
 
 **A graph that does not end is an error.** LangGraph counts a step for each node a
 run visits, and stops at a limit of 10,007 by default. Scout sets its own: exactly

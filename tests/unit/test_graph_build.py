@@ -6,7 +6,7 @@ and no database. What is under test is the wiring: that the nodes are the ones
 named, joined as drawn; that what Parse produced is exactly what gets searched;
 that every failure leaves the graph as itself rather than as a run with no
 candidates; that a graph which does not end is an error; and that the pictures in
-the README are the graphs that run.
+`docs/ARCHITECTURE.md` are the graphs that run.
 
 What each mode does with a request is `test_agent_loop.py`'s and
 `test_fixed_mode.py`'s.
@@ -61,6 +61,7 @@ from tests.unit.tool_fakes import VOCABULARY, FakeListings, candidate
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 README = REPO_ROOT / "README.md"
+ARCHITECTURE = REPO_ROOT / "docs" / "ARCHITECTURE.md"
 #: Every directory of Python the repository ships or runs: the package, its
 #: tests, and the operator scripts and evaluation harness as they grow.
 SCANNED = ("src", "tests", "scripts", "eval")
@@ -177,21 +178,21 @@ def test_node_names_are_the_ones_the_diagram_and_the_store_will_use() -> None:
 # --- The pictures of them ------------------------------------------------------
 
 
-def readme_diagram(mode: SearchMode) -> str:
+def documented_diagram(mode: SearchMode) -> str:
     """The diagram under the marker naming the command that prints it."""
     marker = f"<!-- Printed by `scout graph --mermaid --mode {mode}`. Do not edit by hand. -->"
     block = re.search(
-        rf"{re.escape(marker)}\n+```mermaid\n(.*?)\n```", README.read_text("utf-8"), re.DOTALL
+        rf"{re.escape(marker)}\n+```mermaid\n(.*?)\n```", ARCHITECTURE.read_text("utf-8"), re.DOTALL
     )
-    assert block, f"README.md has no diagram under: {marker}"
+    assert block, f"docs/ARCHITECTURE.md has no diagram under: {marker}"
     return block.group(1)
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_the_readme_s_diagram_is_the_graph_that_runs(mode: SearchMode) -> None:
-    assert readme_diagram(mode) == mermaid(mode), (
+def test_the_documented_diagram_is_the_graph_that_runs(mode: SearchMode) -> None:
+    assert documented_diagram(mode) == mermaid(mode), (
         f"the graph has changed: paste the output of `scout graph --mermaid --mode {mode}` "
-        f"into README.md"
+        f"into docs/ARCHITECTURE.md"
     )
 
 
