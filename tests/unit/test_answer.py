@@ -53,7 +53,7 @@ from scout.llm.backend import (
 from scout.llm.fake_backend import Cited, FakeBackend, FakeTurn, cited_turn, text_turn
 from scout.retrieval.filters import Filters
 from scout.retrieval.ranking import RankedListing
-from scout.retrieval.search import Attempt
+from scout.retrieval.search import Attempt, RetrievalError
 from scout.tools.detail import ReviewExcerpt
 from tests.unit.tool_fakes import (
     LOOKUPS,
@@ -339,6 +339,13 @@ def test_a_citation_belongs_to_every_line_its_text_is_on() -> None:
     cited = Citation(0, 0, 1, "Sleeps 2 guests.")
     lines = read_reply((TextBlock("\n1: Room for two.\n2: And here", citations=(cited,)),))
     assert [line.citations for line in lines] == [(cited,), (cited,)]
+
+
+def test_a_citation_does_not_reach_a_line_its_text_only_touches() -> None:
+    """A cited span often ends in the newline. The next line then rests on nothing."""
+    cited = Citation(0, 0, 1, "Sleeps 2 guests.")
+    lines = read_reply((TextBlock("1: Room for two.\n", citations=(cited,)), TextBlock("2: Nice.")))
+    assert [line.citations for line in lines] == [(cited,), ()]
 
 
 @pytest.mark.parametrize(
@@ -726,6 +733,12 @@ def test_only_the_amenities_asked_about_are_read_and_by_the_name_asked() -> None
     )
 
     assert evidence.amenities == ("Elevator", "Dedicated workspace")
+
+
+def test_a_listing_that_vanished_is_not_said_to_lack_an_amenity() -> None:
+    source = FakeListings(reads=[[(0,)], [], []])
+    with pytest.raises(RetrievalError, match=r"listing 7 .* no longer in the database"):
+        fetch_evidence([ranked(7)], source=source, amenities=("Elevator",))
 
 
 def test_the_amenity_list_is_not_read_when_nothing_asks_about_it() -> None:
