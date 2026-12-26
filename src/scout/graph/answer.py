@@ -381,33 +381,42 @@ def response_schema() -> dict[str, Any]:
 #: much as three letters.
 SHORTEST_PASSAGE: Final = 12
 
-#: The most pieces of evidence used for one listing, as the prompt asks.
+#: The most good pieces of evidence used for one listing, as the prompt asks.
 MOST_PIECES: Final = 4
 
 #: The longest a reason may be, in words. The prompt asks for 40. This is half as many
 #: again, so that one a little over is not lost and one that runs on is not shown.
 LONGEST_REASON: Final = 60
 
-# Money in words, or a number a night. A currency sign is looked for by its kind.
+# Money in words, or a number a night. A currency sign is looked for by its kind, and the
+# request's own figures by their value (`budget_figures`).
 _PRICE: Final = re.compile(
-    r"\b(?:pounds?|quid|gbp|euros?|eur|dollars?|usd)\b"
-    r"|\d\s*(?:a|per|each|/)\s*night"
-    r"|\d\s*budget|\bbudget (?:\w+ ){0,3}\d",
+    r"(?<![^\W\d])(?:pounds?|quid|gbp|euros?|eur|dollars?|usd)(?![^\W\d])"
+    r"|\d\W*(?:per\W+person\W+)?(?:(?:a|per|each)\W+night\b|/\s*night\b|nightly\b)",
     re.IGNORECASE,
 )
+_NUMBER: Final = re.compile(r"\d+(?:\.\d+)?")
+
 # A link, a handle, an address or a phone number. Nothing an answer has to say needs one,
 # and it is the one thing a planted review could have passed on that would do a reader
-# harm, whether in the model's words or in the review's own. The endings of names are read
-# in lower case only: "clean.Es" is a missing space.
+# harm, whether in the model's words or in the review's own. Some endings of names are
+# read in lower case only, because "clean.Es" is a missing space.
 _CONTACT: Final = re.compile(
-    r"https?:|www\.|\S@\S|(?<!\w)@\w|(?:\d[\s().\-/]{0,3}){10}|\w\.[a-z]{2,}/\w"
-    r"|\w\.(?-i:com|co|org|net|info|io|ly|me|app|link|site|shop|store|online|biz|xyz|tv"
-    r"|uk|eu|de|fr|es|nl|be|ch|at|ru|us)\b",
+    r"https?:|www\.|\S@\S|(?<!\w)@[a-z]|(?:\d[\s().\-/]{0,3}){10}|\w\.(?-i:[a-z]{2,6})/\w"
+    r"|\w\.(?:com|net|org|co|uk|io|xyz|biz)\b"
+    r"|\w\.(?-i:info|app|link|site|shop|ly|tv|eu|de|fr|es|nl|ch|ru)\b",
     re.IGNORECASE,
 )
+# A day, a month and a year. Two of them beside each other have the digits of a phone number.
+_DATE: Final = re.compile(
+    r"(?<![\d./-])(?:0?[1-9]|[12]\d|3[01])[./-](?:0?[1-9]|1[0-2])[./-](?:\d{4}|\d{2})(?![./-]?\d)"
+)
 # Words in quotation marks. A single straight mark opens only where no word runs into it,
-# which leaves apostrophes alone.
-_TYPED_QUOTE: Final = re.compile(r"[\"“”]([^\"“”]+)[\"“”]|(?<!\w)['\u2018](.+?)['\u2019](?!\w)")
+# which leaves apostrophes alone, and not before the '90s or rock 'n' roll.
+_TYPED_QUOTE: Final = re.compile(
+    r"[\"“”]([^\"“”]+)[\"“”]"
+    r"|(?<!\w)['\u2018](?!\d|n\b)(.+?)['\u2019](?!\w)"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -446,23 +455,31 @@ def check_piece(
     whole = source.text[span[0] : span[1]]
     if a_fact and loosened(whole) != copied:
         return "part_of_a_fact"
-    return "contact" if _CONTACT.search(whole) else Passage(source, span)
+    return "contact" if _holds_a_contact(whole) else Passage(source, span)
 
 
 def check_evidence(
     picked: PickedListing, sources: Sequence[Source]
 ) -> list[Passage | EvidenceDropped]:
     """What becomes of each piece of evidence for one listing, in order."""
-    return [
-        check_piece(piece, picked.listing, sources) if number <= MOST_PIECES else "too_many"
-        for number, piece in enumerate(picked.evidence, start=1)
-    ]
+    checked: list[Passage | EvidenceDropped] = []
+    for piece in picked.evidence:
+        full = sum(isinstance(found, Passage) for found in checked) >= MOST_PIECES
+        checked.append("too_many" if full else check_piece(piece, picked.listing, sources))
+    return checked
 
 
 def _length(text: str) -> int:
-    return sum(
-        3 if char.isalnum() and unicodedata.east_asian_width(char) == "W" else 1 for char in text
-    )
+    return len(text) + 2 * _wide(text)
+
+
+def _wide(text: str) -> int:
+    """How many Chinese, Japanese and Korean characters, which hold more than a letter does."""
+    return sum(char.isalnum() and unicodedata.east_asian_width(char) == "W" for char in text)
+
+
+def _holds_a_contact(text: str) -> bool:
+    return _CONTACT.search(_DATE.sub("a date", text)) is not None
 
 
 @dataclass(frozen=True, slots=True)
@@ -475,7 +492,7 @@ class CheckedReason:
 
 
 def check_reason(
-    reason: str, evidence: Sequence[Passage], sources: Sequence[Source], *, query: str
+    reason: str, evidence: Sequence[Passage], sources: Sequence[Source], brief: Brief
 ) -> CheckedReason | ReasonDropped:
     """The reason with what backs it, or why it may not be shown.
 
@@ -486,15 +503,15 @@ def check_reason(
     text = " ".join(reason.split())
     if not text:
         return "blank"
-    if len(text.split()) > LONGEST_REASON:
+    if len(text.split()) + _wide(text) // 2 > LONGEST_REASON:
         return "too_long"
-    if _PRICE.search(text) or any(unicodedata.category(char) == "Sc" for char in text):
+    if _names_a_price(text, brief.parsed.filters):
         return "price"
-    if _CONTACT.search(text):
+    if _holds_a_contact(text):
         return "contact"
     if not evidence:
         return "no_evidence"
-    if not _quotes_only_what_was_sent(text, sources, query):
+    if not _quotes_only_what_was_sent(text, sources, brief.query):
         return "misquoted"
     quotes: list[GuestQuote] = []
     facts: list[str] = []
@@ -506,6 +523,20 @@ def check_reason(
         else:
             quotes.append(GuestQuote(passages=tuple(said), written=source.review.date))
     return CheckedReason(text=text, quotes=tuple(quotes), facts=tuple(facts))
+
+
+def _names_a_price(text: str, asked: Filters) -> bool:
+    """Whether ``text`` gives an amount of money.
+
+    The model is sent no listing's price. What it can repeat is the request's budget, so
+    those figures are refused with or without a currency: "450 for three nights".
+    """
+    figures = {float(number) for number in _NUMBER.findall(text.replace(",", ""))}
+    return (
+        any(unicodedata.category(char) == "Sc" for char in text)
+        or _PRICE.search(text) is not None
+        or not figures.isdisjoint(budget_figures(asked))
+    )
 
 
 def _quotes_only_what_was_sent(text: str, sources: Sequence[Source], query: str) -> bool:
@@ -555,7 +586,7 @@ def budget_text(asked: Filters, attempts: Iterable[Attempt]) -> str | None:
     else:
         spent = f"up to {_pounds(asked.max_price)} a night"
     if asked.max_price is not None and nights is not None and nights > 1:
-        total = _total_of_a_rounded_price(asked.max_price, nights)
+        total = _pounds(_total_of_a_rounded_price(asked.max_price, nights))
         spent += f", which is {'at most ' if asked.min_price else ''}{total} for {nights} nights"
     searched = [attempt.filters for attempt in attempts]
     if any({"min_price", "max_price"} & {*loosened_filters(asked, used)} for used in searched):
@@ -566,7 +597,14 @@ def budget_text(asked: Filters, attempts: Iterable[Attempt]) -> str | None:
     return f"I read your budget as {spent}."
 
 
-def _total_of_a_rounded_price(nightly: float, nights: int) -> str:
+def budget_figures(asked: Filters) -> set[float]:
+    """Every amount the request's budget comes to: a night, and for the stay."""
+    nightly = [price for price in (asked.min_price, asked.max_price) if price]
+    stays = [_total_of_a_rounded_price(price, asked.max_minimum_nights or 1) for price in nightly]
+    return {round(amount, 2) for amount in (*nightly, *stays)}
+
+
+def _total_of_a_rounded_price(nightly: float, nights: int) -> float:
     """The nights' total, as the whole pounds it was divided from when it nearly is one.
 
     "£500 for 3 nights" reaches the filters as 166.67, which three times over is £500.01.
@@ -574,7 +612,7 @@ def _total_of_a_rounded_price(nightly: float, nights: int) -> str:
     total = nightly * nights
     if abs(total - round(total)) <= 0.01 * nights:
         total = round(total)
-    return _pounds(total)
+    return total
 
 
 def _pounds(amount: float) -> str:
@@ -665,7 +703,7 @@ def answer_from(brief: Brief, response: LlmResponse) -> Answer:
             picked.reason,
             [piece for piece in pieces if isinstance(piece, Passage)],
             [source for source in sources if source.listing == picked.listing],
-            query=brief.query,
+            brief,
         )
         checked[picked.listing] = reason
         if not isinstance(reason, CheckedReason):

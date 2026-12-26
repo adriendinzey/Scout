@@ -124,6 +124,11 @@ def test_a_passage_is_widened_to_whole_sentences(words: str, shown: str) -> None
     assert widen(words, REVIEW) == shown
 
 
+def test_a_review_typed_without_capitals_still_has_sentences() -> None:
+    text = "great place. the street is quiet at night. book at www.example.com. thanks"
+    assert widen("street is quiet at night", text) == "the street is quiet at night."
+
+
 def test_a_sentence_in_chinese_ends_without_a_space() -> None:
     text = "\u5f88\u5e72\u51c0\u3002\u623f\u5b50\u5f88\u5b89\u9759\u3002\u63a8\u8350"
     assert widen("\u623f\u5b50\u5f88\u5b89", text) == "\u623f\u5b50\u5f88\u5b89\u9759\u3002"

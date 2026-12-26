@@ -47,21 +47,18 @@ _CUT_SHORT: Final = re.compile(
 def sentence_ends(text: str) -> list[int]:
     """Where each sentence of ``text`` stops.
 
-    When it is unclear whether a full stop ends one, it does not. A passage that is widened
-    too far shows more than it had to. One not widened far enough can lose the "no" from "no
-    A.C. or heating".
+    A pause ("not... quiet") does not end one, and nor does a full stop after an initial or
+    a word cut short: a passage cut there could lose the "no" from "no A.C. or heating".
+    Shown a little too much, a reader is not misled.
     """
-    return [
-        stop.end()
-        for stop in _STOP.finditer(text)
-        if not (set(stop["marks"] or "!") <= {".", "\u2026"} and _may_go_on(text, stop))
-    ]
+    return [stop.end() for stop in _STOP.finditer(text) if not _goes_on(text, stop)]
 
 
-def _may_go_on(text: str, stop: re.Match[str]) -> bool:
-    return text[stop.end() :].lstrip()[:1].islower() or (
-        stop["marks"] == "." and _CUT_SHORT.search(text[: stop.start()]) is not None
-    )
+def _goes_on(text: str, stop: re.Match[str]) -> bool:
+    if stop["marks"] == ".":
+        return _CUT_SHORT.search(text[: stop.start()]) is not None
+    a_pause = stop["marks"] is not None and set(stop["marks"]) <= {".", "\u2026"}
+    return a_pause and text[stop.end() :].lstrip()[:1].islower()
 
 
 def line_ends(text: str) -> list[int]:

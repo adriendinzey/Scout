@@ -22,6 +22,7 @@ from scout.graph.answer import (
     Brief,
     answer_from,
     answer_without_reasons,
+    budget_figures,
     budget_text,
     build_request,
     in_order,
@@ -507,11 +508,14 @@ def test_a_listing_with_no_reviews_can_be_recommended_and_says_so() -> None:
         ("Quiet, for 60€.", "price"),
         ("Quiet, about 90 pounds a night.", "price"),
         ("Quiet, at GBP 90.", "price"),
+        ("Quiet, at GBP90.", "price"),
+        ("Quiet, for 90GBP.", "price"),
         ("Quiet, for fifty pounds.", "price"),
         ("Quiet, at 150 a night.", "price"),
         ("Quiet, and 150/night.", "price"),
-        ("Quiet, and it fits your 450 budget.", "price"),
-        ("Quiet, and within your budget of 450.", "price"),
+        ("Quiet, about 150 nightly.", "price"),
+        ("Quiet, at 150 per person per night.", "price"),
+        ("Quiet, a 150-a-night place.", "price"),
         ("Quiet. Book at www.example.com", "contact"),
         ("Quiet. See example.com/pay", "contact"),
         ("Quiet. Write to me@example.com", "contact"),
@@ -519,9 +523,13 @@ def test_a_listing_with_no_reviews_can_be_recommended_and_says_so() -> None:
         ("Quiet. Ring 020 - 7946 - 0018.", "contact"),
         ("Quiet. Message t.me/bookdirect", "contact"),
         ("Quiet. See example.xyz for more.", "contact"),
+        ("Quiet. See EXAMPLE.COM for more.", "contact"),
+        ("Quiet. See example.de for more.", "contact"),
+        ("Quiet. Ring 06.12.09.00.12 first.", "contact"),
         ("Quiet. See example.page/pay", "contact"),
         ("Quiet. Message @bookdirect", "contact"),
         ("quiet " * 61, "too_long"),
+        ("\u9759" * 122, "too_long"),
         ('"Best in London".', "misquoted"),
         ("A “sauna” too.", "misquoted"),
         ("One guest called it 'the best in London'.", "misquoted"),
@@ -559,14 +567,38 @@ def test_a_link_or_a_number_in_a_review_is_not_passed_on_as_a_quotation(passage:
     [
         "The guests' own rooms and the hosts' garden are quiet.",
         "It's clean. The guest's desk isn't big.",
-        "A budget kitchen, 2 minutes a day from the 24 bus.",
+        "A budget option for 4 guests, 2 minutes from the 24 bus.",
         "quiet " * 60,
-        "Clean.Es muy tranquilo, and near the no. 10 bus.",
+        "Clean.Es muy tranquilo.at night too, with a big.Kitchen/living room.",
+        "One guest stayed 12/05/2023 - 14/05/2023 and arrived @10pm.",
+        "Done in '90s style, and the guests' lounge is quiet.",
     ],
-    ids=["plural owners", "short forms", "no price", "as long as allowed", "a missing space"],
+    ids=["owners", "short forms", "no price", "long enough", "missing spaces", "dates", "decades"],
 )
 def test_a_reason_with_nothing_wrong_in_it_is_kept(reason: str) -> None:
     assert reply({**QUIET, "reason": reason}).dropped == ()
+
+
+@pytest.mark.parametrize(
+    ("reason", "dropped"),
+    [
+        ("It fits your 450 budget.", ("price",)),
+        ("Quiet, and under 150.", ("price",)),
+        ("Quiet, and 450 for three nights.", ("price",)),
+        ("Quiet, and 45 minutes from the river.", ()),
+    ],
+)
+def test_the_request_s_own_figures_are_a_price_however_they_are_written(
+    reason: str, dropped: tuple[str, ...]
+) -> None:
+    asked = brief(FLAT, filters=Filters(max_price=150, max_minimum_nights=3))
+    assert reply({**QUIET, "reason": reason}, to=asked).dropped == dropped
+
+
+def test_a_total_that_was_divided_into_nights_is_known_again() -> None:
+    assert budget_figures(Filters(max_price=166.67, max_minimum_nights=3)) == {166.67, 500.0}
+    assert budget_figures(Filters(min_price=100, max_price=1500)) == {100.0, 1500.0}
+    assert budget_figures(Filters(max_minimum_nights=3)) == set()
 
 
 def test_a_short_sentence_in_chinese_says_enough() -> None:
@@ -591,6 +623,13 @@ def test_a_fifth_piece_of_evidence_is_not_used() -> None:
     answer = reply(pick(1, "Fine for two.", *(("facts", fact) for fact in facts)))
     assert answer.evidence_dropped == ("too_many",)
     assert len(answer.recommendations[0].facts) == 4
+
+
+def test_only_good_evidence_uses_up_the_four() -> None:
+    bad = [("review 1", "great")] * 4
+    answer = reply(pick(1, "Quiet.", *bad, ("review 1", "So quiet at night")))
+    assert answer.evidence_dropped == ("too_short",) * 4
+    assert answer.recommendations[0].reason == "Quiet."
 
 
 @pytest.mark.parametrize("words", ["so quiet at night", "So quiet at night.", "3-bed"])
