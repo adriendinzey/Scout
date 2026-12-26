@@ -79,6 +79,7 @@ def search_result(
     ef_search: int = 100,
     post_filter_columns: tuple[str, ...] = (),
     null_excluding_columns: tuple[str, ...] = (),
+    exact: bool = False,
 ) -> SearchResult:
     attempt = Attempt(
         filters=filters,
@@ -90,6 +91,8 @@ def search_result(
         fanout_capped=bool(post_filter_columns),
         post_filter_columns=post_filter_columns,
         null_excluding_columns=null_excluding_columns,
+        index_rows=len(candidates),
+        exact=exact,
         rows=len(candidates),
         cold=False,
         embed_ms=1.0,

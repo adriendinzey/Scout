@@ -180,7 +180,8 @@ Warm latency depends on how selective the filter is:
 
 The last row is slower and also incomplete. Fewer listings match than the 100 asked
 for, and the index does not find all of them. That is a recall question, which the
-evaluation will measure (`docs/EVALUATION.md` § 3).
+evaluation will measure (`docs/EVALUATION.md` § 3). These are the index's own figures: a
+search that falls short now goes on to check every listing (`docs/ARCHITECTURE.md` § 4).
 
 **The run.** London 2026-06-19, 92,633 listings, 2026-12-25 19:11 UTC, on an Intel
 Core i7-9700K CPU @ 3.60GHz (8 cores, 15.6 GiB) under WSL2, with PostgreSQL 17.11,

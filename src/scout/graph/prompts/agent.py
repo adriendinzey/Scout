@@ -32,8 +32,8 @@ still excludes every listing whose bedroom count is unknown, and host_is_superho
 false excludes every superhost.
 - A listing with no value for a field meets no filter on that field, so a rating floor \
 excludes every unrated listing. A result names such filters in excludes_unknown.
-- A search that returns fewer listings than its limit has not counted the matches. \
-count_matches gives the exact number.
+- When a search returns fewer listings than its limit, its note says whether those are \
+all that match.
 - min_accommodates is the size of the group. A call that lowers it or leaves it out is \
 refused.
 

@@ -156,18 +156,21 @@ def listing_row(candidate: Candidate, filters: Filters) -> dict[str, Any]:
 
 
 def short_result_note(search: SearchResult) -> str | None:
-    """Why fewer listings than the limit came back is not a count of matches.
+    """What fewer listings than the limit says about how many match.
 
-    ``None`` when the search filled its limit. Otherwise one sentence naming
-    the reason that applies, because the model cannot see it: conditions the
+    ``None`` when the search filled its limit. Usually that these are all of them,
+    because every listing was checked. When the check is turned off, one sentence
+    on why they may not be, because the model cannot see it: conditions the
     index could not take were applied to the at most ``ef_search`` rows the
     ranked scan returned on the others alone (on London a 3x2 disjunction
-    returned 11 of 100 while 5,276 matched), and even fully pushed down a very
-    selective filter can leave the index a few matches short (45 of 46).
+    returned 11 of 100 while 5,276 matched), and even fully pushed down, when few
+    listings match, the index can miss most of them (on London, 4 of 8 on average).
     """
     attempt = search.attempt
     if attempt.rows >= attempt.limit:
         return None
+    if attempt.found_all:
+        return "Every listing was checked: no others match these filters."
     if attempt.post_filtered:
         arguments = filter_arguments(attempt.post_filter_columns, attempt.filters)
         many = len(arguments) > 1
@@ -177,7 +180,7 @@ def short_result_note(search: SearchResult) -> str | None:
             f"only the {attempt.ef_search} closest of the listings matching the rest"
         )
     else:
-        reason = "on very selective filters the index can return slightly fewer than match"
+        reason = "when few listings match, the index can miss most of them"
     return (
         f"Fewer than {attempt.limit} came back, which is not a count of matches: {reason}. "
         f"count_matches gives the exact number."
@@ -194,7 +197,8 @@ class SearchListingsResult:
         """Ranked rows, plus what the model must know to read them.
 
         ``post_filtered`` names the filters applied after the ranked scan, so
-        recall on them is weaker; ``excludes_unknown`` names the filters that
+        recall on them is weaker, unless every listing was then checked;
+        ``excludes_unknown`` names the filters that
         dropped every listing not publishing the value (an unrated listing
         fails ``min_rating``). Both use the argument names the model writes,
         not columns it has never seen. Each is present only when non-empty,
@@ -209,7 +213,7 @@ class SearchListingsResult:
             ],
         }
         post_filtered = filter_arguments(attempt.post_filter_columns, attempt.filters)
-        if post_filtered:
+        if post_filtered and not attempt.exact:
             body["post_filtered"] = post_filtered
         excludes_unknown = filter_arguments(attempt.null_excluding_columns, attempt.filters)
         if excludes_unknown:
@@ -237,8 +241,8 @@ class SearchListings(Tool[SearchListingsInput]):
         "them; amenities must all be present. Prices are per night in GBP. To loosen a "
         "filter, leave it out: a minimum of 0 still excludes every listing that does not "
         "publish the value. min_accommodates may be raised but never lowered below the "
-        "group size. Fewer results than the limit is not proof that few listings match; "
-        "the result says when that is so."
+        "group size. When fewer come back than the limit, the result says whether those are "
+        "all that match."
     )
     input_model = SearchListingsInput
 

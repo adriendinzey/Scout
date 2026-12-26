@@ -26,17 +26,13 @@ The two are not otherwise equal. This path has one advantage:
   counts alone had a median of 10. It gets as many searches as the agent only
   while `max_searches` is one more than `max_relaxations`, as the defaults are.
 
-And two handicaps:
+And one handicap:
 
 * **It loosens one filter at a time, by a fixed step, and never the same one
   twice running.** Being hardcoded means this. When two filters block together,
   each single count says "no gain", and the path loosens them in a fixed order
   and hopes. A request with one filter to loosen gets one step, and then ends
   with relaxations unused.
-* **It reacts to how few listings came back, not to why.** A search can also be
-  thin because conditions were checked after the ranked scan. The agent is told
-  so and can search again differently. This path loosens a filter either way.
-
 **However it ends, it ends normally**, with every listing found, why it stopped,
 and which of the request's filters those listings may not meet. A failure of the
 database raises. The exception is a statement cancelled with the query's time
@@ -221,14 +217,15 @@ def next_step(state: FixedState) -> Literal["relax", "answer"]:
 
 
 def database_queries(attempts: Sequence[Attempt], tool_calls: Sequence[ToolCall]) -> int:
-    """How many queries this path ran: one per ranked scan, one per count.
+    """How many queries this path ran: one per scan, one per count.
 
-    A search that fans out over a disjunction is one scan per branch. The
+    A search that fans out over a disjunction is one scan per branch, and one more
+    if the index fell short and every listing was checked. The
     session settings and the index check around each are not counted, nor is a
     call the clock cut off, which leaves no record. Read from the run's own
     records, so it can be worked out for a stored run too.
     """
-    scans = sum(len(attempt.branches) for attempt in attempts)
+    scans = sum(len(attempt.branches) + attempt.exact for attempt in attempts)
     return scans + sum(call.name == "count_matches" for call in tool_calls)
 
 

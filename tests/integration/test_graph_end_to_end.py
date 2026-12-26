@@ -415,8 +415,8 @@ def test_a_query_nothing_matches_completes_with_no_candidates_and_no_error(
     assert attempt.rows == 0
     assert [branch.rows for branch in attempt.branches] == [0]
     assert attempt.latency_ms > 0
-    # Pushed down whole, so the empty result is the index's own answer, not a
-    # post-filter emptying a pool of near neighbours.
+    # Every listing was checked, so the empty result is proof and not a miss.
+    assert attempt.exact and attempt.found_all
     assert not attempt.post_filtered and not attempt.fanout_capped
     # Thin, and with relaxing turned off there was nothing to do about it.
     assert result.stop_reason == "search_budget"
@@ -425,7 +425,9 @@ def test_a_query_nothing_matches_completes_with_no_candidates_and_no_error(
     warnings = [record for record in caplog.records if record.levelno >= logging.WARNING]
     assert warnings == [], f"an empty result was logged as a problem: {warnings}"
 
-    assert "none: no search returned a listing" in render_trace(result, outcome.names)
+    assert "none: every listing was checked, and none matches" in render_trace(
+        result, outcome.names
+    )
     document = run_to_json(result, outcome.names)
     assert document["candidates"] == []
     assert document["attempts"][0]["rows"] == 0

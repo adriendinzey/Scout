@@ -153,7 +153,7 @@ it lists.
                "neighbourhood": "Hackney", "room_type": "Entire home/apt",
                "price": 120.0, "accommodates": 2, "rating": 4.85, "reviews": 41}],
  "excludes_unknown": ["max_price"],
- "note": "Fewer than 10 came back, which is not a count of matches: ..."}
+ "note": "Every listing was checked: no others match these filters."}
 ```
 
 Every row carries those nine fields. A field the filter set narrowed on is
@@ -164,10 +164,9 @@ publish the value, never zero. `post_filtered` names the filters applied after
 the ranked scan, and `excludes_unknown` the filters that dropped every listing
 without a value. Both use the argument names the model writes, never columns it
 has not seen. Each appears only when it is non-empty. `note` appears only when
-fewer rows came back than the limit. It says why that is not
-a count of matches, which the model cannot see for itself: a post-filter ran on
-at most the `ef_search` closest listings matching the other filters, or a very
-selective filter left the index a few matches short. It always points at `count_matches`.
+fewer rows came back than the limit, and says that these are all that match, because
+a search the index cuts short checks every listing (§ 4). With that check turned off,
+it says instead why more may match, and points at `count_matches`.
 
 The others are `{"count": 57}`;
 `{"field": "price", "matches": 57, "non_null": 41, "min": 45.0, "median": 120.0, "max": 400.0}`;
@@ -421,9 +420,7 @@ In the same check a request needed a median of 10 counts and at most 25, at abou
 change several filters at once. This path moves one filter one step. It is not
 offered "remove the price ceiling", because removing a bound always matches at
 least as many listings as moving it, so a rule that takes the biggest count would
-never do anything else. It also reacts to how few rows came back rather than why.
-When a search is thin because conditions were checked after the scan, the agent is
-told so and can search differently. This path loosens a filter either way.
+never do anything else.
 
 ## 3. The LLM boundary
 
@@ -583,18 +580,42 @@ resolved to names) and one `Attempt`: the filters, each branch's real row count
 and latency, the post-filtered and NULL-excluding columns, whether it ran
 `cold` (the first search on its connection against this index, which paid
 the decode; a rebuild swapping a new index in makes it cold again), and
-the embedding and total time. A branch can return fewer rows than its limit while more listings
-match: on a selective filter Brindle's traversal finds fewer matches than asked
-for. On London two such searches returned 45 of 46 and 10 of 11 matching
-listings; the attempt records the real count, and `count_matches` is how the
-agent tells the two cases apart. Over three such runs the first search on a
+the embedding and total time. Over three runs the first search on a
 fresh connection took 227, 249 and 284 ms in the database and its warm repeat
 7 ms each time, which is the decode cost the pool exists to pay once. The pool still
 replaces each connection after an hour, so a long evaluation run meets cold
 searches again; `cold` is what lets it report them apart.
 
-**Exact search is the reference, never a route to an answer.**
-`Retriever.search_exact` ranks the same listings by the same distance under the
+**A short result is every listing that matches.** The index cannot promise that by
+itself. Its walk through the graph has a fixed budget, set by `ef_search`, and when a
+handful of the 92,633 listings match, it often ends before it has reached them. On
+London, over five search texts for each filter, asking for 20:
+
+| Filter | Match | Index alone, mean | Time with the check |
+|---|---|---|---|
+| Hackney, up to £60, 3 bedrooms, rated 5 | 1 | 0.2 | 50 ms |
+| Hackney, up to £60, 2 bedrooms, rated 5 | 2 | 0.4 | 47 ms |
+| Hackney, up to £60, 3 bedrooms | 8 | 4.0 | 61 ms |
+| Hackney, up to £120, 2 bedrooms, rated 4.8 | 12 | 5.4 | 57 ms |
+| Three areas and two room types, past the fan-out cap | 16,660 | 11.8 of 20 | 142 ms |
+| Hackney, up to £150 (the index fills the limit, so no check) | 1,263 | 20 of 20 | 19 ms |
+
+These are medians from one recorded run on a shared machine, not the evaluation. It was
+not only a matter of recall. On its first real run the agent was told that nothing
+matched, and repeated it to the guest, when one listing did.
+
+So when the index returns fewer than the limit, the search reads every row instead, by
+the same statement as `search_exact`. That is the classic pre-filter, which is right
+exactly when few rows match and wrong when many do. Raising `ef_search` to its ceiling
+of 1,000 was no faster, at about 110 ms, and still missed some. A search that fills its limit
+never pays for the check. It is still approximate: it may not hold the very closest.
+
+**Nothing exact is counted as the index's work.** The attempt keeps what the index found
+by itself in `index_rows`, and says in `exact` whether every listing was then checked.
+`SCOUT_EXACT_WHEN_SHORT=false` turns the check off, and the index has to be measured
+that way.
+
+**Exact search is also the reference.** `Retriever.search_exact` ranks the same listings by the same distance under the
 same conditions, by reading every row. It switches index scans off for its
 transaction, but Postgres treats those switches as a cost rather than a ban, so it
 also reads the plan before running it and raises if an index is in it. `scout eval
@@ -1052,11 +1073,13 @@ says on its own how far the search had moved from what was asked. A listing the
 agent opened is named by its place in the results, never by its id. A refused call
 says what was wrong with it, and a repeated one that nothing ran.
 
-**It says whenever a result is weaker than it looks**: a condition checked after the
-scan, a capped fan-out, listings left out because they do not state a value a filter
-needs, a median taken over only the listings that state theirs, a search that stopped
-at its limit, which is not a count of matches, and a search that returned fewer
-listings than a count of the same filters had found.
+**It says whenever a result is weaker than it looks**: listings left out because they
+do not state a value a filter needs, a median taken over only the listings that state
+theirs, and a search that stopped at its limit, which is not a count of matches. When
+the index came back short it says what the index had found, and that every listing was
+then checked (§ 4). With that check turned off it warns instead of a condition checked
+after the scan, a capped fan-out, and a search that returned fewer listings than a
+count of the same filters.
 
 **`Not met` is there however the run ended**, because `finished` does not mean that
 enough was found, or that nothing was given up. It is worked out by code
@@ -1207,6 +1230,8 @@ disagree on any key.
       "fanout_capped": false,
       "post_filter_columns": [],
       "null_excluding_columns": ["price_gbp"],
+      "index_rows": 20,
+      "exact": false,
       "rows": 20,
       "cold": true,
       "embed_ms": 75.4,
@@ -1272,8 +1297,10 @@ if the agent finishes without calling a tool or a limit ends the run first.
 | `parse.ungrounded` | Names the model emitted that the vocabulary does not hold. Each one is also listed in `unsupported_constraints`, and none reaches SQL |
 | `parse.responses` | Every Parse call in order, with the model's raw output. The accepted call comes last, and a rejected one carries the `error` that was fed back to the model |
 | `attempts[].branches` | One entry per statement that ran. `branch` is the disjunction value the statement pinned, and is `{}` when there was nothing to fan out or the fan-out was capped |
-| `attempts[].rows` | Candidates after merging, deduplicating and truncating to `limit`. When it equals `limit`, the pool is full, and that is not a count of matches |
-| `attempts[].post_filter_columns` | Conditions checked after the ranked scan rather than inside it. A short result does not mean fewer listings match |
+| `attempts[].index_rows` | What the index found by itself, after merging, deduplicating and truncating to `limit` |
+| `attempts[].exact` | Whether every listing was then checked, because `index_rows` was below `limit`. The candidates are then the true closest, and if `rows` is below `limit`, they are all that match |
+| `attempts[].rows` | Candidates returned: `index_rows`, unless the search was exact. When it equals `limit`, the pool is full, and that is not a count of matches |
+| `attempts[].post_filter_columns` | Conditions checked after the ranked scan rather than inside it. Unless `exact`, a short result does not mean fewer listings match |
 | `attempts[].null_excluding_columns` | Nullable columns a condition was applied to. Listings with no value were excluded |
 | `attempts[].cold` | This attempt's first scan decoded the index on its connection. Compare latencies only between attempts that agree |
 | `candidates` | Every distinct listing the run's searches returned, each once, with nothing cut. A listing found twice is kept as the later search returned it. When every search used the same text they are closest first. Otherwise the latest search's come first, in its order, then those only an earlier search found, most recent first |

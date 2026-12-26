@@ -415,12 +415,14 @@ def _caveats(attempt: Attempt, names: LookupNames) -> list[str]:
             for branch_run in attempt.branches
         )
         notes.append(f"{len(attempt.branches)} scans merged: {each}")
-    if attempt.fanout_capped:
+    if attempt.exact:
+        notes.append(_describe_exact(attempt))
+    elif attempt.fanout_capped:
         notes.append(
             f"fan-out capped: {attempt.requested_branches} branches were needed, so one "
             f"statement ran with the alternatives checked after the scan"
         )
-    if attempt.post_filter_columns:
+    if attempt.post_filter_columns and not attempt.exact:
         columns = attempt.post_filter_columns
         filters = filter_arguments(columns, attempt.filters) or list(columns)
         notes.append(
@@ -432,6 +434,20 @@ def _caveats(attempt: Attempt, names: LookupNames) -> list[str]:
         unstated = [_UNSTATED.get(column, column) for column in attempt.null_excluding_columns]
         notes.append(f"leaves out listings that do not state their {_join(unstated, 'or')}")
     return notes
+
+
+def _describe_exact(attempt: Attempt) -> str:
+    """That every listing was checked, and what the index had missed."""
+    if attempt.rows > attempt.index_rows:
+        return (
+            f"the index found only {attempt.index_rows}, so every listing was checked, which "
+            f"found {attempt.rows}"
+        )
+    return (
+        "every listing was checked: no others match"
+        if attempt.rows
+        else ("every listing was checked: none matches")
+    )
 
 
 def _missed(call: ToolCall, attempt: Attempt, calls: Iterable[ToolCall]) -> list[str]:
@@ -560,14 +576,16 @@ def _render_results(run: RunResult, names: LookupNames, *, redact: bool) -> list
         why = "no search finished" if run.stop_reason == "timeout" else "nothing was searched"
         return [*_labelled("Results:", f"none: {why}"), *unmet]
     if not candidates:
+        if all(attempt.found_all for attempt in attempts):
+            found = "none: every listing was checked, and none matches"
+            return [*_labelled("Results:", found), *unmet]
         caveat = ""
-        if any(attempt.post_filtered for attempt in attempts):
+        if any(attempt.post_filtered and not attempt.exact for attempt in attempts):
             caveat = (
                 ". Some conditions were checked after the scan, so listings meeting "
                 "them may still exist beyond the closest ones searched"
             )
-        # "Returned", not "matched": even a fully pushed-down filter can leave
-        # the traversal a few matches short, so zero rows is not proof of none.
+        # "Returned", not "matched": the index's own zero is not proof of none.
         return [*_labelled("Results:", f"none: no search returned a listing{caveat}"), *unmet]
 
     order = "closest first" if searched_one_text(attempts) else "the most recently found first"
@@ -881,6 +899,8 @@ def _attempt_to_json(attempt: Attempt, names: LookupNames) -> dict[str, Any]:
         "fanout_capped": attempt.fanout_capped,
         "post_filter_columns": list(attempt.post_filter_columns),
         "null_excluding_columns": list(attempt.null_excluding_columns),
+        "index_rows": attempt.index_rows,
+        "exact": attempt.exact,
         "rows": attempt.rows,
         "cold": attempt.cold,
         "embed_ms": attempt.embed_ms,
@@ -1015,6 +1035,8 @@ POSTABLE: Final[Mapping[str, Spec]] = {
             "fanout_capped": SCALAR,
             "post_filter_columns": SCALARS,
             "null_excluding_columns": SCALARS,
+            "index_rows": SCALAR,
+            "exact": SCALAR,
             "rows": SCALAR,
             "cold": SCALAR,
             "embed_ms": SCALAR,
