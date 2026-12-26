@@ -14,7 +14,7 @@ Python 3.12 · LangGraph · Claude · PostgreSQL · vector search with [Brindle]
 
 ## What a run looks like
 
-A real run, shortened: the notes under each search, the 6.5 s of startup and the listings are left out. This repository holds no listing data.
+A real run, shortened: among other lines, the notes under each search, the agent's closing words, the 6.5 s of startup and the listings are left out. This repository holds no listing data.
 
 ```
 Query:       3-bed in Hackney under £60 a night, 5-star, good for working remotely
