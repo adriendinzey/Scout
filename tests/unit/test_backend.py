@@ -197,6 +197,45 @@ def test_a_response_becomes_the_next_turns_assistant_message() -> None:
     assert response.as_message() == Message(role="assistant", content=blocks)
 
 
+@pytest.mark.parametrize("blank", ["", "\n\n", "  "])
+def test_a_blank_text_block_is_not_sent_back(blank: str) -> None:
+    """The API refuses one, and the refusal would end a run that was going well."""
+    thinking = ThinkingBlock("", "sig")
+    call = ToolUseBlock("toolu_1", "field_stats", {})
+    response = LlmResponse(
+        model="m",
+        content=(thinking, TextBlock(blank), call),
+        stop_reason="tool_use",
+        usage=Usage(),
+    )
+
+    assert response.as_message().content == (thinking, call)
+
+
+def test_a_broken_character_is_replaced_before_a_turn_is_sent_back() -> None:
+    """Half a surrogate pair is a legal JSON string that no request can carry."""
+    half = "\ud83d"
+    response = LlmResponse(
+        model="m",
+        content=(
+            ThinkingBlock("", "sig"),
+            TextBlock(f"a café {half}"),
+            ToolUseBlock("toolu_1", "search_listings", {half: [f"{half}x", 2, None], "limit": 5}),
+        ),
+        stop_reason="tool_use",
+        usage=Usage(),
+    )
+
+    thinking, text, call = response.as_message().content
+
+    assert thinking == ThinkingBlock("", "sig")
+    assert text == TextBlock("a café �")
+    assert isinstance(call, ToolUseBlock)
+    assert call.arguments == {"�": ["�x", 2, None], "limit": 5}
+    # What the model asked for is still there to be judged as it was sent.
+    assert response.tool_uses[0].arguments[half] == [f"{half}x", 2, None]
+
+
 def test_only_a_natural_stop_counts_as_finished() -> None:
     """Everything else has to be reported in the answer, so it must not read as done."""
     assert set(FINISHED_STOP_REASONS) == {"end_turn", "stop_sequence"}

@@ -87,9 +87,10 @@ host"). So:
   **before embedding**, and before review text is shown to anyone. Both go
   through one function, `review_display_text`, which scrubs the raw text and
   then strips its markup, the order the error rates below were measured in.
-  It is called by the document template and by the one function that reads a
+  Its callers are the document template and the one function that reads a
   listing's reviews to show them, which serves both the agent's `get_reviews`
-  tool and the evidence gathered for an answer. The stored review keeps its
+  tool and the evidence gathered for an answer. `scout eval label` shows a
+  person the same excerpts through the same code. The stored review keeps its
   text, because it is stored to be cited.
 - It is **best-effort and described that way**. It is tested against
   real-shaped cases in `tests/unit/test_scrubber.py`, and its error rates,
@@ -207,14 +208,16 @@ value of a shape the allowlist does not expect. Search text in an attempt or a
 tool call is left out too, because in the agent loop the agent writes it after
 reading titles (Parse's, which never sees a listing, is kept), and so is every
 coordinate: a `near` filter keeps only its radius. Values under a kept key are
-kept as written. A tool call's filter arguments are the agent's own, recorded
-before the tool grounds them against the vocabulary, so an agent that wrote a
-listing's name into a neighbourhood list would get it through. The agent loop,
-which does not exist yet, is therefore required to record each call's arguments
+kept as written. A tool call's filter arguments are the agent's own, so an agent
+that wrote a listing's name into a neighbourhood list would get it through if
+they were recorded as sent. They are not. Each call's arguments are recorded
 after the tool has validated and grounded them, and for a call the tool
-rejected, only which fields were invalid -- never the rejected values, nor the
-error's text, which can quote them. That closes the last path, and the loop must
-carry a test for it when it lands. The plain trace cannot fail closed the same
+refused, only the kind of mistake and which fields were at fault -- never the
+rejected values, nor the error's text, which can quote them. Of what a tool
+returned, the record keeps counts and measurements only. A test in
+`tests/unit/test_privacy_audit.py` runs an agent that reads a title and then
+tries to pass it on. The agent's closing explanation is its own words too, and
+is not in the JSON or the trace today. The plain trace cannot fail closed the same
 way, because it is drawn by code rather than built from the allowlist. With
 `--redact` it leaves out listing names and a `near` filter's point, and it
 prints no ids either way. A test renders it for a run carrying a title with a
@@ -354,6 +357,14 @@ with no Postgres, alongside the schema-level check below, which needs one.
 - `data/`, `eval/labels/` and `SCOUT_TRACE_DIR` are ignored by git — asked of
   git itself, not of a reimplementation of its rules — nothing under them is
   tracked, and no tracked file is corpus-shaped.
+- `scout eval label` shows a person judging relevance no description, no
+  coordinates, no Airbnb id and no unscrubbed review
+  (`tests/integration/test_evaluation.py`). It does show the listing's title and
+  Scout's own id, and it has no `--redact`, so its output is never posted.
+- The label files it writes do hold Airbnb ids. They go in a directory of their
+  own, which carries its own `.gitignore`, no tracked file may be one, and the
+  error for a damaged one never quotes it (`tests/unit/test_eval_labels.py`,
+  `tests/unit/test_privacy_audit.py`).
 - The PR template keeps its privacy checkbox, which names listing titles and
   listing ids and points at `--redact`. The bug-report template keeps its box
   asking reporters not to paste personal data, which names the same two and asks

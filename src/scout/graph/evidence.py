@@ -58,6 +58,11 @@ def rank_candidates(
     Ranked against what Parse understood: the user's own request is the
     yardstick, not the filters and wording a loop tried on the way.
 
+    `retriever` is the process's own, not the one a loop held to its deadline
+    (`Retriever.with_deadline`): a run that ran out of time still has listings to
+    rank, and that one would give this read a millisecond. The same goes for the
+    `source` that `fetch_evidence` reads from.
+
     Raises:
         RetrievalError: if the listings could not be measured. Never a shorter
             ranking.

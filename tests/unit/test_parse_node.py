@@ -7,11 +7,12 @@ which names London happens to have.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import subprocess
 import sys
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from anthropic import transform_schema
@@ -24,11 +25,14 @@ from scout.graph.parse import (
     PARSE_MAX_TOKENS,
     USAGE_LABEL,
     Grounding,
+    KindOfHome,
     ParseError,
     ParseOutput,
     ParseResult,
+    ReportedConstraint,
     UngroundedValue,
     UnsupportedConstraint,
+    UnsupportedKind,
     build_request,
     describe_validation_error,
     ground,
@@ -435,6 +439,7 @@ class TestTheResponseSchema:
         )
 
         assert "amenities" not in response_schema(no_amenities)["properties"]
+        assert "implied_amenities" not in response_schema(no_amenities)["properties"]
         assert "amenities (0):\n- (none" in no_amenities.render()
 
     def test_every_field_is_required_so_the_api_can_compile_the_schema(self) -> None:
@@ -447,6 +452,8 @@ class TestTheResponseSchema:
         sent = transform_schema(response_schema(GROUNDING))
 
         assert set(sent["required"]) == set(sent["properties"])
+        ask = sent["$defs"]["ReportedConstraint"]
+        assert set(ask["required"]) == set(ask["properties"])
         choices = [name for name, field in sent["properties"].items() if "anyOf" in field]
         assert len(choices) <= 16
 
@@ -457,6 +464,9 @@ class TestTheResponseSchema:
         for name, field in properties.items():
             if name in {"semantic_query", "unsupported_constraints"}:
                 continue
+            if name == "kind_of_home":
+                assert "not_named" in field["enum"]
+                continue
             is_list = field.get("type") == "array" and "minItems" not in field
             assert is_list or {"type": "null"} in field["anyOf"], name
 
@@ -465,7 +475,8 @@ class TestTheResponseSchema:
             name: [] if field.get("type") == "array" else None
             for name, field in response_schema(GROUNDING)["properties"].items()
         }
-        result, _, _ = run(json_turn({**nulls, "semantic_query": "quiet flat"}))
+        unset = {**nulls, "kind_of_home": "not_named"}
+        result, _, _ = run(json_turn({**unset, "semantic_query": "quiet place"}))
 
         assert result.filters == Filters()
 
@@ -480,7 +491,7 @@ class TestTheResponseSchema:
         schema = response_schema(GROUNDING)
 
         assert "description" not in schema
-        assert "description" not in schema["$defs"]["UnsupportedConstraint"]
+        assert "description" not in schema["$defs"]["ReportedConstraint"]
 
     def test_sends_no_python_names_to_the_model(self) -> None:
         """Nor must renaming a class or a field's title."""
@@ -499,6 +510,35 @@ class TestTheResponseSchema:
         assert transformed["properties"]["neighbourhoods"]["items"]["enum"] == sorted(
             GROUNDING.neighbourhoods
         )
+
+    def test_a_suggested_amenity_is_written_before_the_ones_asked_for(self) -> None:
+        """The model writes fields in schema order, so the order is part of the design.
+
+        Checked on what the SDK sends, which is where an order could be lost.
+        """
+        sent = transform_schema(response_schema(GROUNDING))["properties"]
+        order = list(sent)
+
+        assert order.index("implied_amenities") == order.index("amenities") - 1
+        assert sent["implied_amenities"] == sent["amenities"]
+
+    def test_the_kind_of_home_is_labelled_before_the_room_type_is_chosen(self) -> None:
+        sent = transform_schema(response_schema(GROUNDING))["properties"]
+        order = list(sent)
+
+        assert order.index("kind_of_home") == order.index("room_types") - 1
+        assert sent["kind_of_home"]["enum"] == list(get_args(KindOfHome))
+
+    def test_the_kind_of_home_is_not_asked_for_where_there_are_no_room_types(self) -> None:
+        none = dataclasses.replace(GROUNDING, room_types={})
+
+        assert "kind_of_home" not in response_schema(none)["properties"]
+
+    def test_an_unsupported_ask_is_labelled_before_it_is_explained(self) -> None:
+        sent = transform_schema(response_schema(GROUNDING))["$defs"]["ReportedConstraint"]
+
+        assert list(sent["properties"]) == ["constraint", "kind", "reason"]
+        assert sent["properties"]["kind"]["enum"] == list(get_args(UnsupportedKind))
 
     def test_mirrors_the_filters_model(self) -> None:
         """A new filter has to be either offered to the model or excluded on purpose."""
@@ -629,11 +669,182 @@ class TestUnsupportedAsks:
             "Bloomsbury",
         ]
 
+    def test_a_quality_is_ranked_on_and_not_reported(self) -> None:
+        """Reporting it would say Scout ignored something it searched on."""
+        asked = [
+            {"constraint": "free in June", "kind": "dates", "reason": "no dates"},
+            {"constraint": "near the water", "kind": "quality", "reason": "no map"},
+            {"constraint": "a sauna", "kind": "amenity", "reason": "no filter"},
+        ]
+        result, _, _ = run(
+            json_turn(body(semantic_query="flat near the Water", unsupported_constraints=asked))
+        )
+
+        assert result.unsupported_constraints == (
+            UnsupportedConstraint(constraint="free in June", reason="no dates"),
+            UnsupportedConstraint(constraint="a sauna", reason="no filter"),
+        )
+        assert result.semantic_query == "flat near the Water"
+
+    @pytest.mark.parametrize(
+        ("constraint", "semantic_query"),
+        [
+            ("Calm, grown-up place", "calm flat"),
+            # A date inside a quality: dropping it would hide that dates are ignored.
+            ("cosy and free in June", "cosy flat"),
+        ],
+    )
+    def test_a_quality_the_semantic_query_does_not_say_is_reported(
+        self, constraint: str, semantic_query: str
+    ) -> None:
+        """The label alone never hides an ask: it would vanish without a word."""
+        asked = [{"constraint": constraint, "kind": "quality", "reason": "a mood"}]
+        result, _, _ = run(
+            json_turn(body(semantic_query=semantic_query, unsupported_constraints=asked))
+        )
+
+        assert [item.constraint for item in result.unsupported_constraints] == [constraint]
+        assert result.semantic_query == semantic_query
+
+    def test_filler_words_do_not_make_a_quality_look_missing(self) -> None:
+        asked = [{"constraint": "Somewhere calm, with a grown-up feel", "kind": "quality"}]
+        asked[0]["reason"] = "a mood"
+        result, _, _ = run(
+            json_turn(body(semantic_query="calm, grown-up feel", unsupported_constraints=asked))
+        )
+
+        assert result.unsupported_constraints == ()
+
+    @pytest.mark.parametrize(
+        "label",
+        [{}, *({"kind": kind} for kind in get_args(UnsupportedKind) if kind != "quality")],
+        ids=lambda label: label.get("kind", "no label"),
+    )
+    def test_only_an_ask_labelled_a_quality_is_left_out(self, label: dict[str, str]) -> None:
+        """The semantic query says this one too, so only the label can keep it."""
+        asked = [{"constraint": "with a hot tub", "reason": "no filter", **label}]
+        result, _, _ = run(
+            json_turn(body(semantic_query="flat with a hot tub", unsupported_constraints=asked))
+        )
+
+        assert [item.constraint for item in result.unsupported_constraints] == ["with a hot tub"]
+
+    def test_a_named_place_is_reported_even_when_labelled_a_quality(self) -> None:
+        """The prompt keeps its words in the semantic query, so that check cannot see it."""
+        asked = [{"constraint": "near the Thames", "kind": "quality", "reason": "a setting"}]
+        result, _, _ = run(
+            json_turn(body(semantic_query="flat near the Thames", unsupported_constraints=asked))
+        )
+
+        assert [item.constraint for item in result.unsupported_constraints] == ["near the Thames"]
+
+    def test_a_label_the_schema_does_not_offer_is_fed_back(self) -> None:
+        asked = [{"constraint": "near the water", "kind": "vibe", "reason": "no map"}]
+        result, backend, _ = run(json_turn(body(unsupported_constraints=asked)), json_turn(body()))
+
+        assert len(backend.calls) == 2
+        assert "unsupported_constraints.0.kind" in (result.attempts[0].error or "")
+
+    def test_a_rejected_name_is_reported_though_a_quality_mentioned_it(self) -> None:
+        """The quality is no longer reported, so it cannot stand in for the name."""
+        asked = [{"constraint": "calm like atlantis", "kind": "quality", "reason": "a mood"}]
+        answer = body(
+            semantic_query="flat, calm like atlantis",
+            neighbourhoods=["Atlantis"],
+            unsupported_constraints=asked,
+        )
+        result, _, _ = run(json_turn(answer))
+
+        assert [item.constraint for item in result.unsupported_constraints] == ["Atlantis"]
+
     def test_ground_is_pure_and_usable_without_a_backend(self) -> None:
         result = ground(body(neighbourhoods=["Camden"]), GROUNDING)
 
         assert result.filters.neighbourhood_ids == (CAMDEN,)
         assert result.attempts == ()
+
+
+class TestAnImpliedAmenity:
+    def test_filters_nothing(self) -> None:
+        result, _, _ = run(json_turn(body(implied_amenities=["Dedicated workspace"])))
+
+        assert result.filters == Filters()
+        assert result.unsupported_constraints == ()
+
+    def test_does_not_cancel_the_same_amenity_when_it_was_asked_for(self) -> None:
+        """Dropping it would lose an explicit ask, and tell nobody."""
+        result, _, _ = run(json_turn(body(implied_amenities=["Wifi"], amenities=["Wifi"])))
+
+        assert result.filters.amenities == ("Wifi",)
+
+    def test_outside_the_vocabulary_is_not_counted_as_an_invented_filter(self) -> None:
+        """It was never going to be a filter, so nothing was kept out of one."""
+        result, _, _ = run(json_turn(body(implied_amenities=["Crib"])))
+
+        assert result.ungrounded == ()
+        assert result.unsupported_constraints == ()
+
+
+class TestAKindOfHome:
+    """The owner's rule: a flat, an apartment or a house is an entire place.
+
+    Told in words, the model kept the word and set no room type. So it labels
+    the home, and code sets the room type where the model left it out.
+    """
+
+    @pytest.mark.parametrize(
+        ("kind", "room_type"),
+        [("flat_or_house", "Entire home/apt"), ("room_in_one", "Private room")],
+    )
+    def test_sets_the_room_type_the_model_left_out(self, kind: str, room_type: str) -> None:
+        result, _, _ = run(json_turn(body(kind_of_home=kind, max_price=150)))
+
+        assert result.filters == Filters(
+            room_type_ids=(GROUNDING.room_types[room_type],), max_price=150
+        )
+        assert result.ungrounded == ()
+
+    @pytest.mark.parametrize(
+        "answer", [{}, {"kind_of_home": "other"}, {"kind_of_home": "not_named"}]
+    )
+    def test_sets_nothing_for_any_other_kind_or_an_answer_without_one(
+        self, answer: dict[str, str]
+    ) -> None:
+        result, _, _ = run(json_turn(body(**answer)))
+
+        assert result.filters == Filters()
+
+    def test_never_overrides_a_room_type_the_model_set(self) -> None:
+        """ "A flat or a private room" names two, and one label cannot hold both."""
+        asked = ["Private room", "Entire home/apt"]
+        result, _, _ = run(json_turn(body(kind_of_home="flat_or_house", room_types=asked)))
+        assert set(result.filters.room_type_ids) == {GROUNDING.room_types[n] for n in asked}
+
+        result, _, _ = run(
+            json_turn(body(kind_of_home="flat_or_house", room_types=["Private room"]))
+        )
+        assert result.filters.room_type_ids == (GROUNDING.room_types["Private room"],)
+
+    def test_adds_no_room_type_to_a_property_type(self) -> None:
+        name = next(iter(GROUNDING.property_types))
+        result, _, _ = run(json_turn(body(kind_of_home="flat_or_house", property_types=[name])))
+
+        assert result.filters == Filters(property_type_ids=(GROUNDING.property_types[name],))
+
+    def test_a_room_type_the_database_lacks_is_not_blamed_on_the_model(self) -> None:
+        """Filled in, it would be counted as a name the model invented."""
+        other = dataclasses.replace(GROUNDING, room_types={"Whole place": 1})
+        result = ground(body(kind_of_home="flat_or_house"), other)
+
+        assert result.filters == Filters()
+        assert result.ungrounded == ()
+
+    def test_an_unknown_label_is_refused_and_retried(self) -> None:
+        _, backend, _ = run(
+            json_turn(body(kind_of_home="castle")), json_turn(body(kind_of_home="other"))
+        )
+
+        assert len(backend.calls) == 2
 
 
 # --- Retry once ------------------------------------------------------------
@@ -826,6 +1037,7 @@ def test_the_largest_answer_leaves_room_to_think() -> None:
         room_types=tuple(london_shaped_vocabulary(4, 12, "r")),
         property_types=tuple(london_shaped_vocabulary(25, 19, "p")),
         amenities=tuple(london_shaped_vocabulary(13, 12, "a")),
+        implied_amenities=tuple(london_shaped_vocabulary(13, 12, "a")),
         min_price=80.0,
         max_price=200.0,
         min_accommodates=4,
@@ -840,8 +1052,9 @@ def test_the_largest_answer_leaves_room_to_think() -> None:
         host_is_superhost=True,
         semantic_query=" ".join(["quiet"] * 60),
         unsupported_constraints=tuple(
-            UnsupportedConstraint(
+            ReportedConstraint(
                 constraint="within a ten minute walk of King's Cross St Pancras station",
+                kind="named_place",
                 reason="Scout has no map, so it cannot place a station or measure walking time",
             )
             for _ in range(12)
@@ -992,13 +1205,29 @@ class TestThePromptStates:
             "Every other filter is null, or [] for a filter that is a list of names",
             "Unconstrained means null, never zero and never false",
             'host_is_superhost false is not "any host"',
-            "A property type is set only when the user names that kind of building",
+            "A flat, an apartment or a house is an entire place",
+            "a room in one, or a flat share, is a private room",
+            "A property type is set only when the user names some other kind of building or home",
+            "it sets no room type by itself",
+            "kind_of_home says what kind of home the user wants to stay in",
+            "never on a building or a landmark it is near, nor on a kind the user rules out",
+            "even if it is a sort of flat or house, such as a bungalow",
             "A listing with no value for a field satisfies no condition on it",
             "Prices are per night, in GBP",
+            "A price given with a length of stay is the total for the whole stay",
+            "unless the user says it is per night",
+            "With no length of stay, the price is used as given",
+            "A price in another currency is set the same way with its number unconverted",
             "semantic_query covers them fully, so none is an unsupported constraint",
+            "A setting is a kind of place without a name, and needs no map",
             "A mood or a purpose never becomes an amenity filter",
+            "Who is coming is a purpose too",
+            "A pet is the exception, because the place has to accept it",
+            "implied_amenities is for the amenities a mood or a purpose suggests",
+            "An amenity the user names goes in amenities, whoever it is for",
+            "It cannot find a place by its name",
             "Another wording of an amenity still names it",
-            "without any number a filter already carries, in digits or in words",
+            "without any number a filter was set from, in digits or in words",
             "Scout has no dates or availability",
             "An amenity that is not in the amenity vocabulary is an unsupported constraint",
             "A contradictory request is parsed as written",
@@ -1007,6 +1236,11 @@ class TestThePromptStates:
     )
     def test(self, statement: str) -> None:
         assert statement in " ".join(INSTRUCTIONS.split())
+
+    def test_what_every_label_means(self) -> None:
+        """A label the schema offers and the prompt does not explain is a guess."""
+        for kind in (*get_args(KindOfHome), *get_args(UnsupportedKind)):
+            assert f"\n  - {kind}: " in INSTRUCTIONS
 
 
 def test_a_validation_error_is_described_without_links_or_noise() -> None:

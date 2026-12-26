@@ -7,15 +7,17 @@ asked and answers from canned rows -- or fails, which is the case that matters.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from datetime import date
 from typing import Any
 
 from scout.config import Settings
 from scout.graph.parse import Grounding
 from scout.retrieval.filters import Filters
 from scout.retrieval.search import Attempt, BranchRun, Candidate, Lookups, SearchResult
-from scout.tools import ToolContext, ToolServices
+from scout.tools import ToolContext, ToolOutcome, ToolServices, call_tool
+from scout.tools.detail import _LISTING_COLUMNS
 
 # Insertion order deliberately not sorted, so anything that relied on it
 # rather than sorting would render differently from London's real tables.
@@ -72,6 +74,7 @@ def search_result(
     filters: Filters,
     candidates: Sequence[Candidate] = (),
     *,
+    semantic_query: str = "anything",
     limit: int = 10,
     ef_search: int = 100,
     post_filter_columns: tuple[str, ...] = (),
@@ -79,7 +82,7 @@ def search_result(
 ) -> SearchResult:
     attempt = Attempt(
         filters=filters,
-        semantic_query="anything",
+        semantic_query=semantic_query,
         limit=limit,
         ef_search=ef_search,
         branches=(BranchRun(branch={}, rows=len(candidates), latency_ms=1.0),),
@@ -142,6 +145,7 @@ class FakeListings:
         self.reads = reads if reads is not None else []
         self.searches: list[tuple[Filters, str, int | None]] = []
         self.transactions: list[FakeConnection] = []
+        self.deadlines: list[Callable[[], float]] = []
 
     @property
     def lookups(self) -> Lookups:
@@ -153,13 +157,20 @@ class FakeListings:
         self.searches.append((filters, semantic_query, limit))
         if self.search_error is not None:
             raise self.search_error
-        return search_result(filters, self.search_candidates, limit=limit or 100)
+        return search_result(
+            filters, self.search_candidates, semantic_query=semantic_query, limit=limit or 100
+        )
 
     @contextmanager
     def read_transaction(self) -> Iterator[FakeConnection]:
         connection = FakeConnection(self.reads)
         self.transactions.append(connection)
         yield connection
+
+    def with_deadline(self, remaining_s: Callable[[], float]) -> FakeListings:
+        """Itself, so a test sees everything one run asked for in one place."""
+        self.deadlines.append(remaining_s)
+        return self
 
     @property
     def touched(self) -> bool:
@@ -181,3 +192,58 @@ def context(
         ),
         guest_floor=guest_floor,
     )
+
+
+def stored_listing(**overrides: object) -> tuple[object, ...]:
+    """One row of `get_listing`'s query, as Postgres hands it back."""
+    values: dict[str, object] = {
+        "id": 7,
+        "name": "Loft &amp; garden<br />by the canal",
+        "neighbourhood_id": 1,
+        "room_type_id": 1,
+        "property_type_id": 2,
+        "price_gbp": 149.99000549316406,
+        "accommodates": 3,
+        "bedrooms": 1,
+        "beds": None,
+        "bathrooms": 1.5,
+        "minimum_nights": 2,
+        "rating": 4.699999809265137,
+        "location_score": None,
+        "cleanliness_score": 4.900000095367432,
+        "number_of_reviews": 12,
+        "instant_bookable": None,
+        "host_is_superhost": False,
+        "amenities": ["Wifi", "elevator", "Dedicated workspace"],
+    }
+    values.update(overrides)
+    return tuple(values[column] for column in _LISTING_COLUMNS)
+
+
+def every_tool_answered(
+    *, title: str = "Loft by the canal", review: str = "Quiet."
+) -> dict[str, ToolOutcome]:
+    """One call to each tool that ran, by tool name, with ``title`` and ``review`` behind it."""
+    calls: dict[str, tuple[dict[str, object], FakeListings]] = {
+        "search_listings": (
+            {"semantic_query": "a loft", "max_price": 150},
+            FakeListings(search_candidates=[candidate(7, name=title)]),
+        ),
+        "count_matches": ({"max_price": 150}, FakeListings(reads=[[(57,)]])),
+        "field_stats": (
+            {"field": "price", "max_price": 150},
+            FakeListings(reads=[[(57, 41, 45.0, 120.0, 150.0)]]),
+        ),
+        "get_listing": (
+            {"listing_id": 7},
+            FakeListings(reads=[[stored_listing(name=title)]]),
+        ),
+        "get_reviews": (
+            {"listing_id": 7},
+            FakeListings(reads=[[(5,)], [(date(2026, 5, 1), review)]]),
+        ),
+    }
+    return {
+        tool: call_tool(tool, arguments, context(listings))
+        for tool, (arguments, listings) in calls.items()
+    }

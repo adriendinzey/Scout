@@ -48,9 +48,10 @@ from scout.data.document import NAME_PLACEHOLDER, ListingText, ReviewText, build
 # failure -- quieter than a scan that silently stops matching anything.
 from scout.data.load import _LISTING_COLUMNS, _REVIEW_COLUMNS
 from scout.data.parsers import DROPPED_PERSONAL_COLUMNS
+from scout.graph.agent import run_agent
 from scout.graph.evidence import fetch_evidence
 from scout.graph.parse import ParseAttempt, ParseResult, UngroundedValue, UnsupportedConstraint
-from scout.graph.state import RunResult, ToolCall
+from scout.graph.state import RunResult, Services, ToolCall, ToolRefusal
 from scout.graph.trace import (
     POSTABLE,
     REDACTED_NAME,
@@ -61,13 +62,22 @@ from scout.graph.trace import (
     render_trace,
     run_to_json,
 )
+from scout.llm.backend import ToolResultBlock
+from scout.llm.fake_backend import FakeBackend, text_turn, tool_use_turn
 from scout.llm.pricing import Usage
 from scout.llm.usage import UsageAccumulator
 from scout.retrieval.filters import Filters, NearFilter
 from scout.retrieval.ranking import RankedListing
 from scout.retrieval.search import Attempt, BranchRun, Candidate
 from scout.tools import TOOLS, call_tool
-from tests.unit.tool_fakes import FakeListings, candidate, context
+from tests.unit.tool_fakes import (
+    SETTINGS,
+    VOCABULARY,
+    FakeListings,
+    candidate,
+    context,
+    every_tool_answered,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC = REPO_ROOT / "src" / "scout"
@@ -499,6 +509,19 @@ def trace_dir_in_repo() -> Path | None:
     return resolved.relative_to(root) if resolved.is_relative_to(root) else None
 
 
+def names_judged_listings(path: Path) -> bool:
+    """Whether a JSON file is what `scout eval label` writes: listings by Airbnb id."""
+    try:
+        body = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        # Tracked but deleted on disk, or not plain JSON: neither is a label file.
+        return False
+    judgements = body.get("judgements") if isinstance(body, dict) else None
+    return isinstance(judgements, list) and any(
+        isinstance(item, dict) and "source_listing_id" in item for item in judgements
+    )
+
+
 class TestNoCorpusDataIsInTheRepo:
     """Hard constraint 1. Gitignored is the mechanism; untracked is the claim."""
 
@@ -535,6 +558,24 @@ class TestNoCorpusDataIsInTheRepo:
             name for name in tracked_files() if name.lower().endswith(tuple(CORPUS_SUFFIXES))
         ]
         assert offenders == [], f"corpus-shaped files are tracked: {offenders}"
+
+    def test_no_tracked_file_is_a_label_file(self) -> None:
+        """`scout eval label` can be pointed anywhere, and its files hold Airbnb ids."""
+        offenders = [
+            name
+            for name in tracked_files()
+            if name.endswith(".json") and names_judged_listings(REPO_ROOT / name)
+        ]
+        assert offenders == [], f"relevance labels are tracked: {offenders}"
+
+    def test_the_label_scan_knows_a_label_file(self, tmp_path: Path) -> None:
+        planted = tmp_path / "calm.json"
+        planted.write_text('{"judgements": [{"source_listing_id": 1}]}', encoding="utf-8")
+        assert names_judged_listings(planted)
+        for other in ('{"judgements": []}', "// not JSON", "[]"):
+            planted.write_text(other, encoding="utf-8")
+            assert not names_judged_listings(planted)
+        assert not names_judged_listings(tmp_path / "deleted.json")
 
     def test_the_tracked_file_list_was_actually_read(self) -> None:
         """Otherwise the two tests above pass against an empty list."""
@@ -635,8 +676,11 @@ class TestRedactionForPostingFailsClosed:
         assert redacted["parse"]["responses"] == document["parse"]["responses"]
         assert redacted["attempts"][0]["branches"] == document["attempts"][0]["branches"]
         assert redacted["candidates"][0]["price_gbp"] == document["candidates"][0]["price_gbp"]
+        ran, refused = document["tool_calls"]
+        # Everything but the arguments that name a listing, and a refusal whole.
         assert redacted["tool_calls"] == [
-            {"name": "get_listing", "arguments": {"max_price": 150, "near": {"radius_km": 1}}}
+            ran | {"arguments": {"max_price": 150, "near": {"radius_km": 1}}},
+            refused,
         ]
         assert redacted["attempts"][0]["filters"]["near"] == {"radius_km": 0.5}
         assert redacted["parse"]["filters"]["near"] is None
@@ -649,6 +693,7 @@ class TestRedactionForPostingFailsClosed:
         future["answer"] = f"{HOST_NAME}'s cosy flat is the closest match"
         future["candidates"][0]["description"] = f"Hi, I'm {HOST_NAME}"
         future["tool_calls"][0]["result"] = {"name": f"{HOST_NAME}'s cosy flat"}
+        future["tool_calls"][1]["error"]["message"] = f"{HOST_NAME}'s cosy flat is not a name"
         future["tool_calls"].append(["get_reviews", {"listing_id": AIRBNB_ID}])
         future["attempts"][0]["result_ids"] = [AIRBNB_ID]
         future["attempts"][0]["filters"]["max_price"] = {"from_listing": AIRBNB_ID}
@@ -662,7 +707,7 @@ class TestRedactionForPostingFailsClosed:
         assert str(AIRBNB_ID) not in posted
         assert "answer" not in redacted
         # An item of the wrong shape keeps its place as a null, so positions hold.
-        assert redacted["tool_calls"][1] is None
+        assert redacted["tool_calls"][2] is None
         assert redacted["parse"]["responses"][-1] is None
         assert "max_price" not in redacted["attempts"][0]["filters"]
         # A list leaf is kept only if every item is flat.
@@ -720,6 +765,102 @@ class TestRedactionForPostingFailsClosed:
         for tool in TOOLS:
             unclassified = set(tool.input_model.model_fields) - kept - withheld
             assert not unclassified, f"{tool.name} takes {unclassified}"
+
+    def test_every_number_a_real_tool_reports_is_classified(self) -> None:
+        """As for arguments: a key a tool's summary gains later fails here first."""
+        allowlist = POSTABLE["tool_calls"]
+        assert isinstance(allowlist, Each)
+        assert isinstance(allowlist.spec, Mapping)
+        assert set(allowlist.spec["result"]) == _every_summary_key()  # type: ignore[arg-type]
+
+    def test_a_tool_s_summary_carries_no_title_and_no_review_text(self) -> None:
+        answered = every_tool_answered(title=f"{HOST_NAME}'s cosy flat", review="Quiet street.")
+        recorded = repr([ToolCall.from_outcome(outcome) for outcome in answered.values()])
+        shown = "".join(outcome.content() for outcome in answered.values())
+        assert HOST_NAME in shown
+        assert "Quiet street." in shown
+        assert HOST_NAME not in recorded
+        assert "Quiet street." not in recorded
+
+    def test_what_an_agent_writes_after_reading_a_title_is_not_recorded(self) -> None:
+        """The redaction keeps argument values as written, so this is what makes that safe.
+
+        A scripted agent reads a search result, then puts that listing's title in
+        a filter and its id under a key no tool has. The call is refused, and
+        neither reaches the record of it, redacted or not.
+        """
+        title = f"{HOST_NAME}'s cosy flat"
+        backend = FakeBackend(
+            [
+                tool_use_turn("search_listings", {"semantic_query": "cosy flat"}),
+                tool_use_turn(
+                    "search_listings",
+                    {
+                        "semantic_query": "cosy flat",
+                        "neighbourhoods": [title],
+                        "near_listing": AIRBNB_ID,
+                    },
+                ),
+                tool_use_turn(
+                    "search_listings", {"semantic_query": "cosy flat", "neighbourhoods": [title]}
+                ),
+                text_turn("I searched for a cosy flat and changed nothing."),
+            ]
+        )
+        parsed = ParseResult(
+            filters=Filters(), semantic_query="cosy flat", unsupported_constraints=(), ungrounded=()
+        )
+        usage = UsageAccumulator()
+        update = run_agent(
+            "cosy flat",
+            parsed,
+            services=Services(
+                settings=SETTINGS,
+                backend=backend,
+                grounding=VOCABULARY,
+                retriever=FakeListings(search_candidates=[candidate(SCOUT_ID, name=title)]),
+            ),
+            usage=usage,
+            elapsed_s=lambda: 0.0,
+        )
+        # The agent did read the title, and was told what was wrong with using it.
+        read = [
+            block.content
+            for block in backend.calls[-1].messages[-1].content
+            + backend.calls[1].messages[-1].content
+            if isinstance(block, ToolResultBlock)
+        ]
+        assert len(read) == 2
+        assert all(title in content for content in read)
+
+        _, by_unknown_key, by_title = update["tool_calls"]
+        for call in (by_unknown_key, by_title):
+            assert call.arguments is None
+            assert HOST_NAME not in repr(call)
+            assert str(AIRBNB_ID) not in repr(call)
+        assert by_unknown_key.error == ToolRefusal("invalid_argument", ("<unexpected argument>",))
+        assert by_title.error == ToolRefusal("unknown_name", ("neighbourhoods",))
+
+        document = run_to_json(
+            RunResult(
+                query="cosy flat",
+                parsed=parsed,
+                candidates=update["candidates"],
+                attempts=tuple(update["attempts"]),
+                tool_calls=tuple(update["tool_calls"]),
+                stop_reason=update["stop_reason"],
+                usage=usage,
+                parse_ms=0.0,
+                elapsed_ms=0.0,
+            ),
+            NO_NAMES,
+        )
+        assert HOST_NAME not in json.dumps(document["tool_calls"])
+        assert str(AIRBNB_ID) not in json.dumps(document["tool_calls"])
+        posted = json.dumps(redact_for_posting(document))
+        assert HOST_NAME not in posted
+        assert str(AIRBNB_ID) not in posted
+        assert str(SCOUT_ID) not in posted
 
     def test_tool_arguments_cover_the_filter_vocabulary(self) -> None:
         # A filter the agent changed is the most useful thing in a bug report,
@@ -793,6 +934,16 @@ def _paths_named(spec: object, name: str, prefix: str = "") -> set[str]:
     return found
 
 
+def _every_summary_key() -> set[str]:
+    """Every key any tool's result summary has."""
+    return {
+        key
+        for outcome in every_tool_answered().values()
+        if outcome.result is not None
+        for key in outcome.result.summary()
+    }
+
+
 def _hostile_run() -> RunResult:
     """A fully populated run: a title naming its host, ids, an attempt, a tool call by id."""
     listing = Candidate(
@@ -843,6 +994,8 @@ def _hostile_run() -> RunResult:
         embed_ms=1.0,
         latency_ms=5.0,
     )
+    # Every argument at once, and every number a result can carry, though no one
+    # tool takes or returns them all.
     lookup = ToolCall(
         name="get_listing",
         arguments={
@@ -851,6 +1004,20 @@ def _hostile_run() -> RunResult:
             "semantic_query": f"near {HOST_NAME}'s flat",
             "near": {"latitude": 51.6789, "longitude": -0.2345, "radius_km": 1},
         },
+        result=dict.fromkeys(sorted(_every_summary_key()), 3),
+        error=None,
+        latency_ms=2.0,
+        repeated=False,
+        turn=1,
+    )
+    refused = ToolCall(
+        name="search_listings",
+        arguments=None,
+        result=None,
+        error=ToolRefusal(code="unknown_name", fields=("neighbourhoods",)),
+        latency_ms=0.1,
+        repeated=False,
+        turn=2,
     )
     usage = UsageAccumulator()
     usage.record_usage("parse", "claude-haiku-4-5", Usage(input_tokens=10, output_tokens=5))
@@ -859,7 +1026,7 @@ def _hostile_run() -> RunResult:
         parsed=parsed,
         candidates=(listing,),
         attempts=(attempt,),
-        tool_calls=(lookup,),
+        tool_calls=(lookup, refused),
         stop_reason=None,
         usage=usage,
         parse_ms=0.0,

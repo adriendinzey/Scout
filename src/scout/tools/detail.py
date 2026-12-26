@@ -33,7 +33,14 @@ from pydantic import ConfigDict, Field
 
 from scout.data.document import NAME_PLACEHOLDER, plain_text, review_display_text
 from scout.retrieval.search import Lookups, RetrievalError, float4_value, lookup_name
-from scout.tools.base import ListingSource, Tool, ToolArguments, ToolContext, ToolError
+from scout.tools.base import (
+    ListingSource,
+    ResultSummary,
+    Tool,
+    ToolArguments,
+    ToolContext,
+    ToolError,
+)
 
 #: Reviews returned when the model does not say, and the most it may ask for: a
 #: budget on context, not a mirror of how many the load keeps. Where the load
@@ -152,6 +159,10 @@ class ListingDetail:
             "host_is_superhost": self.host_is_superhost,
             "amenities": list(self.amenities),
         }
+
+    def summary(self) -> ResultSummary:
+        """How long its amenity list is. What it is called, and its id, stay out."""
+        return {"amenities": len(self.amenities)}
 
 
 def listing_detail(row: Sequence[Any], lookups: Lookups) -> ListingDetail:
@@ -284,6 +295,9 @@ class ReviewsResult:
                 {"date": review.date.isoformat(), "text": review.text} for review in self.reviews
             ],
         }
+
+    def summary(self) -> ResultSummary:
+        return {"returned": len(self.reviews), "stored": self.stored}
 
 
 _STORED_REVIEWS: Final = sql.SQL(

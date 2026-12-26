@@ -31,7 +31,7 @@ from typing import Any, Final, Literal
 
 from scout import __version__
 from scout.graph.parse import Grounding
-from scout.graph.state import RunResult
+from scout.graph.state import RunResult, ToolCall, searched_one_text
 from scout.retrieval.filters import Filters
 from scout.retrieval.search import Attempt, BranchRun, Candidate
 
@@ -250,10 +250,15 @@ def _render_results(
         # the traversal a few matches short, so zero rows is not proof of none.
         return _labelled("Results:", f"the search returned no listings{caveat}")
 
-    summary = f"{_plural(len(candidates), 'listing')}, closest first."
-    if last is not None and len(candidates) >= last.limit:
-        # A full pool is the search's ceiling, not a count of what matches.
-        summary += f" {last.limit} is the most one search returns, so more may match."
+    order = "closest first" if searched_one_text(attempts) else "the latest search's first"
+    summary = f"{_plural(len(candidates), 'listing')}, {order}."
+    # Each search's own count, because the candidates may come from several. One
+    # that filled its limit hit its ceiling, which is not a count of matches.
+    ceiling = max(
+        (attempt.limit for attempt in attempts if attempt.rows >= attempt.limit), default=0
+    )
+    if ceiling:
+        summary += f" {ceiling} is the most one search returns, so more may match."
     if len(candidates) > SHOWN_CANDIDATES:
         everything = "--json --redact" if redact else "--json"
         summary += f" Showing {SHOWN_CANDIDATES}; {everything} has all."
@@ -396,9 +401,7 @@ def run_to_json(run: RunResult, names: LookupNames) -> dict[str, Any]:
         },
         "attempts": [_attempt_to_json(attempt, names) for attempt in run.attempts],
         "candidates": [_candidate_to_json(candidate) for candidate in run.candidates],
-        "tool_calls": [
-            {"name": call.name, "arguments": dict(call.arguments)} for call in run.tool_calls
-        ],
+        "tool_calls": [_tool_call_to_json(call) for call in run.tool_calls],
         "stop_reason": run.stop_reason,
         "usage": _usage_to_json(run),
         "elapsed_ms": run.elapsed_ms,
@@ -423,6 +426,22 @@ def filters_to_json(filters: Filters, names: LookupNames) -> dict[str, Any]:
         else:
             out[field] = value
     return out
+
+
+def tool_arguments(filters: Filters, names: LookupNames) -> dict[str, Any]:
+    """``filters`` as a tool takes them: by name, flat, and only what is set.
+
+    A bound of zero is set: it still leaves out every listing with no value.
+
+    Raises:
+        ValueError: if ``near`` is set. Parse never sets one and no tool takes
+            one, and leaving it out would search a wider area than was asked
+            for without saying so.
+    """
+    if filters.near is not None:
+        raise ValueError("no tool takes a `near` filter, so these filters cannot be searched")
+    named = filters_to_json(filters, names)
+    return {name: value for name, value in named.items() if value is not None and value != []}
 
 
 def _attempt_to_json(attempt: Attempt, names: LookupNames) -> dict[str, Any]:
@@ -450,6 +469,20 @@ def _attempt_to_json(attempt: Attempt, names: LookupNames) -> dict[str, Any]:
         "cold": attempt.cold,
         "embed_ms": attempt.embed_ms,
         "latency_ms": attempt.latency_ms,
+    }
+
+
+def _tool_call_to_json(call: ToolCall) -> dict[str, Any]:
+    """One call: what ran, or why it was refused. Every key is always present."""
+    error = call.error
+    return {
+        "name": call.name,
+        "arguments": None if call.arguments is None else dict(call.arguments),
+        "result": None if call.result is None else dict(call.result),
+        "error": None if error is None else {"code": error.code, "fields": list(error.fields)},
+        "latency_ms": call.latency_ms,
+        "repeated": call.repeated,
+        "turn": call.turn,
     }
 
 
@@ -595,10 +628,34 @@ POSTABLE: Final[Mapping[str, Spec]] = {
             SCALAR,
         )
     ),
-    # Which tool, and the arguments that are filter vocabulary. Not a listing
-    # id, whatever a tool calls it, and not the agent's own search text.
+    # Which tool, the arguments that are filter vocabulary, the numbers that came
+    # back, and the kind of any mistake. Not a listing id, whatever a tool calls
+    # it, and not the agent's own search text. Keeping argument values as written
+    # is safe only because a call records them grounded (`ToolCall.from_outcome`).
     "tool_calls": Each(
-        {"name": SCALAR, "arguments": {**_FILTERS, "limit": SCALAR, "field": SCALAR}}
+        {
+            "name": SCALAR,
+            "arguments": {**_FILTERS, "limit": SCALAR, "field": SCALAR},
+            "result": dict.fromkeys(
+                (
+                    "returned",
+                    "limit",
+                    "count",
+                    "matches",
+                    "non_null",
+                    "min",
+                    "median",
+                    "max",
+                    "amenities",
+                    "stored",
+                ),
+                SCALAR,
+            ),
+            "error": {"code": SCALAR, "fields": SCALARS},
+            "latency_ms": SCALAR,
+            "repeated": SCALAR,
+            "turn": SCALAR,
+        }
     ),
     "stop_reason": SCALAR,
     "usage": {

@@ -2,8 +2,9 @@
 
 The agent offers :func:`tool_specs` to the model and runs whatever it asks for
 through :func:`call_tool`; the fixed baseline calls the same tools through the
-same function. One implementation, one result shape, one set of refusals, so the
-comparison between the two modes measures the decision and nothing else.
+same function. One implementation, one result shape and one set of refusals, so
+none of those can explain a difference between the two modes. Who decides is not
+all that differs, though: `docs/ARCHITECTURE.md` § 2 lists the rest.
 
 There is no ``relax`` tool. Loosening a filter is calling ``count_matches`` or
 ``search_listings`` with a different filter set, which is what makes it a
@@ -22,6 +23,7 @@ from scout.tools.base import (
     UNEXPECTED_ARGUMENT,
     UNKNOWN_TOOL,
     ListingSource,
+    ResultSummary,
     Tool,
     ToolContext,
     ToolError,
@@ -84,6 +86,20 @@ def call_tool(name: str, arguments: Mapping[str, Any], context: ToolContext) -> 
     return tool.call(arguments, context)
 
 
+def canonical_call(
+    name: str, arguments: Mapping[str, Any], context: ToolContext
+) -> dict[str, Any] | None:
+    """The arguments a call would be recorded with, without running it.
+
+    Two calls that mean the same thing have the same canonical arguments,
+    whatever order they were written in. ``None`` for a call that will be
+    refused before it reaches the database: a tool that is not offered, or
+    arguments it does not accept.
+    """
+    tool = REGISTRY.get(name)
+    return None if tool is None else tool.canonical(arguments, context)
+
+
 __all__ = [
     "REGISTRY",
     "TOOLS",
@@ -93,6 +109,7 @@ __all__ = [
     "FieldStatsResult",
     "ListingDetail",
     "ListingSource",
+    "ResultSummary",
     "ReviewsResult",
     "SearchListingsResult",
     "Tool",
@@ -104,6 +121,7 @@ __all__ = [
     "ToolServices",
     "ToolSpec",
     "call_tool",
+    "canonical_call",
     "check_guest_floor",
     "tool_specs",
 ]

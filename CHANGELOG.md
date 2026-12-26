@@ -7,6 +7,18 @@ Notable changes to Scout. Format loosely follows
 
 ### Added
 
+- The eval set: 75 queries in `eval/queries/queries.toml`, each with the filters it
+  should parse to, the asks that must be reported as unsupported, and a reference
+  phrase to rank by. Claude drafted them, and no person has reviewed them yet. `scout eval check` compares the set with the loaded database
+  and fails on a name it does not hold.
+- `scout eval label`, which shows the nearest listings that match a query's expected
+  filters, found by exact search, and records whether each is a good answer. The
+  judge sees neither rank nor distance. Every answer is saved as it is given, "not
+  relevant" is recorded as well as "relevant", and a label file is refused once the
+  query's wording or the snapshot has changed.
+- `Retriever.search_exact`: the true nearest listings for a filter set, by reading
+  every row. It raises rather than answer from an index, and is the reference recall
+  will be measured against.
 - Project skeleton: `uv` project targeting Python 3.12, ruff, mypy (strict on
   `src/`), and pytest with unit/integration separation.
 - Docker Compose PostgreSQL 17 image carrying **Brindle** (pinned to
@@ -295,8 +307,8 @@ Notable changes to Scout. Format loosely follows
   and `get_listing` shows no description. Every read a tool makes beside a
   search is read-only and bounded by the query's statement timeout.
 
-- **Parse regression tests on recorded answers.** Thirteen queries, each with an
-  expectation written before any answer existed, replayed through the real Parse
+- **Parse regression tests on recorded answers.** Twenty-one queries, each with an
+  expectation written before it was first answered, replayed through the real Parse
   node on every push with no key, network or cost. A recording keeps the request
   it answered, taken from the one function that assembles the call, and the
   replay refuses any other, so an edit to the prompt, schema, effort, budget or
@@ -304,11 +316,52 @@ Notable changes to Scout. Format loosely follows
   `scripts/record_parse_fixtures.py` records them: an operator action that calls
   the paid API, starts with a canary and a cache check, refuses any backend or
   model but the real default, keeps what it paid for when it stops early, and
-  replaces the recordings as one directory. Two runs have been made, for
-  $0.0023 and $0.0027. Ten of thirteen answers met their expectation. The other
-  three are listed as known misses, with exactly what is wrong, and run as strict
-  expected failures. Answers took 178 to 736 output tokens, thinking included,
-  against the 4,096 allowed.
+  replaces the recordings as one directory. Five runs have been made, for
+  $0.0023, $0.0027, $0.0045, $0.0048 and $0.0048. Every filter is right on all 21
+  answers, and 19 met their whole expectation, counting all 8 queries the prompt was
+  not adjusted for. The other two are listed as known misses, with exactly what is
+  wrong, and run as strict expected failures. Answers took 202 to 714 output tokens, thinking included, against the
+  4,608 allowed.
+
+- **The agent loop, and the limits it runs inside.** A tool-use conversation in
+  which the model picks the next tool and pure functions decide what it may do:
+  10 tool calls, counted one by one however many a turn asks for; 4 searches; a
+  cost ceiling and a 60-second clock that both include Parse; and no identical
+  call run twice, in whatever order its arguments were written. The time that is
+  left is also set as the limit on each model call and each database statement,
+  since a check between steps cannot interrupt one. That is not a hard stop:
+  `docs/ARCHITECTURE.md` § 2 lists what can outlast it. However a run ends it hands on every
+  listing its searches found, the reason it stopped, the agent's closing words
+  if it gave any, and which of the request's filters those listings may not
+  meet. A failing API or database raises instead, unless it timed out with the
+  query's time about used up. Tool calls are recorded in one
+  shape for both search modes: validated arguments, results as numbers, and the
+  kind of any mistake, never its text. It is tested with a scripted model.
+  `scout ask` does not run it yet, and it has never called the real one.
+- The hardcoded baseline the agent will be measured against, built and tested but
+  not yet reachable from `scout ask`: `--mode fixed` and `--no-relax` still exit
+  2. It searches, and while a search returns fewer than
+  `SCOUT_THIN_RESULT_THRESHOLD` listings it counts what each permitted
+  relaxation would match, applies the one that opens up the most, and searches
+  again, at most `SCOUT_MAX_RELAXATIONS` times. The relaxations are a closed set
+  covering every filter except the group size, which no rule can name, and a
+  radius, which no tool takes. Giving up the area, the kind of place or the
+  length of stay is a last resort. The same constraint is never loosened twice
+  running, and each reason is generated by comparing the two filter sets
+  searched. Every search and count goes through the agent's own tools, on the
+  agent's clock, and is recorded the same way. However a run ends it hands on
+  every listing found, why it stopped, and which of the request's filters those
+  listings may not meet.
+
+- `scripts/measure_index.py`, which measures what the Brindle index costs to search
+  on the real data: cold and warm latency reported apart, the private memory each
+  connection holds, and whether the decoded index fits `brindle.cache_max_mb`. Every
+  sample records the index pages it read, so a search that decoded the index cannot
+  be reported as warm, nor one that did not as cold. It only reads, refuses to record
+  timings while other work uses more than half a core, and writes the run with its
+  manifest to `eval/runs/`. On London, a first search takes 156 ms and later ones 4.3 ms
+  (medians), and each connection holds 198 MiB. The index counts as 204 MiB of
+  the 256 MiB cap, so it fits until about 116,000 listings.
 
 - **One order for everything a run found, and the reviews an answer may quote.**
   `rank_candidates` measures every listing against the request itself, whichever
@@ -323,6 +376,17 @@ Notable changes to Scout. Format loosely follows
 
 ### Changed
 
+- "Flat", "apartment" and "house" now mean an entire place, and a room in one means a
+  private room. Parse labels the kind of home a request names, and code sets the room
+  type where the model left it out. Stating the rule in the prompt alone was tried
+  first, and the model kept the word without setting the filter. The prompt's example
+  that treated "cottage" as description is gone, because it is a property type.
+
+- **A price given with a length of stay is read as the total for the stay**, and
+  divided by its nights, unless the request says it is nightly. "2 nights under
+  £200" searches up to £100 a night. The prompt had covered only a stated total.
+- Parse's output budget is 4,608 tokens instead of 4,096, because the answer has two
+  new fields and the largest one would have left less than 2,000 tokens to think in.
 - Eight runtime dependencies updated, `anthropic` to 2.14 among them, which sends
   Parse's name lists in a slightly shorter form.
 - `model_answer` defaults to Claude Haiku 5.5 instead of Claude Sonnet 5, so every
@@ -374,8 +438,21 @@ Notable changes to Scout. Format loosely follows
     ceiling reads. All rates were checked against the published prices on
     2026-12-01.
 
+- The documented memory per connection was too low: 1.9 KB per listing and 172 MB
+  for London, against 2,201 bytes and 198 MiB measured. The estimate left out the
+  filter columns, which Brindle decodes with every listing at 16 bytes each.
+  `SCOUT_DB_POOL_SIZE` stays at 4, now with the arithmetic for a 4 GB database
+  container behind it (`docs/DEVELOPMENT.md` § 5).
+
 ### Fixed
 
+- Parse turned a purpose into a required amenity ("a first trip with a newborn" into
+  a crib) and reported a quality as something Scout cannot search for ("near the
+  water"). The answer now has a field for amenities a request only suggests, which
+  never become filters, and a label on each unsupported ask, so that code can leave
+  out a quality the search does cover. No recorded answer has needed that label yet,
+  so it is tested on scripted answers. A pet still asks for a place that allows
+  pets. On the same checks the thirteen older queries went from 11 met to 13.
 - Parse repeated in its semantic query numbers its filters already carried, turned
   some qualities into amenity filters, and reported others as unsupported. The
   prompt is clearer about all three, and a check now catches repeated numbers. On

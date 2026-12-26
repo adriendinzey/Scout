@@ -19,14 +19,30 @@ the results live in the README, drawn from one named run.
 
 ## 2. The eval set
 
-50–100 hand-written queries covering different filter combinations and
-difficulties. Each is labeled with:
+75 queries in `eval/queries/queries.toml`, covering different filter combinations
+and difficulties. Each carries:
 
-- **expected parsed filters** — for parsing accuracy;
-- **a small set of relevant listing IDs** — for retrieval quality.
+- **expected filters**, and the asks that must be reported as unsupported — for
+  parsing accuracy;
+- **a reference semantic query** — so retrieval methods can be compared on fixed
+  filters and text, without Parse and at no API cost.
 
-Labeling is assisted: a helper shows candidates from exact search so relevance can
-be judged against what is actually in the corpus, rather than from imagination.
+**Relevance is judged separately, by a person.** `scout eval label` shows the ten
+nearest listings that match a query's expected filters, found by exact search, so
+relevance is judged against what is in the corpus rather than from imagination.
+The judge sees no rank and no distance, and the order is unrelated to either. No
+model writes a label. **No labels exist yet.**
+
+**Who wrote the queries.** Claude drafted them and their expected filters on
+2026-12-24, before anything had been scored on them. On 2026-12-25 another Claude
+session was given only the 75 texts and the Parse rules, and wrote its own answers:
+its filters matched on all 75, and so did every ask that must be reported. That shows
+the answers follow from the rules. It does not show that real guests ask like this,
+and no person has reviewed the set. Claude also parses the queries, so the set may
+favour phrasing Claude handles well. Parse accuracy should be read with that in mind.
+
+`scout eval check` compares the set with the loaded database: every name a filter
+uses must exist, and a query meant to have few matches must have one to four.
 
 **Tricky cases are included deliberately**, not avoided:
 
@@ -37,10 +53,36 @@ be judged against what is actually in the corpus, rather than from imagination.
 | Contradictory requests ("cheap luxury penthouse under $40") | The loop should give up gracefully and say why |
 | Very few true matches | The case the loop exists for — does the agent notice, and what does it do about it? |
 | Quality filters over sparse data ("well reviewed") | Exposes the NULL-excludes-everything trap |
+| Exclusions ("anywhere except central London") | There is no filter for "not"; the trap is searching the very place named |
+| Character only ("lots of plants, big windows") | Nothing to filter on, so ranking does all the work |
+| Character beside filters ("high ceilings, for 3 in Lambeth, under £160") | The ordinary request: the filters hold, and ranking has to do the rest |
+| Priced stays and other currencies ("£1,440 for nine nights") | The number in the query is often not the number in the filter. Some give a nightly price beside a stay, as controls |
+| Typed in a hurry ("50 quid a nite tops") | Real requests are not written like documentation |
 
 **Storage:** queries and expected filters are committed — they are original text.
 **Relevance labels are gitignored**: they reference listing IDs from one snapshot,
 so they are neither portable nor ours to publish.
+
+**A label file records "not relevant" as well as "relevant".** A listing in neither
+list is *unjudged*, and a metric has to report those apart rather than count them
+as misses: the agent can return a listing the judge was never shown, and scoring
+that as a miss would measure the labeling, not the agent. A label file is refused
+if the query's wording or the loaded snapshot has changed since it was written.
+
+**The first round of labels cannot score the agent by itself.** It covers listings
+that meet a query's expected filters. A mode that loosens a filter returns others,
+so unjudged listings would fall mostly on the modes that search again, which is the
+behaviour being compared. Parse also words its own semantic query, which can rank
+differently from the reference. So before precision is computed for a mode, the top
+five it returned in the saved run are added to what is judged, without showing which
+mode found them. `scout eval label` cannot take those yet. Precision is then reported
+with the number still unjudged, and as a range: those counted as misses, and as hits.
+
+**Where precision says little.** In about a third of the queries every ask is a
+filter, so any listing shown for them is a fair answer and precision will be close
+to 1 for every method. Queries with fewer than five matches cannot reach 1. Both
+groups are reported apart from the rest. So are small kinds, as counts ("3 of 4")
+rather than percentages.
 
 ## 3. Metrics
 
@@ -81,7 +123,12 @@ impressions of it:
   described or not worth its schema tokens.
 - **How runs end:** Claude finished · tool-call limit · search limit · cost
   ceiling · timeout · error. A healthy distribution is mostly "finished"; a large
-  limit share means the limits are doing the model's job for it.
+  limit share means the limits are doing the model's job for it. "Finished" does
+  not mean enough was found: the agent can decide to stop with too little, and
+  fixed mode finishes when its rules leave nothing to loosen. So runs that
+  finished with fewer than 5 results are reported separately, for both modes. This
+  does not apply to the `--no-relax` control. It is allowed one search, so a thin
+  run there usually records the search limit.
 - **Invalid tool arguments** — rate of calls rejected by the input model or by the
   guest-count rule, before and after the model's self-correction.
 - **Repeated identical calls** — rate of calls served from the repeat cache.
@@ -102,6 +149,24 @@ precision at triple the cost and double the latency is a trade-off to state, not
 an unambiguous win — **and if `fixed` wins on quality and costs less, the README
 says exactly that**, in the same typeface as anything favourable.
 
+Fixed mode spends database time where the agent spends tokens: before each
+relaxation, one exact count per filter it could loosen. So queries per run are
+reported beside the table as well, read from each run's recorded attempts (one
+query per branch of a search) and tool calls (one per count). A call the clock cut
+off leaves no record, so for a run that timed out the figure is a floor.
+
+Two differences other than who decides bear on the result, one in each direction:
+
+- Fixed mode is exempt from the agent's budgets: 10 tool calls, 4 searches and the
+  cost ceiling. On a thin request its counts alone have a median of 10. The two get
+  the same number of searches only while `SCOUT_MAX_SEARCHES` is one more than
+  `SCOUT_MAX_RELAXATIONS`, as the defaults are, so an evaluation run has to keep them
+  that way.
+- Fixed mode gives up the area, the kind of place or the length of stay only as a
+  last resort, which lowers its "share ending with ≥ 5 results" and so favours the
+  agent on that column: in a check on 150 thin requests, 135 reached five matches
+  with the rule and 141 without it (`docs/ARCHITECTURE.md` § 2).
+
 ### Prompt regression (runs in CI)
 
 A small set of queries with their expected parsed filters, checked against
@@ -110,34 +175,84 @@ cost. A change to the Parse prompt, the grounding block, or the filter schema th
 breaks the mapping fails the build rather than being discovered in an eval run
 weeks later.
 
-Thirteen queries are recorded, each with an expectation written before it was
+Twenty-one queries are recorded, each with an expectation written before it was
 first answered. A recording keeps the request it answered and is replayed against
 no other, so a change to the request fails until the answers are recorded again,
 which is an operator action (`docs/DEVELOPMENT.md` § 7). A recorded answer that
 misses its expectation is listed in the test as a known miss and runs as a strict
 expected failure.
 
-Two recordings have been made on Claude Haiku 5.5, on 2026-12-03. After the first,
-the checks were made stricter and the prompt was adjusted for the mistakes it
-showed, so the two are compared on today's checks:
+Five recordings have been made on Claude Haiku 5.5. The first two, on 2026-12-03,
+each led to changes to the prompt, and the third, on 2026-12-24, follows the second
+of those. The last two, on 2026-12-25, are described after it. Queries the prompt had not been adjusted for are scored apart, because a
+prompt can be fitted to the queries it was corrected on:
 
-| | First prompt | Adjusted prompt |
+| | Second recording | Third recording |
 |---|---|---|
-| The eleven original queries | 5 met | 9 met |
-| Two queries the prompt was not adjusted for | not asked | 1 met |
+| The thirteen queries recorded before | 11 met | 13 met |
+| Eight unseen queries | not asked | 7 met |
 
-Each side is a single run, and a dependency update shortened the request's name
-lists in between, so the prompt may not deserve all the credit. On the second run
-no answer repeats a number. A quality still becomes a filter or is reported as
-unsupported on one new query, and "near the water" is still reported on an original
-one. One answer got worse: "for 2 nights in June, under £200" is now read as a
-total, which the query allows and the expectation does not. Two search phrases also
-lost words other than numbers, such as "in Camden". The filters still carry those,
-so no result breaks one, but ranking has less to work with.
+Both columns use today's checks. When the second recording was made it scored 10 of
+13. The eleventh is "for 2 nights in June, under £200", which was answered as £100 a
+night both times. The expectation had said £200 a night until the project's owner
+decided that a price given with a length of stay is a total. That query was settled
+by a decision, not improved by the prompt. The prompt now states the rule, and all
+three unseen queries about prices met it.
+
+"Unseen" has one qualification. Before any of the eight was answered, a review
+reworded one of them, let two expectations accept a second word, and had the price
+rule say "length of stay" instead of "number of nights", citing the query about a
+week. The new words are the ones the decision was made in, but that query was in
+view when they were chosen. Without it, 6 of 7 met.
+
+What changed the other two answers:
+
+- **A purpose no longer becomes a filter.** The answer has a separate field for
+  amenities a request only suggests. On four queries, two of them unseen, the model
+  put Crib or Dedicated workspace there, and none became a filter.
+- **A quality is no longer reported as unsupported.** Each unsupported ask now
+  carries a label, and code leaves out one labelled a quality that the semantic
+  query covers. No recorded answer used that label, because the model stopped
+  listing qualities at all. That code is therefore tested on scripted answers only.
+
+The miss is "somewhere lively near King's Cross station with two bedrooms". Its
+filters are right, but the semantic query says "two bedrooms" again. One answer also
+got worse without missing its expectation, which allows either reading: "penthouse"
+is no longer reported as something Scout has no filter for, though it is still
+ranked on.
+
+**A flat or a house, in words and then in code.** On 2026-12-25 the owner decided that
+a flat, an apartment or a house means an entire place, and a room in one a private
+room. The fourth recording only said so in the prompt. Asked for "either a flat or a
+house", the model kept the words and set no room type. For the fifth, the answer
+gained a label for the kind of home, and code sets the room type from it where the
+model set none.
+
+| | Third | Fourth: the rule in words | Fifth: a label, and code |
+|---|---|---|---|
+| Queries that met their expectation | 20 of 21 | 18 of 21 | 19 of 21 |
+| Of those, the unseen ones | 7 of 8 | 6 of 8 | 8 of 8 |
+| Queries with every filter right | 21 of 21 | 20 of 21 | 21 of 21 |
+
+On the fifth, all 21 labels are right, including "near Somerset House", which names a
+landmark and no kind of home, and "penthouse", which is not one of the three words. In
+all three queries about a flat, a house or a room in one, the model again set no room
+type, and the code did. Both misses are in the text to rank by: one repeats "six", and
+one reports the British Museum as unsupported but drops it from that text. The two
+misses of the fourth recording that were not about a flat did not come back, and
+nothing was changed for them.
+
+The queries are not the same in every column. The approved cost of a run covers
+twenty-one, so five new ones took the places of five that asked the same as another
+query and had met their expectation. Only two of the eight unseen queries were
+answered for the first time in the fifth recording. Reviews reworded the rule, and
+what some of the new queries allow, before each recording and not after.
+
+Each column is a single run, so a difference of one or two answers may be chance.
 
 The same recorded-response approach covers the agent loop's shape: a scripted
 sequence of tool-use turns asserts that the loop executes them, enforces its
-limits, and still reaches an answer.
+limits, and still ends normally.
 
 ## 4. Keeping it cheap
 

@@ -13,18 +13,19 @@ extensions load in one database, and the pushdown contract tests assert that
 `EXPLAIN` shows `Index Cond` rather than a post-scan `Filter` for every supported
 predicate shape.
 
-## M1: Data loaded and indexed 🚧
+## M1: Data loaded and indexed ✅
 Load, embed, and index the London Inside Airbnb snapshot, with the privacy rules
 enforced and tested. **In:** the schema, the migration runner (`scout data
 migrate`), `scout data load`, which drops host and reviewer identity while
 parsing instead of nulling it afterwards, the amenity columns, the document
-template, `scout data embed`, and `scout data index`, which builds the Brindle
-index and the pgvector baseline and checks `Index Cond` on the real table.
-**Not in:** the cold and warm latency and backend memory measurements.
+template, `scout data embed`, `scout data index`, which builds the Brindle
+index and the pgvector baseline and checks `Index Cond` on the real table, and
+`scripts/measure_index.py`, which measures what that index costs to search.
 *Exit: every listing is embedded, the Brindle index builds, `EXPLAIN` shows
-`Index Cond`, and cold and warm latency and backend memory are measured.*
+`Index Cond`, and cold and warm latency and backend memory are measured.* **Met.**
+The measurements are in `docs/DEVELOPMENT.md` § 5.
 
-## M2: Parse and Retrieve 🚧 *(priority)*
+## M2: Parse and Retrieve ✅ *(priority)*
 Natural language becomes validated filters, and those filters become a filtered
 vector search with a trace you can read. **In:** the LLM boundary, which holds the
 backend protocol, the Anthropic client with its cacheable prefix, the
@@ -37,9 +38,14 @@ with Claude faked, and real Parse answers recorded once and replayed on every
 push. On 2026-12-03 five `scout ask` queries ran on the London index with the
 real Parse call: each returned filtered results, and a one-off check found none
 of the 425 candidates breaking the price, guest-count, bedroom or neighbourhood
-filter Parse had set. That is the exit below. The milestone's review gate is not
-done yet.
-*Exit: `scout ask` returns filtered results from Brindle for a real query.*
+filter Parse had set. The milestone's review gate was done on 2026-12-25. Every
+quick start step up to the paid query ran from a fresh clone, on one listing in 15,
+except the optional measurement, which needs an idle machine and ran on the full
+index that day. Six queries then ran on the London index with recorded answers from
+the real model, and all 532 listings they returned met conditions written by hand
+from the request. On selective filters a search can miss a few matching listings:
+70 of 74 and 62 of 70 came back here. The evaluation measures that.
+*Exit: `scout ask` returns filtered results from Brindle for a real query.* **Met.**
 
 ## M3: Agent tool loop ⬜ *(priority)*
 This is the agentic part. Claude is given five tools, which are search, count
@@ -64,11 +70,13 @@ not be satisfied.
 *Exit: answers cite only fetched listings and reviews, and contain no personal
 names.*
 
-## M5: Evaluation ⬜
+## M5: Evaluation 🚧
 The numbers. Parse accuracy, retrieval quality against pgvector and exact search,
 how the agent actually behaves, including tool calls per query and how runs end,
 and whether letting the model choose tools beats the hardcoded path on quality,
-latency and dollars.
+latency and dollars. **In:** the 75 queries with their expected filters, exact
+search as the reference, and `scout eval check` and `scout eval label`. **Not in:**
+any relevance label, any metric, and the report.
 *Exit: one command produces the full report from a single run, in both modes.*
 
 ## M6: Stretch ⬜

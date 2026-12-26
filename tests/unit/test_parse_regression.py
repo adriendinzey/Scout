@@ -1,14 +1,41 @@
 """Parse regression: real Claude answers, recorded once, checked on every push.
 
 Each query in ``tests/fixtures/parse/cases.json`` has an expected parse below,
-written by hand before any response was recorded. Recording first and asserting
-afterwards would only prove the model is consistent, not that it is right.
+written by hand before its first response was recorded. Recording first and
+asserting afterwards would only prove the model is consistent, not that it is
+right. One expectation was changed later, and not to match an answer:
+``dates_and_landmark`` now follows the owner's decision on what a price for a
+stay means.
 
 The first recording showed mistakes the checks let through, so they were made
 stricter before the second: a number a filter carries may not be said again in
 the semantic query, and more of the qualities asked for must be in it. The prompt
-was adjusted for those same mistakes. ``unseen_character`` and ``unseen_numbers``
-were added then, as queries it was not adjusted for.
+was adjusted for those same mistakes. ``newborn_trip`` and ``group_of_ten`` were
+added then, as queries it was not adjusted for.
+
+The second recording's three misses were then worked on in turn, ``newborn_trip``
+among them, so neither query counts as unseen any longer. Eight new ones do. They
+are marked ``unseen`` in ``cases.json`` and scored apart: a prompt that only
+fixes the answers it was adjusted for has learned those answers and nothing else.
+They were written before that work began. A review then reworded one query, let
+two expectations accept a second word, and had the prompt's price rule say "length
+of stay", citing ``budget_for_a_week``. That was after the prompt was written but
+before any of the eight had been answered.
+
+Before the fourth recording, the owner decided that a flat, an apartment or a house
+means an entire place. The prompt said so, and an example that treated "cottage" as
+mere description went, because it is a property type in London. Told in words, the
+model still set no room type for ``flat_or_house``. So before the fifth, the answer
+gained a label for the kind of home, and code sets the room type from it.
+``flat_or_house`` has been worked on since, and no longer counts as unseen. Of the
+eight that do, only ``top_floor_apartment`` and ``house_as_a_landmark`` are answered for
+the first time in the fifth. ``room_in_a_house`` and ``old_cottage`` had been answered
+once before it, and the other four twice.
+
+The approved cost of a run covers twenty-one queries, so each new one took the place
+of one that asked the same as another here: ``unnamed_setting``, ``toddler_at_home``,
+``price_with_nights``, ``writing_a_novel`` and ``total_price_for_a_stay``. Each had met
+its expectation the last time it was answered.
 
 The recorded answers are replayed through the real Parse node with the backend
 faked, so this runs in the unit suite with no key, no network and no cost.
@@ -100,6 +127,11 @@ def grounding_from(names: dict[str, Any]) -> Grounding:
 CASES: Final = load_cases()
 GROUNDING: Final = grounding_from(CASES["grounding"])
 QUERIES: Final[dict[str, str]] = {case["slug"]: case["query"] for case in CASES["cases"]}
+#: Queries the current prompt was not adjusted for. Once a miss among them has
+#: been worked on, a query is no longer unseen and its mark has to go.
+UNSEEN: Final[frozenset[str]] = frozenset(
+    case["slug"] for case in CASES["cases"] if case.get("unseen", False)
+)
 
 
 def ids(field_name: str, *names: str) -> tuple[int, ...]:
@@ -118,7 +150,8 @@ def ids(field_name: str, *names: str) -> tuple[int, ...]:
 @dataclass(frozen=True)
 class Expected:
     filters: Filters
-    #: Words that must appear in ``semantic_query``, case-insensitively.
+    #: Words that must appear in ``semantic_query``, case-insensitively. ``"a|b"``
+    #: is met by either, where the user's meaning has more than one natural word.
     semantic_mentions: tuple[str, ...] = ()
     #: Words each of which some unsupported constraint must mention, with no
     #: constraint left over that mentions none of them. ``()`` asserts there are
@@ -150,8 +183,11 @@ EXPECTED: Final[dict[str, Expected]] = {
     ),
     # A landmark and a date range: no filter for either. The length of the stay
     # is a filter, because a listing that insists on more nights cannot take it.
+    # £200 is for the two nights together: a price beside a length of stay is a
+    # total unless the user says it is nightly. That was decided by the project's
+    # owner after two recordings; until then this expected £200 a night.
     "dates_and_landmark": Expected(
-        Filters(max_price=200, max_minimum_nights=2),
+        Filters(max_price=100, max_minimum_nights=2),
         semantic_mentions=("quiet", "British Museum"),
         unsupported_mentions=("British Museum", "June"),
     ),
@@ -193,15 +229,6 @@ EXPECTED: Final[dict[str, Expected]] = {
         ),
         unsupported_mentions=("euro",),
     ),
-    # A total for a stay is divided by its nights.
-    "total_price_for_a_stay": Expected(
-        Filters(
-            max_price=200,
-            min_accommodates=5,
-            max_minimum_nights=4,
-            amenities=("Crib",),
-        ),
-    ),
     # Shoreditch is not a neighbourhood Scout knows: no gazetteer, no guess.
     "area_not_in_the_vocabulary": Expected(
         Filters(max_price=120, min_accommodates=2),
@@ -213,14 +240,12 @@ EXPECTED: Final[dict[str, Expected]] = {
         Filters(),
         semantic_mentions=("quiet", "cosy", "water", "remote"),
     ),
-    # Two queries the prompt was not adjusted for, added with the adjustment to
-    # show whether it reaches past the answers that prompted it. A newborn is a
-    # purpose, and does not ask for the Crib amenity.
-    "unseen_character": Expected(
+    # A newborn is a purpose, and does not ask for the Crib amenity.
+    "newborn_trip": Expected(
         Filters(neighbourhood_ids=ids("neighbourhoods", "Hackney")),
         semantic_mentions=("calm", "newborn"),
     ),
-    "unseen_numbers": Expected(
+    "group_of_ten": Expected(
         Filters(
             neighbourhood_ids=ids("neighbourhoods", "Greenwich"),
             min_accommodates=10,
@@ -228,6 +253,88 @@ EXPECTED: Final[dict[str, Expected]] = {
             max_price=400,
         ),
         semantic_mentions=("rustic",),
+    ),
+    # --- The unseen queries. The prompt was not adjusted for an answer to any of
+    # --- them. That a purpose is not an amenity is checked only by queries seen before.
+    #
+    # A station with a name is a place Scout cannot find, and has to be reported.
+    "named_station": Expected(
+        Filters(min_bedrooms=2),
+        semantic_mentions=("lively", "King's Cross"),
+        unsupported_mentions=("King's Cross",),
+    ),
+    # Both are asked for, in words that are not the vocabulary's.
+    "amenities_in_other_words": Expected(
+        Filters(
+            neighbourhood_ids=ids("neighbourhoods", "Westminster"),
+            min_accommodates=4,
+            amenities=("Crib", "Bathtub"),
+        ),
+    ),
+    # A price beside a number of nights is for all of them, unless the user says it
+    # is for one.
+    "nightly_price_with_nights": Expected(
+        Filters(
+            neighbourhood_ids=ids("neighbourhoods", "Greenwich"),
+            max_price=130,
+            min_accommodates=2,
+            max_minimum_nights=5,
+        ),
+    ),
+    # A week is seven nights, a couple is two people, and a park without a name
+    # is a setting.
+    "budget_for_a_week": Expected(
+        Filters(max_price=140, min_accommodates=2, max_minimum_nights=7),
+        semantic_mentions=("peaceful", "park"),
+    ),
+    # --- What a kind of home asks for, decided by the owner: a flat, an apartment
+    # --- or a house is an entire place. Written before the answers were recorded.
+    "flat_or_house": Expected(
+        Filters(
+            neighbourhood_ids=ids("neighbourhoods", "Tower Hamlets"),
+            room_type_ids=ids("room_types", "Entire home/apt"),
+            max_price=260,
+            min_accommodates=6,
+        ),
+        semantic_mentions=("flat", "house"),
+    ),
+    # The house is where the room is.
+    "room_in_a_house": Expected(
+        Filters(
+            neighbourhood_ids=ids("neighbourhoods", "Camden"),
+            room_type_ids=ids("room_types", "Private room"),
+            max_price=75,
+            min_accommodates=2,
+        ),
+        semantic_mentions=("homely", "house"),
+    ),
+    # A cottage is a property type of its own. Like the boat, it sets no room type.
+    "old_cottage": Expected(
+        Filters(
+            property_type_ids=ids("property_types", "Entire cottage"),
+            max_price=190,
+            min_accommodates=3,
+        ),
+        semantic_mentions=("old", "beam"),
+        # Beams can be read as a feature Scout has no filter for.
+        unsupported_may_mention=("beam",),
+    ),
+    "top_floor_apartment": Expected(
+        Filters(
+            neighbourhood_ids=ids("neighbourhoods", "Southwark"),
+            room_type_ids=ids("room_types", "Entire home/apt"),
+            max_price=230,
+            min_accommodates=4,
+        ),
+        semantic_mentions=("top", "apartment", "view"),
+        # Either can be read as a feature Scout has no filter for.
+        unsupported_may_mention=("top", "view"),
+    ),
+    # Somerset House is a place to be near. It is not the home, and asks for no type.
+    "house_as_a_landmark": Expected(
+        Filters(max_price=210, min_accommodates=2),
+        semantic_mentions=("smart", "Somerset House"),
+        unsupported_mentions=("Somerset House",),
     ),
 }
 
@@ -238,16 +345,10 @@ EXPECTED: Final[dict[str, Expected]] = {
 #: fails outright on a stale or missing recording. Filled only from a real
 #: recording, never to make a run pass.
 KNOWN_MISSES: Final[dict[str, list[str]]] = {
-    # Read "for 2 nights in June, under £200" as £200 for the stay. The query can
-    # be read that way; the expectation, written first, reads it as per night.
-    "dates_and_landmark": ["filters.max_price: expected 200.0, got 100.0"],
-    # The prompt names it as a quality for semantic_query only.
-    "character_only": ["unexpected unsupported constraint 'near the water'"],
-    # A purpose became an amenity filter, and a mood was reported as unsupported.
-    "unseen_character": [
-        "filters.amenities: expected (), got ('Crib',)",
-        "unexpected unsupported constraint 'Calm, grown-up place'",
-    ],
+    # The filters are right in both, and only the text to rank by is off. This one
+    # reports the British Museum as unsupported, and drops it from that text.
+    "dates_and_landmark": ["semantic_query 'quiet place' does not mention 'British Museum'"],
+    "flat_or_house": ["semantic_query repeats 'six', which a filter carries"],
 }
 
 
@@ -396,14 +497,14 @@ def replay(slug: str) -> tuple[ParseResult | ParseError, Replay]:
 
 
 def mentions(text: str, word: str) -> bool:
-    """Whether ``text`` contains ``word``, whatever its case, spacing or hyphens.
+    """Whether ``text`` contains ``word``, whatever its case, spacing or punctuation.
 
     "Wi-Fi", "wifi" and "wi fi" are one word spelled three ways, and which one
     the model picks says nothing about the parse.
     """
 
     def plain(value: str) -> str:
-        return value.casefold().replace("-", "").replace(" ", "")
+        return re.sub(r"[-\s'\u2019]", "", value.casefold())
 
     return plain(word) in plain(text)
 
@@ -446,16 +547,20 @@ NUMBER_WORDS: Final = {
 
 
 def repeated_numbers(filters: Filters, semantic_query: str) -> list[str]:
-    """Numbers a filter already carries that the semantic query says again.
+    """Numbers a filter was set from that the semantic query says again.
 
     The prompt asks for them to be left out: they are embedded for ranking, where
-    "for 4 people" pulls towards listings that merely mention a four.
+    "for 4 people" pulls towards listings that merely mention a four. A price for
+    a whole stay counts too, though the filter holds only one night of it.
     """
     carried = {
         float(value)
         for value in filters.model_dump(exclude={"near"}).values()
         if isinstance(value, int | float) and not isinstance(value, bool)
     }
+    if filters.max_minimum_nights is not None:
+        prices = (filters.min_price, filters.max_price)
+        carried |= {price * filters.max_minimum_nights for price in prices if price is not None}
     # Whole tokens only: the 2 in "E2" and in "2nd floor" is not a number said.
     said = re.findall(r"(?<![\w.])(?:[a-z]+|\d+(?:\.\d+)?)(?![\w])", semantic_query.casefold())
     return [
@@ -477,7 +582,7 @@ def differences(expected: Expected, result: ParseResult | ParseError) -> list[st
             problems.append(f"filters.{name}: expected {want!r}, got {got!r}")
 
     for word in expected.semantic_mentions:
-        if not mentions(result.semantic_query, word):
+        if not any(mentions(result.semantic_query, either) for either in word.split("|")):
             problems.append(f"semantic_query {result.semantic_query!r} does not mention {word!r}")
 
     for number in repeated_numbers(result.filters, result.semantic_query):
@@ -517,6 +622,11 @@ def test_every_query_has_an_expectation_and_a_recording() -> None:
 
 def test_a_known_miss_names_a_real_query() -> None:
     assert set(KNOWN_MISSES) <= set(QUERIES)
+
+
+def test_enough_queries_are_unseen_to_score_the_prompt_on() -> None:
+    """Without them, a prompt fitted to the queries it was adjusted for looks perfect."""
+    assert len(UNSEEN) >= 6
 
 
 def test_every_expected_name_is_in_the_fixture_vocabulary() -> None:
@@ -700,6 +810,32 @@ def test_a_number_a_filter_carries_is_not_said_again(
     )
 
     assert repeated_numbers(filters, semantic_query) == repeated
+
+
+def test_the_price_of_a_whole_stay_is_not_said_again_either() -> None:
+    """The filter holds one night of it, so the total is not a number it carries."""
+    filters = Filters(max_price=100, max_minimum_nights=2)
+
+    assert repeated_numbers(filters, "quiet place under £200") == ["200"]
+    assert repeated_numbers(Filters(max_price=100), "quiet place under £200") == []
+
+
+def test_either_of_two_natural_words_meets_an_expectation() -> None:
+    expected = Expected(Filters(), semantic_mentions=("novel|writ",))
+
+    def problems(semantic_query: str) -> list[str]:
+        return differences(expected, ParseResult(Filters(), semantic_query, (), ()))
+
+    assert problems("a place for writing") == []
+    assert problems("a place to finish a novel") == []
+    assert problems("a place") == ["semantic_query 'a place' does not mention 'novel|writ'"]
+
+
+@pytest.mark.parametrize(
+    "text", ["near King's Cross", "near King\u2019s Cross", "near Kings Cross"]
+)
+def test_an_apostrophe_does_not_decide_whether_a_name_is_mentioned(text: str) -> None:
+    assert mentions(text, "King's Cross")
 
 
 @pytest.mark.parametrize(

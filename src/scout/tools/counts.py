@@ -34,6 +34,7 @@ from scout.retrieval.search import RetrievalError
 from scout.retrieval.vocabulary import NamedFilters
 from scout.tools.base import (
     ListingSource,
+    ResultSummary,
     Tool,
     ToolArguments,
     ToolContext,
@@ -141,6 +142,9 @@ class CountResult:
         body: dict[str, Any] = {"count": self.count}
         return body | _excludes_unknown(self.null_excluding_columns, self.filters)
 
+    def summary(self) -> ResultSummary:
+        return {"count": self.count}
+
 
 def count_listings(filters: Filters, listings: ListingSource) -> CountResult:
     """How many listings a search with ``filters`` would rank, exactly.
@@ -223,6 +227,16 @@ class FieldStatsResult:
             "max": self.maximum,
         }
         return body | _excludes_unknown(self.null_excluding_columns, self.filters)
+
+    def summary(self) -> ResultSummary:
+        """Everything but the field's name, which the call's arguments carry."""
+        return {
+            "matches": self.matches,
+            "non_null": self.non_null,
+            "min": self.minimum,
+            "median": self.median,
+            "max": self.maximum,
+        }
 
 
 def _stat(value: float | None) -> float | None:
