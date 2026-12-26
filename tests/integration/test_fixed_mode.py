@@ -188,8 +188,13 @@ def test_after_loosening_the_listings_that_met_the_request_still_rank_first(
     assert sorted([*met, *missed]) == sorted(c.id for c in final["candidates"])
 
     condition, params = _strict_condition(parsed.filters)
-    assert _not_matching(corpus, met, condition, params) == []
-    assert sorted(_not_matching(corpus, missed, condition, params)) == sorted(missed)
+    rows = corpus.execute(
+        sql.SQL("SELECT id FROM {} WHERE id = ANY(%(found)s) AND ({})").format(
+            sql.Identifier(SCHEMA, "listings"), condition
+        ),
+        {**params, "found": [*met, *missed]},
+    ).fetchall()
+    assert {listing_id for (listing_id,) in rows} == set(met)
 
 
 def test_two_filters_that_exclude_each_other_are_untangled(
