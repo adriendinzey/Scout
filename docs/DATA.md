@@ -87,10 +87,11 @@ host"). So:
   **before embedding**, and before review text is shown to anyone. Both go
   through one function, `review_display_text`, which scrubs the raw text and
   then strips its markup, the order the error rates below were measured in.
-  Its callers are the document template and the agent's `get_reviews` tool,
-  the first thing that shows review text, to the model. `scout eval label`
-  shows a person the same excerpts through the same code. The stored review
-  keeps its text, because it is stored to be cited.
+  Its callers are the document template and the one function that reads a
+  listing's reviews to show them, which serves both the agent's `get_reviews`
+  tool and the evidence gathered for an answer. `scout eval label` shows a
+  person the same excerpts through the same code. The stored review keeps its
+  text, because it is stored to be cited.
 - It is **best-effort and described that way**. It is tested against
   real-shaped cases in `tests/unit/test_scrubber.py`, and its error rates,
   measured on the snapshot's own review text, are below.
@@ -386,8 +387,9 @@ with no Postgres, alongside the schema-level check below, which needs one.
   `tests/integration/test_load.py`), and there is exactly one scrubber in the
   package. Its measured error rates are in § 4. **The display half holds too:**
   a name written into a stored review never reaches what `get_reviews` hands
-  the model, and only `review_display_text` calls the scrubber, so display and
-  embedding scrub alike (`tests/unit/test_privacy_audit.py`,
+  the model or what `fetch_evidence` hands an answer, and only
+  `review_display_text` calls the scrubber, so display and embedding scrub alike
+  (`tests/unit/test_privacy_audit.py`,
   `tests/integration/test_tools.py`). `get_listing` shows no description
   (`tests/unit/test_tool_results.py`).
 

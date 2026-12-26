@@ -21,6 +21,7 @@ from psycopg.conninfo import make_conninfo
 
 from scout.config import Settings, get_settings
 from scout.graph.build import open_services, parse_node
+from scout.graph.evidence import rank_candidates
 from scout.graph.fixed import (
     FixedState,
     check_node,
@@ -168,6 +169,32 @@ def test_a_strict_request_is_loosened_on_real_counts(corpus: Connection, config:
     held = parsed.model_copy(update={f: Filters.model_fields[f].default for f in loosened})
     condition, params = _strict_condition(held)
     assert _not_matching(corpus, found, condition, params) == []
+
+
+def test_after_loosening_the_listings_that_met_the_request_still_rank_first(
+    corpus: Connection, config: Settings
+) -> None:
+    # Rated lower than `STRICT_QUERY` asks, because nothing in the corpus meets that.
+    query = "a 4.5-rated place in Northside for four, under £60, with a desk"
+    final, _ = run(config, query, {**STRICT_BODY, "min_rating": 4.5})
+    parsed = final["parsed"]
+    with open_services(config, FakeBackend([])) as services:
+        ranked = rank_candidates(final["candidates"], parsed, retriever=services.retriever)
+
+    met = [listing.candidate.id for listing in ranked if listing.meets_request]
+    missed = [listing.candidate.id for listing in ranked if not listing.meets_request]
+    assert met and missed, "the fixture must have both, or the order proves nothing"
+    assert [listing.candidate.id for listing in ranked] == [*met, *missed]
+    assert sorted([*met, *missed]) == sorted(c.id for c in final["candidates"])
+
+    condition, params = _strict_condition(parsed.filters)
+    rows = corpus.execute(
+        sql.SQL("SELECT id FROM {} WHERE id = ANY(%(found)s) AND ({})").format(
+            sql.Identifier(SCHEMA, "listings"), condition
+        ),
+        {**params, "found": [*met, *missed]},
+    ).fetchall()
+    assert {listing_id for (listing_id,) in rows} == set(met)
 
 
 def test_two_filters_that_exclude_each_other_are_untangled(

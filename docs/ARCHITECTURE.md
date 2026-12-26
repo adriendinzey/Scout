@@ -588,6 +588,56 @@ label` shows a person its results, and recall is to be measured against them. Te
 run it on connections set up to favour an index, and check that the same statement
 would use one if nothing stopped it.
 
+### Ranking what a run found
+
+A search orders by distance. An answer needs more than that, because a run can
+search several times, in different words and with different filters. Between the
+last search and the prose, `rank_candidates` in `scout.graph.evidence` puts every
+listing found into one order, and `fetch_evidence` reads the reviews of the few an
+answer will consider. Neither involves a model, so the order can be evaluated on
+its own. Nothing calls them yet: the Answer node will.
+
+**Every listing is measured against the request.** A distance only compares with
+another to the same text, and the agent words each search itself. So
+`Retriever.measure` reads the distance from every listing found to Parse's semantic
+query, and whether the listing satisfies Parse's own filters, in one lookup by
+primary key. It is not a ranked scan, so it is exact and `ef_search` does not cap
+it. The filter test is `where_clause`, the predicate `count_matches` uses, and a
+test compares it with the search's own statements over every row. A listing that
+has vanished since it was found raises.
+
+The order, in `scout.retrieval.ranking`:
+
+1. **Listings that meet the request, then those that do not.** After a filter is
+   loosened, the closest listings can all break it. On London, a search for four
+   guests under £60 followed by one with no ceiling gathered 200 listings, 100 of
+   them under £60, and the five closest were all over it or had no price. Each
+   listing carries the flag, so an answer can say which is a compromise. It covers
+   only what Parse could express as a filter; the rest of the request is in
+   `unsupported_constraints`.
+2. **Closer first, where the difference means something.** Listings within 0.02 of
+   the closest of them are tied. Exact ties are rare (50 embeddings are shared
+   among 92,633 listings), and five requests, each worded two other ways, moved
+   listings relative to each other by a standard deviation of 0.019 to 0.076, so a
+   smaller gap reflects the phrasing.
+3. **Within a tie, the better rating, weighed by its reviews.** Three in four
+   listings with a single review are rated 5.0, so the raw rating would favour the
+   least evidence. A rating is averaged with 30 reviews at 4.74 before it is
+   compared. The mean is fitted to the snapshot. The weight is a judgement: a fit
+   weighted by review count gave 28 to 42 reviews, and an unweighted one 36 to 154.
+   An unrated listing counts as average: unknown is not zero. What is left falls
+   to the review count, the distance, then the id.
+
+Both constants belong to this embedding model and this snapshot. They come from
+probes of the index, not from relevance labels, and the evaluation has yet to say
+whether the order helps.
+
+`fetch_evidence` takes at most three reviews per listing through the same path as
+`get_reviews`, so names are removed the same way. Its result is the closed set an
+answer may cite. In one recorded run, ranking 100 London listings took 15 ms, most
+of it embedding the request again, and reading the reviews of five took 11 ms (the
+encoder held to one thread on a busy machine).
+
 ## 5. Schema
 
 `listings` holds one row per searchable unit. Its filterable columns are typed for

@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import math
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -58,6 +58,7 @@ from scout.retrieval.query import (
     RetrievalQuery,
     exact_query,
     filters_to_sql,
+    measure_query,
 )
 
 
@@ -177,6 +178,17 @@ class SearchResult:
 
     candidates: tuple[Candidate, ...]
     attempt: Attempt
+
+
+@dataclass(frozen=True, slots=True)
+class Measurement:
+    """One listing held against the request itself, whichever search found it."""
+
+    #: Cosine distance to the request's own words.
+    distance: float
+    #: Whether the listing satisfies every filter it was measured against. What
+    #: a request asked for that no filter expresses is not covered.
+    meets_request: bool
 
 
 def merge_candidates(branches: Iterable[Iterable[Candidate]], limit: int) -> tuple[Candidate, ...]:
@@ -593,8 +605,6 @@ class Retriever:
                 f"limit ({limit}) exceeds ef_search ({ef_search}); a ranked Brindle scan "
                 f"returns at most ef_search rows, so the rest would be silently dropped"
             )
-        if not semantic_query.strip():
-            raise ValueError("semantic_query is blank; there is nothing to rank by")
 
         started = time.perf_counter()
         vector = self._embed(semantic_query)
@@ -636,7 +646,59 @@ class Retriever:
         )
         return SearchResult(candidates=candidates, attempt=attempt)
 
+    def measure(
+        self, listing_ids: Sequence[int], filters: Filters, semantic_query: str
+    ) -> dict[int, Measurement]:
+        """How each of these listings measures up to one request, by listing id.
+
+        A distance only compares with another to the same text, and an agent
+        words each of its searches differently. This gives listings gathered by
+        several searches one yardstick: the exact distance to `semantic_query`,
+        and whether the listing satisfies `filters`, which a listing found by a
+        loosened search may not.
+
+        Every id comes back, or the call raises. No ids is no measurements,
+        without touching the encoder or the database.
+
+        Raises:
+            ValueError: if `semantic_query` is blank.
+            RetrievalError: if the query cannot be embedded, the database
+                cannot answer, or a listing is no longer there to measure --
+                the data was reloaded under a running process. Never a listing
+                quietly missing.
+        """
+        wanted = sorted(set(listing_ids))
+        if not wanted:
+            return {}
+        statement, params = measure_query(
+            wanted,
+            filters,
+            indexed_amenities=self._lookups.indexed_amenities,
+            query_embedding=self._embed(semantic_query),
+        )
+        try:
+            with self.read_transaction() as conn:
+                rows = conn.execute(statement, params).fetchall()
+        except psycopg.Error as exc:
+            raise RetrievalError(
+                f"could not measure {len(wanted)} listing(s) against {semantic_query!r}: {exc}"
+            ) from exc
+        measured = {
+            int(listing_id): Measurement(distance=distance, meets_request=meets_request)
+            for listing_id, distance, meets_request in rows
+        }
+        gone = [listing_id for listing_id in wanted if listing_id not in measured]
+        if gone:
+            raise RetrievalError(
+                f"{len(gone)} of the listings a search returned are gone or no longer have an "
+                f"embedding (first: {gone[0]}); the data was reloaded under a running process, "
+                f"so run the query again"
+            )
+        return measured
+
     def _embed(self, semantic_query: str) -> list[float]:
+        if not semantic_query.strip():
+            raise ValueError("semantic_query is blank; there is nothing to rank by")
         try:
             vectors = self._encoder.encode([semantic_query])
             (vector,) = check_vectors(vectors, expected=1, dims=self._settings.embedding_dims)
@@ -729,8 +791,6 @@ class Retriever:
                 use an index, or the database fails or takes longer than the
                 query's wall-clock budget.
         """
-        if not semantic_query.strip():
-            raise ValueError("semantic_query is blank; there is nothing to rank by")
         query = exact_query(
             filters,
             indexed_amenities=self._lookups.indexed_amenities,
