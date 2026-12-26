@@ -173,7 +173,7 @@ CALENDAR_AND_LANGUAGE: frozenset[str] = frozenset(
 COMMON_WORDS: frozenset[str] = frozenset(
     {
         # English: function words and sentence starters.
-        "a", "about", "absolutely", "access", "accommodation", "actually",
+        "a", "about", "absolutely", "access", "accommodation",
         "additionally", "after", "again", "air", "all", "also", "although",
         "always", "amazing", "amenities", "an", "and", "another", "any",
         "anyone", "anything", "apart", "apartment", "appreciated", "area",
@@ -284,10 +284,11 @@ COMMON_WORDS: frozenset[str] = frozenset(
 # Words that open a sentence before a comma and a name: "Luckily, Natasha was home". That
 # has the shape of a list of names, so they have to be known. Some were read from a 10%
 # sample of the reviews, and the rest are others of their kind. "Soon" is left out, because
-# people are called that.
+# people are called that. Only the list rule reads these: in NOT_NAMES, "hey" would also
+# keep "Hey-jin", and "superhost" the name in "Natasha Superhost".
 SENTENCE_OPENERS: frozenset[str] = frozenset(
     {
-        "actually", "admittedly", "afortunadamente", "afterwards", "alternatively", "anyway",
+        "admittedly", "afortunadamente", "afterwards", "alternatively", "anyway",
         "apparently", "außerdem", "basically", "certainly", "clearly", "congratulations",
         "consequently", "conversely", "cordialement", "dankjewel", "desafortunadamente", "enfin",
         "ensuite", "essentially", "eventually", "evidently", "finalement", "finalmente",
@@ -305,9 +306,7 @@ SENTENCE_OPENERS: frozenset[str] = frozenset(
     }
 )
 
-NOT_NAMES: frozenset[str] = (
-    PLACES | BRANDS | CALENDAR_AND_LANGUAGE | COMMON_WORDS | SENTENCE_OPENERS
-)
+NOT_NAMES: frozenset[str] = PLACES | BRANDS | CALENDAR_AND_LANGUAGE | COMMON_WORDS
 
 # A sentence-initial capitalized word is ambiguous: "Natasha was lovely" and
 # "Location was perfect" have the same shape. It counts as a name only when one

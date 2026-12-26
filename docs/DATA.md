@@ -150,20 +150,19 @@ review text, which is what the scrubber sees on the way to the embedding: the
 template scrubs first and strips markup after, so a `<br/>` still ends a
 sentence, and the display path will see the same thing.
 
-Three things changed on 2026-12-26, after a first name that opened a list ("the kids:
-Anna, Ben") was seen in a review on its way to the model. The first name of a list is
-now removed. The `&amp;` in "Tom &amp; Sue" no longer ends a sentence, which had kept
-Sue. And 95 words that open a sentence before a comma and a name are known not to be
-names ("Luckily, Natasha was home"). Measured together on another 1% sample, 22,544
-reviews that were not used to choose the words:
+The rule for a list of names was added on 2026-12-26, after a first name that opened
+one ("the kids: Anna, Ben") was seen in a review on its way to the model. The figures in
+the table are from before it. Measured on another 1% sample, 22,544 reviews:
 
 - Recall went from 96.80% to 96.89%, which is eight more of 9,168 mentions. The host is
   rarely the one who opens a list, so recall says little about it.
-- 25 more words were removed. 20 are the first name of at least five hosts or reviewers in
+- 24 more words were removed. 19 are the first name of at least five hosts or reviewers in
   the snapshot, and 4 are the first name of none.
-- 49 words were put back, all of them among the 95.
+- No word was put back, there or in one review in five of the whole file (448,271).
 
-The figures in the table are from before this change.
+"Luckily, Natasha was home" has the same shape as a list. So the rule leaves alone 94
+words that open a sentence that way (`SENTENCE_OPENERS`), some of them read from reviews
+outside that sample.
 
 **What it misses**, which is the part that matters for privacy:
 

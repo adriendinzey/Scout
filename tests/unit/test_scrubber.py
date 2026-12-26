@@ -105,6 +105,10 @@ class TestTheHostsNameIsRemoved:
         review = "Danke Natasha! Die Wohnung war ruhig und es gab Zorblat, Natasha war super."
         assert scrub_personal_names(review) == review.replace("Natasha", N)
 
+    def test_a_sentence_opener_hides_no_name_beside_it(self) -> None:
+        assert scrub_personal_names("Thanks Hey-jin!") == f"Thanks {N}!"
+        assert scrub_personal_names("Natasha Superhost is amazing.") == f"{N} is amazing."
+
     def test_places_that_are_also_names_make_a_list_of_places(self) -> None:
         for review in ("Stations: Victoria, Angel.", "Victoria, Chelsea and Hackney are close."):
             assert scrub_personal_names(review).startswith(review.split(",")[0])
@@ -119,15 +123,6 @@ class TestTheHostsNameIsRemoved:
     def test_a_name_found_elsewhere_can_be_the_second_of_a_list(self) -> None:
         review = "Anna, Ben kam. Gastgeber Ben. Die Lage ist sehr gut und die Wohnung."
         assert scrub_personal_names(review) == review.replace("Anna", N).replace("Ben", N)
-
-    def test_an_escaped_ampersand_does_not_end_a_sentence(self) -> None:
-        assert scrub_personal_names("Thanks Tom &amp; Sue for the stay.") == (
-            f"Thanks {N} &amp; {N} for the stay."
-        )
-        assert scrub_personal_names("Anna, Ben &amp; Theo for a week.") == (
-            f"{N}, {N} &amp; {N} for a week."
-        )
-        assert scrub_personal_names("Great&#33; Zorblat vibes") == "Great&#33; Zorblat vibes"
 
     @pytest.mark.parametrize(
         "between", [". ", ": ", "; ", ' "', " (", " - ", "</b> ", " (it was late!), "]

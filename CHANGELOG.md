@@ -467,11 +467,10 @@ Notable changes to Scout. Format loosely follows
 ### Fixed
 
 - The name scrubber kept the first name of a list that opens a sentence ("Anna, Ben and
-  Theo were lovely", "the kids: Anna, Ben"), and the second of "Tom &amp; Sue". It also
-  learned 95 words that open a sentence and are no name ("Luckily", "Superhost"). Reviews
-  that are shown or quoted change at once. Documents embedded before this change only when
-  `scout data docs` and `scout data embed` run again. Those rewrite only the listings whose
-  text changed, which cannot be found by a search in between.
+  Theo were lovely", "the kids: Anna, Ben"). Reviews that are shown or quoted change at
+  once. Documents embedded before this change only when `scout data docs` and `scout data
+  embed` run again. Those rewrite only the listings whose text changed, and a search cannot
+  find those in between.
 - The agent's closing words contradicted its own run: it said it had loosened no
   filter when it had, and that Scout has no filter for a workspace when it does. Each
   search result now names the request's filters that search let go, the agent is told

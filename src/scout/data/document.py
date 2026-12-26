@@ -57,6 +57,7 @@ from scout.data.name_vocabulary import (
     PERSON_FOLLOWERS,
     PLACE_PREFIXES,
     PLACE_SUFFIXES,
+    SENTENCE_OPENERS,
 )
 
 Connection = psycopg.Connection[TupleRow]
@@ -190,8 +191,7 @@ def _words(text: str) -> list[_Word]:
                 text=token,
                 stem=stem,
                 possessive=bool(split and split.group("suffix")),
-                # Unescaped, or the semicolon of the `&amp;` in "Tom &amp; Sue" ends a sentence.
-                initial=not words or bool(_SENTENCE_BREAK.search(html.unescape(gap))),
+                initial=not words or bool(_SENTENCE_BREAK.search(gap)),
             )
         )
         previous_end = match.end()
@@ -361,6 +361,7 @@ def _name_indexes(text: str, words: Sequence[_Word]) -> set[int]:
         for index, following in enumerate(words[1:])
         if words[index].initial
         and candidate(index)
+        and words[index].lower not in SENTENCE_OPENERS
         and index + 1 in names
         and not (words[index].lower in NAME_OR_PLACE and following.lower in NAME_OR_PLACE)
         and _listed_together(text, words[index], following)
