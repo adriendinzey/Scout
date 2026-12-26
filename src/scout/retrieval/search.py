@@ -18,8 +18,11 @@ One search is one **attempt**:
    its own copy of the index, and a few milliseconds saved would cost a few
    hundred megabytes per branch.
 4. **Merge** by distance, keep each listing once, truncate to the limit.
-5. **Record** an `Attempt`: the filters, each branch's real row count and
-   latency, and whether any condition was applied after the scan.
+5. **Check** every listing instead, if that came to fewer than the limit, so that a
+   short result is all that matches.
+6. **Record** an `Attempt`: the filters, each branch's real row count and
+   latency, whether any condition was applied after the scan, and whether every
+   listing was checked.
 
 **A failure is never an empty result.** "Nothing matched" and "the database
 refused the query" look identical to the agent, which would start loosening
@@ -58,6 +61,12 @@ from scout.retrieval.query import (
     filters_to_sql,
     measure_query,
 )
+
+#: How near its time limit a query has to be for something that ran out of time
+#: to be the query's own clock. Not zero, because the clocks differ: Postgres
+#: times a statement on the wall clock, which can jump, and a jump cancels the
+#: statement early. Jumps of about 1.4 seconds were seen under WSL.
+CLOCK_SLACK_S: Final = 2.0
 
 
 class RetrievalError(RuntimeError):
@@ -152,14 +161,22 @@ class Attempt:
     #: Nullable columns a condition was applied to, so listings missing the
     #: value were excluded. An answer has to say so.
     null_excluding_columns: tuple[str, ...]
-    #: Candidates returned: after the merge, the dedupe, and the truncation.
+    #: What the index found by itself: after the merge, the dedupe, and the truncation.
+    index_rows: int
+    #: Whether every searchable listing was then checked, because `index_rows` fell
+    #: short of `limit`. The candidates are then exact, whatever the branches missed.
+    #: Searchable means it has an embedding: one waiting to be embedded again is in
+    #: no search and no count.
+    exact: bool
+    #: Candidates returned. `index_rows`, unless the search was exact.
     rows: int
     #: No earlier branch on this connection had completed against this index,
     #: so this attempt's first scan paid Brindle's one-time decode -- hundreds of
     #: milliseconds where a warm search takes a few. Latency is only comparable
-    #: between attempts that agree. Two things it cannot see: a scan cancelled
-    #: partway may or may not have left the index decoded, and an index larger
-    #: than `brindle.cache_max_mb` makes every search decode again.
+    #: between attempts that agree on this and on `exact`. Two things it cannot
+    #: see: a scan cancelled partway may or may not have left the index decoded,
+    #: and an index larger than `brindle.cache_max_mb` makes every search decode
+    #: again.
     cold: bool
     embed_ms: float
     #: The whole attempt, embedding included.
@@ -168,6 +185,11 @@ class Attempt:
     @property
     def post_filtered(self) -> bool:
         return bool(self.post_filter_columns)
+
+    @property
+    def found_all(self) -> bool:
+        """Whether the candidates are every searchable listing that matches."""
+        return self.exact and self.rows < self.limit
 
 
 @dataclass(frozen=True, slots=True)
@@ -574,13 +596,23 @@ class Retriever:
         """Rank the listings matching `filters` by closeness to `semantic_query`.
 
         Returns at most `limit` candidates -- the configured candidate pool when
-        not given. **A short or empty result is not proof that fewer listings
-        match.** A post-filter (`attempt.post_filtered`, which a capped fan-out
-        also sets) is applied only to the at most `ef_search` rows the ranked
-        scan returned from the whole table, so it can return nothing while
-        thousands of listings match. Even fully pushed down, a selective filter
-        can leave Brindle's traversal a few matches short. The attempt records
-        the real counts; only an exact count says how many listings match.
+        not given.
+
+        **A short or empty result is every searchable listing that matches**
+        (`found_all`), unless the query ran out of time before that could be checked.
+        The index alone cannot promise that. Its walk has a budget, and when a
+        handful of listings in the whole table match, it often ends before it
+        reaches them. A post-filter (`attempt.post_filtered`, which a capped
+        fan-out also sets) is worse: it is applied to the at most `ef_search`
+        rows the scan returned, so nothing can come back while thousands match.
+        So when the index falls short of `limit`, every row is read instead. On
+        London that took about 50 ms when few listings matched, and about 140 when
+        a capped fan-out matched 16,660. A search whose index fills the limit
+        never pays it. The attempt keeps what the index found by itself, in `index_rows`.
+
+        With `exact_when_short` off the index's answer stands, short or not, and
+        only a count says how many listings match. That is for measuring the
+        index, not for answering a query.
 
         Raises:
             ValueError: if `semantic_query` is blank, or `limit` is below 1 or
@@ -590,7 +622,8 @@ class Retriever:
             RetrievalError: if the query cannot be embedded, the Brindle index
                 is no longer on the table, one statement runs longer than the
                 query's whole wall-clock budget (or, with a deadline, than what
-                is left of it), or the database fails or refuses any branch.
+                is left of it), the database fails or refuses any branch or the
+                check of every listing, or listings vanish between the two.
                 Nothing is returned in that case, including the rows of branches
                 that had already succeeded.
         """
@@ -620,6 +653,12 @@ class Retriever:
             ([_candidate(row, self._lookups) for row in branch.rows] for branch in branches),
             limit,
         )
+        index_rows = len(candidates)
+        exact = self._settings.exact_when_short and index_rows < limit
+        if exact:
+            checked = self._check_every_row(candidates, filters, vector, semantic_query, limit)
+            exact = checked is not None
+            candidates = candidates if checked is None else checked
         attempt = Attempt(
             filters=filters,
             semantic_query=semantic_query,
@@ -637,6 +676,8 @@ class Retriever:
             fanout_capped=plan.fanout_capped,
             post_filter_columns=plan.post_filter_columns,
             null_excluding_columns=plan.null_excluding_columns,
+            index_rows=index_rows,
+            exact=exact,
             rows=len(candidates),
             cold=cold,
             embed_ms=embed_ms,
@@ -778,10 +819,10 @@ class Retriever:
     ) -> tuple[Candidate, ...]:
         """The true nearest `limit` listings matching `filters`, by scanning every row.
 
-        The reference `search` is measured against, and what a person labelling
-        relevance is shown. Slower, never used to answer a query, and with no
-        `ef_search` to bound it: fewer than `limit` rows means no other listing
-        with an embedding matches.
+        The reference the index is measured against, what a person labelling
+        relevance is shown, and what `search` falls back on when the index comes
+        back short. No `ef_search` bounds it: fewer than `limit` rows means no
+        other listing with an embedding matches.
 
         Raises:
             ValueError: if `semantic_query` is blank, or `limit` is below 1.
@@ -789,10 +830,48 @@ class Retriever:
                 use an index, or the database fails or takes longer than the
                 query's wall-clock budget.
         """
+        return self._read_every_row(
+            filters, self._embed(semantic_query), semantic_query, limit=limit
+        )
+
+    def _check_every_row(
+        self,
+        found: tuple[Candidate, ...],
+        filters: Filters,
+        vector: Sequence[float],
+        semantic_query: str,
+        limit: int,
+    ) -> tuple[Candidate, ...] | None:
+        """The true closest, after the index `found` fewer than `limit`.
+
+        ``None`` if the query's own time ran out first. What the index found is
+        still worth handing on, as long as nobody calls it complete.
+        """
+        try:
+            checked = self._read_every_row(filters, vector, semantic_query, limit=limit)
+        except RetrievalError as exc:
+            held = self._remaining_s
+            if exc.timed_out and held is not None and held() <= CLOCK_SLACK_S:
+                return None
+            raise
+        # Below the limit this is every match, so it has to hold all the index found.
+        # By id, because as many may have come as gone.
+        gone = {candidate.id for candidate in found} - {candidate.id for candidate in checked}
+        if gone and len(checked) < limit:
+            raise RetrievalError(
+                f"{len(gone)} of the {len(found)} listings the index found for "
+                f"{semantic_query!r} were gone when every listing was checked; the data was "
+                f"reloaded under a running process, so run the query again"
+            )
+        return checked
+
+    def _read_every_row(
+        self, filters: Filters, vector: Sequence[float], semantic_query: str, *, limit: int
+    ) -> tuple[Candidate, ...]:
         query = exact_query(
             filters,
             indexed_amenities=self._lookups.indexed_amenities,
-            query_embedding=self._embed(semantic_query),
+            query_embedding=vector,
             limit=limit,
         )
         try:

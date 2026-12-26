@@ -174,6 +174,8 @@ def test_an_attempt_is_post_filtered_exactly_when_a_column_was() -> None:
         fanout_capped=False,
         post_filter_columns=(),
         null_excluding_columns=(),
+        index_rows=0,
+        exact=False,
         rows=0,
         cold=False,
         embed_ms=1.0,

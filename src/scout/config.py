@@ -65,6 +65,10 @@ class Settings(BaseSettings):
     # would refuse is caught here, at startup, not by the first baseline query.
     ef_search: int = Field(default=100, ge=1, le=1_000)
     candidate_pool: int = Field(default=100, ge=1)
+    # When the index returns fewer listings than asked for, read every row instead,
+    # so that a short result is all there is. Off, a search is the index's alone,
+    # which is how the index has to be measured.
+    exact_when_short: bool = True
 
     # --- Agent loop --------------------------------------------------------
     # The model decides what to do; these decide what it is allowed to do. Each

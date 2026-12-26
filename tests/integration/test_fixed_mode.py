@@ -199,8 +199,10 @@ def test_two_filters_that_exclude_each_other_are_untangled(
         f"(matching listings: 0 before, {step.matches_after:,} after)"
     )
     assert final["stop_reason"] == "finished"
-    # Two scans; one count of the request as asked, and one for each filter.
-    assert database_queries(final["attempts"], final["tool_calls"]) == 2 + 3
+    # Two scans, and every row read once after the one that found nothing; one count
+    # of the request as asked, and one for each filter.
+    assert [attempt.exact for attempt in final["attempts"]] == [True, False]
+    assert database_queries(final["attempts"], final["tool_calls"]) == 2 + 1 + 3
 
 
 def test_without_relaxing_the_same_request_is_searched_once(
@@ -213,7 +215,8 @@ def test_without_relaxing_the_same_request_is_searched_once(
     assert final["candidates"] == ()
     assert final["stop_reason"] == "search_budget"
     assert final["unmet_filters"] == ("neighbourhoods", "room_types")
-    assert database_queries(final["attempts"], final["tool_calls"]) == 1
+    # The scan, and then every row, because it found nothing.
+    assert database_queries(final["attempts"], final["tool_calls"]) == 2
 
 
 @contextlib.contextmanager
