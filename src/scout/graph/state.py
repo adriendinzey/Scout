@@ -148,11 +148,21 @@ def unmet_filters(asked: Filters, searches: Sequence[SearchResult]) -> tuple[str
     for. What no filter can express is on the parse, not here.
     """
     applied = [search.attempt.filters for search in searches if search.candidates]
+    if not applied:
+        return tuple(name for name in NamedFilters.model_fields if _is_set(asked, name))
+    loosened = {name for used in applied for name in loosened_filters(asked, used)}
+    return tuple(name for name in NamedFilters.model_fields if name in loosened)
+
+
+def loosened_filters(asked: Filters, used: Filters) -> tuple[str, ...]:
+    """The filters ``asked`` for that ``used`` did not hold to, by name.
+
+    A filter made stricter is not loosened, and neither is one added.
+    """
     return tuple(
         name
         for name in NamedFilters.model_fields
-        if _is_set(asked, name)
-        and not (applied and all(_at_least_as_strict(name, used, asked) for used in applied))
+        if _is_set(asked, name) and not _at_least_as_strict(name, used, asked)
     )
 
 

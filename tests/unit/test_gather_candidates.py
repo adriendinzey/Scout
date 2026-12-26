@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from scout.graph.state import gather_candidates, unmet_filters
+from scout.graph.state import gather_candidates, loosened_filters, unmet_filters
 from scout.retrieval.filters import Filters
 from scout.retrieval.search import Candidate, SearchResult
 from tests.unit.tool_fakes import candidate, search_result
@@ -155,3 +155,20 @@ def test_with_no_listings_nothing_the_request_asked_for_was_met(
 
 def test_a_request_with_no_filters_has_none_to_miss() -> None:
     assert unmet_filters(Filters(), []) == ()
+
+
+@pytest.mark.parametrize(
+    ("used", "let_go"),
+    [
+        ({"max_price": 150, "amenities": ("Gym", "Crib")}, ()),
+        ({"max_price": 120, "amenities": ("Gym", "Crib"), "min_rating": 4.5}, ()),
+        ({"max_price": 185, "amenities": ("Gym", "Crib")}, ("max_price",)),
+        ({"amenities": ("Gym",)}, ("max_price", "amenities")),
+    ],
+    ids=["as asked", "stricter, and one added", "a bound moved", "one dropped, one of two dropped"],
+)
+def test_a_filter_is_loosened_only_when_it_lets_more_through(
+    used: dict[str, object], let_go: tuple[str, ...]
+) -> None:
+    asked = Filters(max_price=150, amenities=("Gym", "Crib"))
+    assert loosened_filters(asked, Filters.model_validate(used)) == let_go

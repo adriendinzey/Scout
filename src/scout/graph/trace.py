@@ -162,12 +162,16 @@ def render_trace(
     for position, item in enumerate(parsed.unsupported_constraints):
         label = "Unsupported:" if position == 0 else ""
         lines += _labelled(label, f'"{item.constraint}" ({item.reason})')
+    if parsed.suggested_amenities:
+        suggested = ", ".join(parsed.suggested_amenities)
+        lines += _labelled("Suggested:", f"{suggested}. Hinted at and not asked for, so no filter")
     for position, rejected in enumerate(parsed.attempts[:-1], start=1):
         lines += _labelled(
             "Parse:", f"answer {position} was rejected and retried: {rejected.error}"
         )
     lines += ["", *_render_steps(run, names, redact=redact), ""]
     lines += _labelled("Stopped:", f"{_why_it_stopped(run)} ({run.stop_reason})")
+    lines += _render_searches(run, names, redact=redact)
     if run.explanation is not None:
         label = "Agent says:" if run.mode == "agent" else "In short:"
         lines += _labelled(label, REDACTED_EXPLANATION if redact else run.explanation)
@@ -291,6 +295,22 @@ def _render_steps(run: RunResult, names: LookupNames, *, redact: bool) -> list[s
     if timed_out:
         lines += _note("time ran out here. A call that was cut off is not listed")
     return lines
+
+
+def _render_searches(run: RunResult, names: LookupNames, *, redact: bool) -> list[str]:
+    """What each search changed from the request and found, from the record.
+
+    Said by code because the agent's own account of it cannot be relied on.
+    """
+    if not run.attempts:
+        return []
+    asked = _constrained(run.parsed.filters, names, redact=redact)
+    told = [
+        f"{_changes(asked, _constrained(attempt.filters, names, redact=redact))} "
+        f"({_plural(attempt.rows, 'listing')})"
+        for attempt in run.attempts
+    ]
+    return _labelled("Searched:", ", then ".join(told))
 
 
 def _ran_a_search(call: ToolCall) -> bool:
@@ -826,6 +846,7 @@ def run_to_json(run: RunResult, names: LookupNames) -> dict[str, Any]:
         "parse": {
             "filters": filters_to_json(parsed.filters, names),
             "semantic_query": parsed.semantic_query,
+            "suggested_amenities": list(parsed.suggested_amenities),
             "unsupported_constraints": [
                 {"constraint": item.constraint, "reason": item.reason}
                 for item in parsed.unsupported_constraints
@@ -1032,6 +1053,7 @@ POSTABLE: Final[Mapping[str, Spec]] = {
     "parse": {
         "filters": _FILTERS,
         "semantic_query": SCALAR,
+        "suggested_amenities": SCALARS,
         "unsupported_constraints": Each({"constraint": SCALAR, "reason": SCALAR}),
         "ungrounded": Each({"field": SCALAR, "value": SCALAR}),
         "responses": Each({"raw_output": SCALAR, "error": SCALAR}),

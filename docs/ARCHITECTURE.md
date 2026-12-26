@@ -75,7 +75,8 @@ Three readings of a request are fixed, so that every query is read the same way:
 - **A purpose is not a request for an amenity.** "With a newborn" does not require
   a crib. A pet is the exception, since a listing that refuses pets cannot be
   booked for one. The model lists what a purpose suggests in a field of its own,
-  `implied_amenities`, and nothing in that field becomes a filter.
+  `implied_amenities`, and nothing in that field becomes a filter. The agent is told
+  of them, as `suggested_amenities`, so that it knows a filter exists.
 
 ## 2. The agent loop, and what the code refuses to let it do
 
@@ -325,10 +326,17 @@ that some search behind the candidates loosened or dropped, worked out by code
 from the searches themselves, and is every filter asked for when nothing was
 found.
 
-When it finishes, the model states in a sentence or two what it searched, what
-it changed and why, and what it could not satisfy. That text goes on the state
-as `explanation`, for the trace and for the answer's transparency section. An
-agent run that a limit ended has none.
+When it finishes, the model says in a few sentences why it searched as it did and
+what the numbers showed. That text goes on the state as `explanation`, for the trace.
+An agent run that a limit ended has none.
+
+**What the run changed is said by code, never taken from the model's account.** On its
+first real run the agent searched without the rating, then wrote that it had not
+loosened it. So the trace's `Searched` line lists what each search changed and found,
+from the attempts. Every search result the model reads also carries
+`loosened_from_request`, the request's filters that search did not hold to, worked out
+by the function behind `unmet_filters`. That makes the model's own words likelier to be
+right. Nothing enforces it, so nothing may rely on them.
 
 ### Why `--mode fixed` exists
 
@@ -1050,6 +1058,7 @@ Unsupported: "with wifi" (Scout has no filter for wifi)
                      leaves out listings that do not state their price or rating
 
 Stopped:     the agent decided it was done (finished)
+Searched:    max_price £90 → £115 (5 listings)
 Agent says:  Only two places matched under £90, and half of the well rated flats in Hackney cost
              more than £128, so I raised the ceiling to £115. Scout cannot filter on wifi.
 Results:     5 listings, closest first. A search stopped at its limit of 5, so more may match.
@@ -1198,6 +1207,7 @@ disagree on any key.
       "near": null
     },
     "semantic_query": "quiet flat",
+    "suggested_amenities": [],
     "unsupported_constraints": [
       {"constraint": "with wifi", "reason": "Scout has no filter for wifi"}
     ],
@@ -1305,6 +1315,7 @@ if the agent finishes without calling a tool or a limit ends the run first.
 | Key | Meaning |
 |---|---|
 | `mode` | `agent` or `fixed`: which graph ran |
+| `parse.suggested_amenities` | Amenities the request hints at without asking for, each with a filter. None was applied by Parse, and a listing without one still meets the request |
 | `parse.ungrounded` | Names the model emitted that the vocabulary does not hold. Each one is also listed in `unsupported_constraints`, and none reaches SQL |
 | `parse.responses` | Every Parse call in order, with the model's raw output. The accepted call comes last, and a rejected one carries the `error` that was fed back to the model |
 | `attempts[].branches` | One entry per statement that ran. `branch` is the disjunction value the statement pinned, and is `{}` when there was nothing to fan out or the fan-out was capped |

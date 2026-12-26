@@ -464,6 +464,11 @@ Notable changes to Scout. Format loosely follows
 
 ### Fixed
 
+- The agent's closing words contradicted its own run: it said it had loosened no
+  filter when it had, and that Scout has no filter for a workspace when it does. Each
+  search result now names the request's filters that search let go, the agent is told
+  of amenities the request only hints at, and its instructions no longer ask it to
+  list what it changed. The trace has a `Searched` line, written by code, that does.
 - A search could say that nothing matched when something did. When few listings
   match, the index's walk often ends before it has reached them: on London it
   returned 4 of 8 on average for one filter set, and usually none of 1 for another. When the index

@@ -179,6 +179,44 @@ def test_the_model_counts_then_searches_then_says_what_it_did() -> None:
     assert [call.label for call in usage.calls] == ["agent"] * 3
 
 
+def test_every_search_result_says_which_of_the_request_s_filters_it_let_go() -> None:
+    """On its first real run the agent searched without a filter and then denied it."""
+    asked = replace(PARSED, filters=PARSED.filters.model_copy(update={"min_rating": 4.5}))
+    kept, dropped = search(min_rating=4.5), search()
+    backend = FakeBackend(
+        [
+            calls_turn(("count_matches", ASKED), ("search_listings", kept)),
+            calls_turn(("search_listings", dropped), ("search_listings", dropped)),
+            text_turn(CLOSING),
+        ]
+    )
+
+    run(backend, FakeListings(search_candidates=[candidate(1)], reads=counts(1)), parsed=asked)
+
+    counted, as_asked = (json.loads(block.content) for block in results_sent(backend.calls[1]))
+    loosened, repeated = (json.loads(block.content) for block in results_sent(backend.calls[2]))
+    assert "loosened_from_request" not in counted
+    assert as_asked["loosened_from_request"] == []
+    assert loosened["loosened_from_request"] == ["min_rating"]
+    assert repeated == loosened
+
+
+def test_the_agent_is_told_of_an_amenity_the_request_only_hints_at() -> None:
+    """Told nothing, it reported a workspace as something Scout cannot filter on."""
+
+    def opening(parsed: ParseResult) -> str:
+        backend = FakeBackend([text_turn(CLOSING)])
+        run(backend, parsed=parsed)
+        (block,) = backend.calls[0].messages[0].content
+        assert isinstance(block, TextBlock)
+        return block.text
+
+    hinted = opening(replace(PARSED, suggested_amenities=("Dedicated workspace",)))
+
+    assert 'suggests but does not ask for, each with a filter:\n["Dedicated workspace"]' in hinted
+    assert "suggests" not in opening(PARSED)
+
+
 def test_each_result_goes_back_under_the_id_of_the_call_it_answers() -> None:
     backend = FakeBackend(
         [

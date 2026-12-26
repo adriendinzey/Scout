@@ -982,6 +982,35 @@ def test_no_match_is_reported_as_a_result() -> None:
     assert line_starting(text, "Results:") == "Results:     none: no search returned a listing"
 
 
+def test_what_each_search_changed_is_said_from_the_record() -> None:
+    """The agent's own account of it was wrong on its first real run."""
+    first = attempt(rows=0, index_rows=0, exact=True)
+    second = attempt(filters=FILTERS.model_copy(update={"max_price": None}), rows=5)
+    result = run(
+        attempts=(first, second),
+        tool_calls=(search_call(first), search_call(second)),
+        explanation="I did not loosen any filter.",
+    )
+
+    for redact in (False, True):
+        text = flat(render_trace(result, NAMES, redact=redact))
+        assert "Searched: as asked (0 listings), then without max_price (5 listings)" in text
+
+
+def test_a_run_that_searched_nothing_has_no_line_about_its_searches() -> None:
+    assert "Searched:" not in render_trace(run(attempts=(), tool_calls=(), candidates=()), NAMES)
+
+
+def test_an_amenity_only_hinted_at_is_shown_as_no_filter() -> None:
+    hinted = parsed(suggested_amenities=("Dedicated workspace",))
+    text = render_trace(run(parsed=hinted), NAMES)
+
+    assert line_starting(text, "Suggested:") == (
+        "Suggested:   Dedicated workspace. Hinted at and not asked for, so no filter"
+    )
+    assert "Suggested:" not in render_trace(run(), NAMES)
+
+
 def test_no_match_after_checking_every_listing_is_said_to_be_proof() -> None:
     checked = attempt(rows=0, index_rows=0, exact=True, post_filter_columns=("has_gym",))
     text = flat(render_trace(run(candidates=(), attempts=(checked,)), NAMES))
