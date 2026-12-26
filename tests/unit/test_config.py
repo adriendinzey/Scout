@@ -74,3 +74,23 @@ def test_every_model_defaults_to_haiku_5_5(
     assert settings.model_parse == "claude-haiku-5-5"
     assert settings.model_agent == "claude-haiku-5-5"
     assert settings.model_answer == "claude-haiku-5-5"
+
+
+@pytest.mark.parametrize(
+    "chosen",
+    [
+        {"query_timeout_s": 60.0, "answer_timeout_s": 60.0},
+        {"query_timeout_s": 60.0, "answer_timeout_s": 75.0},
+        # The answer's own default is held to it as well.
+        {"query_timeout_s": 10.0},
+    ],
+)
+def test_an_answer_that_would_use_the_whole_query_is_refused(chosen: dict[str, float]) -> None:
+    """It would leave no time to search, and every run would report nothing found."""
+    with pytest.raises(ValidationError, match="leaves no time to search"):
+        Settings(_env_file=None, **chosen)
+
+
+def test_the_time_to_search_is_the_query_s_less_the_answer_s() -> None:
+    settings = Settings(_env_file=None, query_timeout_s=60.0, answer_timeout_s=15.0)
+    assert settings.search_timeout_s == 45.0

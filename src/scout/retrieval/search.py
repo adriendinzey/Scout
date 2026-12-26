@@ -533,7 +533,7 @@ class Retriever:
         return cls(pool, encoder, settings=settings, lookups=lookups)
 
     def with_deadline(self, remaining_s: Callable[[], float]) -> Retriever:
-        """This retriever for one query, held to the time that query has left.
+        """This retriever for one part of a query, held to the time that part has left.
 
         ``remaining_s`` is asked before waiting for a connection, as each
         transaction starts, and again before each branch of a search. A
@@ -550,9 +550,10 @@ class Retriever:
         not by whom, so a caller asks its own clock as well before calling that
         the query's time running out.
 
-        For the search only. Work done once a run has ended, such as ranking or
-        fetching the reviews an answer cites, must use the original retriever:
-        after a timeout this one gives every statement a millisecond.
+        Each part of a query is held to its own clock. Searching stops before the
+        query's time is up, and ranking what it found and reading the reviews an
+        answer cites are held to the answer's. Given the search's, they would have a
+        millisecond for each statement after a search that ran out of time.
 
         Embedding the query text is not interrupted. It takes milliseconds, and
         the statements after it get what is left. Shares the pool, the encoder

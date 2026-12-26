@@ -607,7 +607,7 @@ def _why_it_stopped(run: RunResult) -> str:
         case "cost_ceiling":
             return "the query had reached the most it may cost"
         case "timeout":
-            return "the time allowed for one query ran out"
+            return "the time allowed for searching ran out"
         case "error":
             return "the agent's last answer could not be used: refused, empty or cut short"
 

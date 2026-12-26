@@ -259,7 +259,7 @@ before every tool call:
 | Guest count | — | A filter set that lowers `min_accommodates` below the parsed value is **rejected** with a structured error. A place that cannot fit the group is useless however well it scores |
 | Repeated calls | — | An identical call with identical arguments is not executed twice: the cached result is returned and the repeat is noted in the trace |
 | Cost | $0.10/query | Priced from real token counts as the loop runs, not estimated |
-| Wall clock | 60 s | Counted from before Parse |
+| Wall clock | 60 s, the last 15 of them kept for the answer | Counted from before Parse. Parsing and searching stop at 45 s, so a search that ran out of time still ends in an answer |
 
 How each is counted:
 
@@ -296,6 +296,14 @@ How each is counted:
   - **A failed try is made again** only if at least 5 seconds would be left after
     the wait. Otherwise the API's error is raised at once. The SDK's own retries
     are off for these calls, because they sleep for as long as the server asks.
+- **The answer has a clock of its own**, because the search's is the one that has run
+  out after a timeout. It has `SCOUT_ANSWER_TIMEOUT_S` from when it starts, or what is
+  left of the query if that is less. Ranking what was found and reading its reviews
+  share 3 seconds of it. The model call gets the rest, less half a second to check the
+  reply in, and with under 5 seconds for it the call is not made. Settings that would
+  give the answer the whole query are refused at startup. **These numbers are guesses.**
+  They come from two real runs and a few probes, and the evaluation has to reset them
+  from the slowest answers it sees.
 
 What the clock does not bound:
 
@@ -313,8 +321,8 @@ A run ends with one stop reason: `finished`, `tool_budget`, `search_budget`,
 used, because the model refused, said nothing, or was cut short. All six end the
 run normally, with the listings found so far. A failure of the API or the
 database raises instead, with one exception in each. A model call that timed out,
-or a statement the server cancelled, with two seconds or less of the query left
-ends the run as `timeout`. That is nearly always the query's own limit, but it
+or a statement the server cancelled, with two seconds or less of the time to search
+left ends the run as `timeout`. That is nearly always Scout's own limit, but it
 cannot be told apart from an API that hung or an operator's cancel at the same
 moment. The two seconds allow for Postgres timing statements on the wall clock,
 which can jump. Earlier than that, both raise. So does a Parse that runs out of
@@ -463,6 +471,15 @@ counts against the tool budget.
 
 Model IDs come from settings (`model_parse`, `model_agent`, `model_answer`), never
 from a node.
+
+**A request can carry documents for the model to cite**, always with citations on. A
+document is sent as prose, which the API splits into sentences, or in pieces, each the
+least that can be cited. The answer comes back as many text blocks, split in the middle
+of lines, each with the passages it rests on. The API copies those out of the documents
+itself, so the model never types a quote. It will not do this and hold an answer to a
+schema in one request, and answers the pair with a 400, so both backends refuse it
+before the call. The fake looks a scripted citation up in the request's own documents,
+so a test cannot cite something the code under test never sent.
 
 Every model setting defaults to Claude Haiku 5.5. Parse and the agent are built, and the
 answer is not. Haiku 5.5 thinks before it answers unless told not to. Both kinds of thinking block the API returns, `thinking` and

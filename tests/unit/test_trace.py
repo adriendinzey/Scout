@@ -788,7 +788,7 @@ AGENT_STOPS: dict[RunStopReason, str] = {
     "tool_budget": "the agent had used all 1 tool call it may make",
     "search_budget": "the agent had used all 1 search it may make",
     "cost_ceiling": "the query had reached the most it may cost",
-    "timeout": "the time allowed for one query ran out",
+    "timeout": "the time allowed for searching ran out",
     "error": "the agent's last answer could not be used: refused, empty or cut short",
 }
 
@@ -840,7 +840,7 @@ def test_why_the_agent_stopped_is_said_in_words_beside_the_reason_s_name(
             {"stop_reason": "search_budget"},
             "the search found fewer than 5, and loosening filters was turned off",
         ),
-        ({"stop_reason": "timeout"}, "the time allowed for one query ran out"),
+        ({"stop_reason": "timeout"}, "the time allowed for searching ran out"),
     ],
 )
 def test_why_the_fixed_path_stopped_is_said_in_words(fields: dict[str, Any], words: str) -> None:

@@ -232,8 +232,9 @@ def test_a_database_that_stalls_ends_the_run_on_time_with_what_it_had(
     corpus: Connection, config: Settings
 ) -> None:
     """The first search returns, and the server cancels the count that follows it."""
-    # Long enough for a cold first search on a slow machine: the clock covers it too.
-    impatient = config.model_copy(update={"query_timeout_s": 5.0, "thin_result_threshold": 20})
+    # Five seconds to search in. Long enough for a cold first search on a slow machine:
+    # the clock covers it too.
+    impatient = config.model_copy(update={"query_timeout_s": 20.0, "thin_result_threshold": 20})
     with contextlib.ExitStack() as held:
 
         def search_then_stall(state: Any, runtime: Any) -> Any:

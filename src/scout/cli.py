@@ -110,7 +110,8 @@ def doctor() -> None:
     print(
         f"  agent limits   : {settings.max_tool_calls} tool calls, "
         f"{settings.max_searches} searches, {dollar_limit(settings.max_query_cost_usd)}, "
-        f"{settings.query_timeout_s:.0f}s"
+        f"{settings.query_timeout_s:.0f}s, the last {settings.answer_timeout_s:.0f}s of it "
+        f"kept for the answer"
     )
 
     if settings.llm_backend == "anthropic" and settings.anthropic_api_key is None:

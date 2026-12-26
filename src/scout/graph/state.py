@@ -21,12 +21,13 @@ from __future__ import annotations
 
 import operator
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Annotated, Any, Literal, Required, Self, TypedDict
 
 from scout.config import SearchMode, Settings
+from scout.graph.limits import answer_deadline_s
 from scout.graph.parse import Grounding, ParseResult
 from scout.graph.relaxation import AppliedRelaxation
 from scout.llm.backend import LlmBackend, ToolDefinition
@@ -274,17 +275,26 @@ class RunContext:
 
     services: Services
     usage: UsageAccumulator
-    #: When the run began, on `time.perf_counter`'s clock. The whole query's time
-    #: limit runs from here, so Parse's share of it counts.
+    #: When the run began, on `time.perf_counter`'s clock. Both the time to search in
+    #: and the whole query's run from here, so Parse's share of them counts.
     started: float = field(default_factory=time.perf_counter)
 
     def elapsed_s(self) -> float:
         """How long the query has been running, Parse included."""
         return time.perf_counter() - self.started
 
-    def remaining_s(self) -> float:
-        """What is left of the query's time limit. Negative once it has passed."""
-        return self.services.settings.query_timeout_s - self.elapsed_s()
+    def search_remaining_s(self) -> float:
+        """What is left for Parse and the searching. Negative once it has passed.
+
+        Never the clock for work on the answer: it is the one that has run out when
+        a search was stopped for time. See :meth:`answer_clock`.
+        """
+        return self.services.settings.search_timeout_s - self.elapsed_s()
+
+    def answer_clock(self) -> Callable[[], float]:
+        """A clock for an answer that starts now: what it has left, whenever it is asked."""
+        deadline_s = answer_deadline_s(self.elapsed_s(), self.services.settings)
+        return lambda: deadline_s - self.elapsed_s()
 
 
 class RunawayGraphError(RuntimeError):

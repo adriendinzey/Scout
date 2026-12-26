@@ -135,9 +135,9 @@ def agent_node(state: ScoutState, runtime: Runtime[RunContext]) -> AgentUpdate:
 
     Raises:
         RetrievalError: if the database could not answer, unless a statement
-            was cancelled with the query's time about used up.
+            was cancelled with the time to search about used up.
         LlmApiError: if a call to the model failed, unless it timed out with the
-            query's time about used up.
+            time to search about used up.
         UnknownModelError: if ``settings.model_agent`` has no published rate.
             Raised before the agent spends anything. Parse has been paid for.
     """
@@ -286,8 +286,8 @@ class _Run:
             response = self._backend.complete(replace(request, timeout_s=self._remaining_s()))
         except LlmTimeoutError:
             if not time_is_about_up(self._remaining_s()):
-                raise  # The query had time left, so this is the API failing.
-            logger.warning("the query ran out of time during the agent's turn %d", turn)
+                raise  # There was time left to search, so this is the API failing.
+            logger.warning("the search ran out of time during the agent's turn %d", turn)
             return "timeout"
         except LlmResponseError as exc:
             self._usage.record_failure(USAGE_LABEL, exc)
@@ -328,7 +328,7 @@ class _Run:
                         raise
                     # Never the error's text: it quotes the agent's search or an id.
                     logger.warning(
-                        "the query ran out of time during %s (%s)", block.name, type(exc).__name__
+                        "the search ran out of time during %s (%s)", block.name, type(exc).__name__
                     )
                     return "timeout"
                 self._answered[key] = outcome

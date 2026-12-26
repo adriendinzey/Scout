@@ -40,7 +40,7 @@ the agent is told so and can search differently.
 
 **However it ends, it ends normally**, with every listing found, why it stopped,
 and which of the request's filters those listings may not meet. A failure of the
-database raises. The exception is a statement cancelled with the query's time
+database raises. The exception is a statement cancelled with the time to search
 about used up, which ends the run as ``timeout``.
 
 ``--no-relax``, the "does a loop help at all" control, is a run on
@@ -122,14 +122,14 @@ def without_relaxing(settings: Settings) -> Settings:
 
 # --- The nodes -------------------------------------------------------------------
 
-_TIME_RAN_OUT: Final = "the time allowed for a query ran out"
+_TIME_RAN_OUT: Final = "the time allowed for searching ran out"
 
 
 def search_node(state: FixedState, runtime: Runtime[RunContext]) -> _Update:
     """Search on the filters as they now stand: Parse's, or the last relaxation's.
 
-    ``candidates`` keeps what earlier searches found. If the query's time runs
-    out, the run ends here with those.
+    ``candidates`` keeps what earlier searches found. If the time to search runs
+    out, the search ends here with those.
 
     Raises:
         RetrievalError: if the search could not run. Never no candidates.
@@ -159,7 +159,7 @@ def check_node(state: FixedState, runtime: Runtime[RunContext]) -> _Update:
     Stops with ``finished`` when the latest search returned enough, or when the
     rules leave nothing to loosen, budget or no budget; ``search_budget`` when
     there was something to loosen and `max_relaxations` did not allow it;
-    ``timeout`` when the query's time ran out, part-way through counting
+    ``timeout`` when the time to search ran out, part-way through counting
     included.
 
     Raises:
@@ -242,7 +242,7 @@ def _count_each(
 ) -> tuple[list[int] | None, list[ToolCall]]:
     """How many listings match each filter set, and the record of every count made.
 
-    ``None`` for the counts if the query's time ran out before the last of them.
+    ``None`` for the counts if the time to search ran out before the last of them.
     """
     names = _names(runtime)
     counts: list[int] = []
@@ -267,7 +267,7 @@ def _call[ResultT](
 ) -> tuple[ResultT, ToolCall] | None:
     """Run one tool, returning its result and the record of the call.
 
-    ``None`` if the query's time was up before it could start, or ran out while
+    ``None`` if the time to search was up before it could start, or ran out while
     it ran. Every call this path makes comes through here, so none can be made
     without asking the clock.
 
@@ -277,11 +277,11 @@ def _call[ResultT](
             Here nothing would, and carrying on would search for something else.
     """
     context = runtime.context
-    if out_of_time(context.remaining_s()):
+    if out_of_time(context.search_remaining_s()):
         return None
     tools = ToolContext(
         services=ToolServices(
-            listings=context.services.retriever.with_deadline(context.remaining_s),
+            listings=context.services.retriever.with_deadline(context.search_remaining_s),
             vocabulary=context.services.grounding,
             settings=context.services.settings,
         ),
@@ -290,10 +290,10 @@ def _call[ResultT](
     try:
         outcome = call_tool(tool, arguments, tools)
     except RetrievalError as exc:
-        if not ran_out_the_clock(exc, context.remaining_s()):
+        if not ran_out_the_clock(exc, context.search_remaining_s()):
             raise
         # Never the error's text: it quotes the search or the filters.
-        logger.warning("the query ran out of time during %s (%s)", tool, type(exc).__name__)
+        logger.warning("the search ran out of time during %s (%s)", tool, type(exc).__name__)
         return None
     if outcome.error is not None:
         at_fault = ", ".join(outcome.error.fields) or "the call"

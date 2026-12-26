@@ -1013,7 +1013,7 @@ def test_a_database_that_stalls_ends_the_agent_s_run_on_time_with_what_it_had(
 
         backend = FakeBackend(router=search_then_stall)
         started = time.monotonic()
-        update = _agent(backend, retriever, vocabulary, query_timeout_s=2.0)
+        update = _agent(backend, retriever, vocabulary, query_timeout_s=17.0)
 
     assert update["stop_reason"] == "timeout"
     assert len(update["attempts"]) == 1
@@ -1039,7 +1039,7 @@ def test_what_a_run_out_of_time_found_can_still_be_ranked_and_quoted(
             return tool_use_turn("search_listings", {**search, "max_price": 200})
 
         backend = FakeBackend(router=search_twice_then_stall)
-        update = _agent(backend, retriever, vocabulary, asked=asked, query_timeout_s=2.0)
+        update = _agent(backend, retriever, vocabulary, asked=asked, query_timeout_s=17.0)
 
     assert update["stop_reason"] == "timeout"
     found = {candidate.id for candidate in update["candidates"]}

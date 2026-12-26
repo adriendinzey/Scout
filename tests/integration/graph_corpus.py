@@ -300,6 +300,7 @@ def graph_settings(**chosen: Any) -> Settings:
             "max_searches",
             "max_query_cost_usd",
             "query_timeout_s",
+            "answer_timeout_s",
             "thin_result_threshold",
             "max_relaxations",
         )

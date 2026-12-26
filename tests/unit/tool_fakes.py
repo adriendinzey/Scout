@@ -7,7 +7,7 @@ asked and answers from canned rows -- or fails, which is the case that matters.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import date
 from typing import Any
@@ -15,7 +15,14 @@ from typing import Any
 from scout.config import Settings
 from scout.graph.parse import Grounding
 from scout.retrieval.filters import Filters
-from scout.retrieval.search import Attempt, BranchRun, Candidate, Lookups, SearchResult
+from scout.retrieval.search import (
+    Attempt,
+    BranchRun,
+    Candidate,
+    Lookups,
+    Measurement,
+    SearchResult,
+)
 from scout.tools import ToolContext, ToolOutcome, ToolServices, call_tool
 from scout.tools.detail import _LISTING_COLUMNS
 
@@ -131,7 +138,8 @@ class FakeListings:
     """A `ListingSource` with no database behind it.
 
     ``search`` returns ``search_candidates`` (or raises ``search_error``);
-    each read transaction answers its statements from ``reads`` in order.
+    each read transaction answers its statements from ``reads`` in order; and
+    ``measure`` answers from ``measurements``, or that every listing meets the request.
     Everything asked of it is recorded, so a test can prove a refused call
     never reached the database at all.
     """
@@ -142,10 +150,13 @@ class FakeListings:
         search_candidates: Sequence[Candidate] = (),
         search_error: Exception | None = None,
         reads: list[list[tuple[Any, ...]] | Exception] | None = None,
+        measurements: Mapping[int, Measurement] | Exception | None = None,
     ) -> None:
         self.search_candidates = tuple(search_candidates)
         self.search_error = search_error
         self.reads = reads if reads is not None else []
+        self.measurements = measurements
+        self.measured: list[tuple[list[int], Filters, str]] = []
         self.searches: list[tuple[Filters, str, int | None]] = []
         self.transactions: list[FakeConnection] = []
         self.deadlines: list[Callable[[], float]] = []
@@ -170,6 +181,16 @@ class FakeListings:
         self.transactions.append(connection)
         yield connection
 
+    def measure(
+        self, listing_ids: Sequence[int], filters: Filters, semantic_query: str
+    ) -> Mapping[int, Measurement]:
+        self.measured.append((list(listing_ids), filters, semantic_query))
+        if isinstance(self.measurements, Exception):
+            raise self.measurements
+        if self.measurements is not None:
+            return self.measurements
+        return {listing_id: Measurement(0.1, True) for listing_id in listing_ids}
+
     def with_deadline(self, remaining_s: Callable[[], float]) -> FakeListings:
         """Itself, so a test sees everything one run asked for in one place."""
         self.deadlines.append(remaining_s)
@@ -178,7 +199,7 @@ class FakeListings:
     @property
     def touched(self) -> bool:
         """Whether anything reached the database side at all."""
-        return bool(self.searches or self.transactions)
+        return bool(self.searches or self.transactions or self.measured)
 
 
 def context(

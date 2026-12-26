@@ -32,7 +32,7 @@ import difflib
 import json
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Any, Final, Literal, Protocol, get_args
@@ -42,7 +42,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError, ValidationInfo, fie
 from scout.config import Settings
 from scout.retrieval.filters import Filters
 from scout.retrieval.pool import Connection
-from scout.retrieval.search import Lookups, SearchResult
+from scout.retrieval.search import Lookups, Measurement, SearchResult
 from scout.retrieval.vocabulary import (
     LOOKUP_FIELDS,
     NAME_FIELDS,
@@ -356,7 +356,7 @@ def canonical_arguments(arguments: BaseModel) -> dict[str, Any]:
 
 
 class ListingSource(Protocol):
-    """The database side of the tools: a search, the lookups, a read transaction.
+    """The database side of the tools and the answer: a search, the lookups, a read.
 
     `scout.retrieval.search.Retriever` is the real one. Every database error
     surfaces from it as `RetrievalError` (a search) or `psycopg.Error` (a read
@@ -372,8 +372,17 @@ class ListingSource(Protocol):
 
     def read_transaction(self) -> AbstractContextManager[Connection]: ...
 
+    def measure(
+        self, listing_ids: Sequence[int], filters: Filters, semantic_query: str
+    ) -> Mapping[int, Measurement]:
+        """How each of these listings holds up against one request, by listing id.
+
+        Not a search: no tool offers it. It is how what a run found is ranked.
+        """
+        ...
+
     def with_deadline(self, remaining_s: Callable[[], float]) -> ListingSource:
-        """This source for one query, its statements held to the time the query has left.
+        """This source for one part of a query, its statements held to the time that has left.
 
         Bound to the source rather than passed to each tool, so no tool can
         forget it.

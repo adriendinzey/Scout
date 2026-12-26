@@ -437,7 +437,10 @@ def test_a_limit_under_a_cent_is_not_shown_as_nothing(monkeypatch: pytest.Monkey
     assert "once the query has cost $0.004 (SCOUT_MAX_QUERY_COST_USD)" in ask(QUERY).stderr
 
     monkeypatch.setattr(cli, "_check_database", lambda settings: True)
-    assert "4 searches, $0.004, 60s" in runner.invoke(cli.app, ["doctor"]).stdout
+    assert (
+        "4 searches, $0.004, 60s, the last 15s of it kept"
+        in runner.invoke(cli.app, ["doctor"]).stdout
+    )
 
 
 def test_the_help_states_the_limits_the_settings_default_to() -> None:
