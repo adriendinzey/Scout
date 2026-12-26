@@ -86,7 +86,7 @@ Parse stays deterministic by design. It makes one grounded, schema-validated cal
 
 The nodes and edges are named and wired by hand, and so is the tool loop inside the agent node. There is no `create_react_agent` and no other prebuilt agent helper anywhere in the project. The control flow and the budgets are the part of this worth showing, and a prebuilt agent would hide both.
 
-The model decides which tool to call, with which arguments, when to search again with different filters, when it has enough, and how to explain what it changed.
+The model decides which tool to call, with which arguments, when to search again with different filters, when it has enough, and how to explain why it searched as it did.
 
 The code decides what the model is allowed to do:
 
@@ -134,8 +134,8 @@ The loop did what it was built to do. When its first search found nothing, the a
 The agent's summary was wrong in three ways, each checked against exact counts afterwards:
 
 - **It said no listing met the request, and one did.** The index missed it, and the agent never counted the request as asked, which would have shown that. The fixed path did count, and its trace flagged the miss, but it then gave up Hackney. *Fixed since:* when the index returns fewer listings than asked for, the search now checks every listing ([details](docs/ARCHITECTURE.md#4-retrieval)).
-- **It said it had not loosened the rating.** It had, in its second search.
-- **It said Scout cannot filter on a workspace.** It can.
+- **It said it had not loosened the rating.** It had, in its second search. *Changed since:* code now writes what each search changed, and each search result tells the agent which of the request's filters it let go.
+- **It said Scout cannot filter on a workspace.** It can. *Changed since:* the agent is told which amenities a request hints at.
 
 Parse was also not consistent: it read "5-star" as a rating of at least 4.5 in one run and 5 in the other. A trace goes here once these are fixed. Until then, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#what-scout-ask-prints) has an invented one that shows the layout.
 

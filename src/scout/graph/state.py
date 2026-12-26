@@ -214,8 +214,9 @@ class ScoutState(TypedDict, total=False):
     tool_calls: Annotated[list[ToolCall], operator.add]
     #: ``None``, or not there yet, until the run ends. Then always a reason.
     stop_reason: RunStopReason | None
-    #: The agent's own closing words: what it searched, what it changed and why,
-    #: what it could not satisfy. ``None`` when a limit or an error ended the run
+    #: The agent's own closing words: why it searched as it did, and what the
+    #: numbers showed. Not a record of what it changed, which it has got wrong: that
+    #: is ``attempts`` and ``unmet_filters``. ``None`` when a limit or an error ended the run
     #: before it gave any. Written after reading listing titles, so it is not
     #: safe to post (`docs/DATA.md` § 4). The fixed path's is written by code, and
     #: is there however the run ended.

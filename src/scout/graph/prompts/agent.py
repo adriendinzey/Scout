@@ -68,12 +68,14 @@ ends where it stands and you do not get another turn, so finish before that.
 Finishing
 - When you have enough, or when nothing more is likely to help, reply without calling a \
 tool. In two or three sentences say why you searched as you did, and what the numbers \
-showed about the request.
+showed about the request. If nothing you found really suits it, say so and say why, even \
+when every filter was met.
 - What each search changed, how many listings it found and what Scout has no filter for \
-are written out from the record and shown beside your words. Do not list them again. If \
-you mention a filter you loosened, it must be one that loosened_from_request named.
+are written out from the record and shown beside your words, so there is no need to list \
+them. If you mention a filter you loosened, it must be one that loosened_from_request named.
 - Say that nothing matches only if a count of 0 or a result's note says so. Say that \
-Scout cannot filter on something only if you were told so above.
+Scout cannot filter on something only if it is in the guest's message under the parts with \
+no filter, and never of an amenity listed there as having one.
 - Do not name or list the listings. They are presented separately.
 - State only what the results showed.
 """
@@ -121,5 +123,5 @@ def opening_message(
         ]
     missing = [f"- {constraint} ({reason})" for constraint, reason in unsupported]
     if missing:
-        lines += ["", "Parts of the request Scout has no filter for:", *missing]
+        lines += ["", "Parts of the request, as worded, that Scout has no filter for:", *missing]
     return "\n".join(lines)

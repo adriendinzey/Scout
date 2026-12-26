@@ -997,16 +997,31 @@ def test_what_each_search_changed_is_said_from_the_record() -> None:
         assert "Searched: as asked (0 listings), then without max_price (5 listings)" in text
 
 
+def test_a_search_that_only_changed_its_words_or_hit_its_limit_says_so() -> None:
+    """Otherwise two searches read as the same one run twice, and 10 of 400 as 10."""
+    first = attempt(rows=3, limit=10)
+    second = attempt(rows=10, limit=10, semantic_query="top floor flat")
+    result = run(attempts=(first, second), tool_calls=(search_call(first), search_call(second)))
+
+    said = (
+        'as asked (3 listings), then as asked, ranked by "top floor flat" (10 listings, the limit)'
+    )
+    assert f"Searched: {said}" in flat(render_trace(result, NAMES))
+    redacted = flat(render_trace(result, NAMES, redact=True))
+    assert "top floor flat" not in redacted
+    assert f"as asked, ranked by {REDACTED_SEARCH} (10 listings, the limit)" in redacted
+
+
 def test_a_run_that_searched_nothing_has_no_line_about_its_searches() -> None:
     assert "Searched:" not in render_trace(run(attempts=(), tool_calls=(), candidates=()), NAMES)
 
 
-def test_an_amenity_only_hinted_at_is_shown_as_no_filter() -> None:
+def test_an_amenity_only_hinted_at_is_shown_as_not_required() -> None:
     hinted = parsed(suggested_amenities=("Dedicated workspace",))
     text = render_trace(run(parsed=hinted), NAMES)
 
     assert line_starting(text, "Suggested:") == (
-        "Suggested:   Dedicated workspace. Hinted at and not asked for, so no filter"
+        "Suggested:   Dedicated workspace. Hinted at and not asked for, so not required"
     )
     assert "Suggested:" not in render_trace(run(), NAMES)
 
@@ -1572,8 +1587,8 @@ def documented_run() -> RunResult:
         relaxations=(),
         stop_reason="finished",
         explanation=(
-            "Only two places matched under £90, and half of the well rated flats in Hackney cost "
-            "more than £128, so I raised the ceiling to £115. Scout cannot filter on wifi."
+            "Under £90 the choice was only two places, while half of the well rated flats in "
+            "Hackney cost more than £128, so a small step up in price opened up the most."
         ),
         unmet_filters=("max_price",),
         thin_threshold=5,

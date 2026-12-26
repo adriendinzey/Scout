@@ -1032,11 +1032,12 @@ there: LangGraph would upload the raw state by itself if the environment had
 
 `scout ask "<query>"` runs one query in the configured mode and prints how it went.
 The mode is `SCOUT_MODE`, `agent` unless it is set, and `--mode agent` or
-`--mode fixed` overrides it. The trace says what Parse understood and what it could
-not express. Then it lists every tool call in order: which tool, what it changed
-from the request, what came back, and how long it took. Then come why the run
-stopped, what the agent says it did, the listings, which of the request's filters
-they may not meet, and what the run took and cost. An illustrative run, with
+`--mode fixed` overrides it. The trace says what Parse understood, what it could
+not express, and any amenity the request only hinted at. Then it lists every tool call
+in order: which tool, what it changed from the request, what came back, and how long it
+took. Then come why the run stopped, what each search changed and found, the agent's
+reasons in its own words, the listings, which of the request's filters they may not
+meet, and what the run took and cost. An illustrative run, with
 invented listings and figures:
 
 ```
@@ -1058,9 +1059,9 @@ Unsupported: "with wifi" (Scout has no filter for wifi)
                      leaves out listings that do not state their price or rating
 
 Stopped:     the agent decided it was done (finished)
-Searched:    max_price £90 → £115 (5 listings)
-Agent says:  Only two places matched under £90, and half of the well rated flats in Hackney cost
-             more than £128, so I raised the ceiling to £115. Scout cannot filter on wifi.
+Searched:    max_price £90 → £115 (5 listings, the limit)
+Agent says:  Under £90 the choice was only two places, while half of the well rated flats in Hackney
+             cost more than £128, so a small step up in price opened up the most.
 Results:     5 listings, closest first. A search stopped at its limit of 5, so more may match.
 Not met:     max_price=£90. The search loosened these, so some listings here may not meet them
 

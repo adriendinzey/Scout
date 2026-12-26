@@ -164,7 +164,9 @@ def render_trace(
         lines += _labelled(label, f'"{item.constraint}" ({item.reason})')
     if parsed.suggested_amenities:
         suggested = ", ".join(parsed.suggested_amenities)
-        lines += _labelled("Suggested:", f"{suggested}. Hinted at and not asked for, so no filter")
+        lines += _labelled(
+            "Suggested:", f"{suggested}. Hinted at and not asked for, so not required"
+        )
     for position, rejected in enumerate(parsed.attempts[:-1], start=1):
         lines += _labelled(
             "Parse:", f"answer {position} was rejected and retried: {rejected.error}"
@@ -305,11 +307,12 @@ def _render_searches(run: RunResult, names: LookupNames, *, redact: bool) -> lis
     if not run.attempts:
         return []
     asked = _constrained(run.parsed.filters, names, redact=redact)
-    told = [
-        f"{_changes(asked, _constrained(attempt.filters, names, redact=redact))} "
-        f"({_plural(attempt.rows, 'listing')})"
-        for attempt in run.attempts
-    ]
+    told = []
+    for attempt in run.attempts:
+        changes = _changes(asked, _constrained(attempt.filters, names, redact=redact))
+        changes += _ranked_by(attempt.semantic_query, run, redact=redact)
+        full = ", the limit" if attempt.rows >= attempt.limit else ""
+        told.append(f"{changes} ({_plural(attempt.rows, 'listing')}{full})")
     return _labelled("Searched:", ", then ".join(told))
 
 
@@ -344,9 +347,14 @@ def _what_it_asked(
     if call.name == "field_stats":
         return f"{arguments.get('field')}: {changes}"
     text = attempt.semantic_query if attempt is not None else arguments.get("semantic_query")
-    if text is not None and text != run.parsed.semantic_query:
-        changes += f", ranked by {REDACTED_SEARCH if redact else f'"{text}"'}"
-    return changes
+    return changes + _ranked_by(text, run, redact=redact)
+
+
+def _ranked_by(text: str | None, run: RunResult, *, redact: bool) -> str:
+    """The words a search ranked by, if they are not the ones Parse wrote."""
+    if text is None or text == run.parsed.semantic_query:
+        return ""
+    return f", ranked by {REDACTED_SEARCH if redact else f'"{text}"'}"
 
 
 def _changes(asked: Mapping[str, Any], used: Mapping[str, Any]) -> str:
