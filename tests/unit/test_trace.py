@@ -1328,8 +1328,9 @@ def test_an_agent_run_that_ran_out_of_time_reports_its_cost_as_a_floor() -> None
     """A model call cut off by the clock may have been billed, and never came back to say."""
     late = run(stop_reason="timeout", explanation=None)
     unanswered = replace(run(), answer=replace(run().answer, no_reasons="timed_out"))
+    failed = replace(run(), answer=replace(run().answer, no_reasons="call_failed"))
 
-    for floor in (late, unanswered, replace(unanswered, mode="fixed")):
+    for floor in (late, unanswered, replace(unanswered, mode="fixed"), failed):
         cost = line_starting(render_trace(floor, NAMES), "Cost:")
         assert cost.startswith("Cost:        at least $")
     for exact in (run(), replace(late, mode="fixed")):

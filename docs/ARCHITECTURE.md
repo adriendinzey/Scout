@@ -529,7 +529,7 @@ filter has kitchens, so nothing had told the model. The common amenities a listi
 now among its facts, by names from a fixed list, because an amenity can be any text a host
 typed. One gets a name only when every other word in it is a known make, size or kind, so a
 wine refrigerator is not told as a refrigerator, nor a broken oven as an oven. That names 99.3%
-of what London listings give. For the rest nothing is said, so
+of what London listings give, and everything a filter can match there. For the rest nothing is said, so
 the model is told to write that nothing mentions a thing, not that it is not there. What was
 asked for is told as what is there: a filter finds a yoga mat for "gym", and the guest is told
 of exercise equipment. With the longer

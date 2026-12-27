@@ -302,6 +302,15 @@ def test_a_call_that_gives_nothing_usable_still_ends_in_an_answer(
     assert "the model declined" not in caplog.text
 
 
+def test_the_log_of_a_failed_call_says_how_it_failed_and_quotes_nothing(
+    clock: Clock, caplog: pytest.LogCaptureFixture
+) -> None:
+    failure = LlmApiError("the request held a review", retryable=True, status_code=529)
+    answer(clock, FakeBackend([error_turn(failure)]))
+    assert "LlmApiError (status 529, retryable True)" in caplog.text
+    assert "review" not in caplog.text
+
+
 def test_what_was_finished_of_a_reply_cut_short_is_shown_and_all_of_it_is_priced(
     clock: Clock,
 ) -> None:

@@ -688,7 +688,7 @@ def test_a_link_or_a_number_in_a_review_is_not_passed_on_as_a_quotation(passage:
         "quiet " * 60,
         "Clean.Es muy tranquilo, with a big.Kitchen/living room and a great living room.TV works.",
         "One guest arrived @10pm, found it so quiet...and gave it 10/10 and 4.8/5.",
-        "It sleeps 2. A night bus stops outside, and a 24 night stay would suit.",
+        "It sleeps 2. A night bus stops outside, 500 - 600 m away, and a 24 night stay would suit.",
         'It has a 55" TV and a 40" monitor.',
         "It has a balcony where two guests enjoy the sun, and suits two guests like you.",
         "Done in '90s style, and the guests' lounge is quiet.",
@@ -1186,6 +1186,7 @@ def test_a_control_character_in_a_title_or_a_review_does_not_reach_the_terminal(
         ("Air conditioning", "AC", ("Air conditioning",), ()),
         ("Crib", "Crib - always at the listing", ("Crib",), ()),
         ("Dryer", "Hair dryer", (), ("Dryer",)),
+        ("Patio or balcony", "Terrace", (), ()),  # In the filter's group, with no name.
         ("Elevator", "Sarah's lift", (), ("Elevator",)),
     ],
 )
