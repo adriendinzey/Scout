@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 from psycopg import sql
+from scripts import whole_runs
 from scripts.answer_check import brief_for, check, from_saved_run
 
 from scout.graph.answer import CONSIDERED, WHOLE_PLACE, build_request
@@ -181,3 +182,20 @@ def test_a_search_that_ran_out_of_time_still_ends_in_an_answer(reviewed: Connect
     assert result.answer.no_reasons is None
     assert result.answer.recommendations
     assert result.usage.calls[-1].label == "answer"
+
+
+def test_a_dry_batch_takes_every_request_through_a_whole_run(
+    reviewed: Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(whole_runs, "get_settings", graph_settings)
+    requests = tmp_path / "requests.txt"
+    requests.write_text("# two of them\nsomewhere quiet\n\nsomewhere loud\n")
+    out = tmp_path / "out"
+
+    assert whole_runs.main(["--requests", str(requests), "--out", str(out)]) == 0
+
+    for number, query in ((1, "somewhere quiet"), (2, "somewhere loud")):
+        run = json.loads((out / f"{number:02}.json").read_text(encoding="utf-8"))
+        assert (run["query"], run["mode"], run["stop_reason"]) == (query, "agent", "finished")
+        assert any(item["reason"] for item in run["answer"]["recommendations"])
+        assert "How it was found" in (out / f"{number:02}.txt").read_text(encoding="utf-8")

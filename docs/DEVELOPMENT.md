@@ -34,8 +34,8 @@ uv run scout doctor           # confirms Postgres + both extensions
 ```
 
 `--all-extras` is needed for `scout data embed`, `scout eval label`, `scout ask`,
-`scripts/measure_index.py` and `scripts/answer_check.py`, which all load the embedding
-model. For everything else `uv sync` is enough and much faster — which is why CI does not
+`scripts/measure_index.py`, `scripts/answer_check.py` and `scripts/whole_runs.py`, which
+all load the embedding model. For everything else `uv sync` is enough and much faster — which is why CI does not
 use it.
 
 ## 3. The daily loop
@@ -278,21 +278,34 @@ prompt, the documents it is sent, the effort level or the answer model, ask for 
 answers and read them:
 
 ```bash
-uv run python scripts/answer_check.py --eval hackney-four-nights-total lambeth-for-three
+uv run python scripts/answer_check.py data/whole-runs/<time>/03.json
 ```
 
 That calls nothing. It runs the searches, writes the exact request each answer would send,
 and says what sending it would cost. With `SCOUT_LLM_BACKEND=anthropic` and `--send` it
 makes one call for each request, up to `--max-calls` (5) and `--max-usd` (0.02), both
-checked before every call. `--eval` takes queries of the eval set, whose filters are
-already written, so nothing is parsed. `--run` takes a file that `scout ask --json`
-printed, and runs its searches again.
+checked before every call. It takes files that `scout ask --json` printed. Nothing is
+parsed again, and their searches are run again. **Never give it a run of an eval query.**
+That set is not for tuning, and four of its queries were used for it once
+([EVALUATION.md](EVALUATION.md) § 2).
 
 It prints how many reasons and pieces of evidence were thrown away, and why. For each
 answer it writes the request, the whole response, the tokens and the cost, and a page with
 the answer beside everything the model read. The files hold listing titles and reviews, so
 they go under `data/`, which git ignores, and the script refuses any other place in the
 repository.
+
+To see whole runs, from the request to the printed answer:
+
+```bash
+uv run python -m scripts.whole_runs
+```
+
+That goes through the ten requests in `scripts/whole_runs.txt` with a stand-in for the
+model, and calls nothing. With `SCOUT_LLM_BACKEND=anthropic` and `--send`, each is asked
+once, up to `--max-runs` (10) and `--max-usd` (0.08). Both are checked before every run,
+counting the most the next one could cost. It keeps each run as `scout ask` and `scout ask
+--json` print it, with and without `--redact`, under `data/`.
 
 ## 8. Branch protection
 

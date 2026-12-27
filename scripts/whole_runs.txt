@@ -1,0 +1,20 @@
+# The requests of `scripts/whole_runs.py`, one a line.
+#
+# Claude wrote them on 2026-12-26, before any had been run, to see whole runs end in an
+# answer. None is, or is close to, a query of the eval set (eval/queries/queries.toml),
+# which is not for tuning, or an example in a prompt.
+#
+# In order: a solo work trip; two couples with one price for the stay; three amenities asked
+# for by name; nothing to find; a price far too low, with extras; asks no
+# filter can express; Spanish; an odd need; two places to choose from; a month with one price.
+
+Working in the City for five nights, just me. Somewhere I can walk to the office from, with a proper bed and a door that locks, £130 a night max
+Two couples sharing, so two proper bedrooms, in Islington for a long weekend: three nights, £900 altogether
+Somewhere warm and homely for my parents in Bromley. They like a kettle, a sofa and a garden to sit in, up to £140 a night
+A castle with a moat near Tower Bridge that sleeps forty of us, under £500 a night
+The cheapest bed in London, £8 a night at the most, but it has to have a roof terrace, an open fire and a view of the Thames
+Somewhere that takes payment in cash and will let us in at 3 in the morning, Haringey, for two
+Busco un piso tranquilo cerca de un parque para tres personas en Lewisham, máximo 150 libras la noche
+My band is playing in Waltham Forest: three of us and a drum kit, so step-free or a lift, and somewhere to park the van. One night, £160
+First time in London with our teenager. Somewhere that feels safe, with two bedrooms and the tube close by, Merton or Wandsworth, four nights, about £170 a night
+Long let for a nurse starting at King's College Hospital: 30 nights in Southwark or Lambeth, own kitchen, up to £2,400 for the month

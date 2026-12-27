@@ -10,6 +10,10 @@
 #     not removed or edited because Scout does badly on it: that is a finding.
 #   - Not for tuning. Nobody changes a prompt by looking at these. The queries for
 #     that are in tests/fixtures/parse/cases.json, and none is repeated here.
+#     This was broken once. On 2026-12-26 the answers' prompt was changed after reading
+#     answers to four of these: hackney-four-nights-total, north-london-family,
+#     lambeth-for-three and croydon-family-run-on. No search, filter or Parse prompt was
+#     changed because of them, and no query was. docs/EVALUATION.md says what was.
 #   - `scout eval check` compares the set with the loaded database.
 #
 # Fields

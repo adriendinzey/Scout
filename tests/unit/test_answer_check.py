@@ -23,7 +23,6 @@ from scripts.answer_check import (
     Sender,
     check,
     folder_for,
-    from_eval_set,
     from_saved_run,
     likely_cost,
     main,
@@ -297,20 +296,6 @@ def test_asking_for_nothing_is_a_mistake() -> None:
     with pytest.raises(SystemExit) as stopped:
         main([])
     assert stopped.value.code == 2
-
-
-def test_an_eval_query_is_searched_as_it_is_written() -> None:
-    """Without a parse, so it costs no call of its own. Its names must be in the database."""
-    with pytest.raises(CheckError, match="Lambeth"):
-        from_eval_set(["lambeth-for-three"], VOCABULARY)
-    with pytest.raises(CheckError, match="no query"):
-        from_eval_set(["not-a-slug"], VOCABULARY)
-
-    (ask,) = from_eval_set(["hackney-four-nights-total"], VOCABULARY)
-
-    asked = Filters(neighbourhood_ids=(1,), max_price=185, min_accommodates=2, max_minimum_nights=4)
-    assert ask.parsed.filters == asked
-    assert ask.searches == ((asked, ask.parsed.semantic_query, 20),)
 
 
 @pytest.mark.parametrize("changed", [{"redacted": True}, {"schema_version": 0}])

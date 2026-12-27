@@ -4,17 +4,18 @@ Run it from the repository root when the answer's prompt, its documents, its eff
 or the answer model has changed, against a database `scout data index` built. It needs the
 `embed` extra (`uv sync --extra embed`).
 
-    uv run python scripts/answer_check.py --eval hackney-four-nights-total lambeth-for-three
-    SCOUT_LLM_BACKEND=anthropic uv run python scripts/answer_check.py --send --eval ...
+    uv run python scripts/answer_check.py data/whole-runs/<time>/03.json
+    SCOUT_LLM_BACKEND=anthropic uv run python scripts/answer_check.py --send data/...
 
 **Without `--send` it calls nothing.** It searches, builds the exact request each answer
 would send, writes it down, and says what sending it would cost.
 
-A request comes from one of two places, and neither is parsed again, so each costs one
-call and the search behind it is the same every time:
+A request comes from a run that `scout ask --json` saved. It is not parsed again and its
+searches are run again, so each costs one call, and what is found is the same every time.
 
-- `--eval`: a query of the eval set, with the filters and reference text written there.
-- `--run`: a file `scout ask --json` printed. Its searches are run again.
+**It takes nothing from the eval set**, which is not for tuning, and this is a tool for
+tuning: what it shows is what the prompt gets changed for. docs/EVALUATION.md § 2 says
+what happened when it did.
 
 Each answer is checked by the code `scout ask` uses, not by a copy of it. For each request
 a `.json` file keeps the request as sent, the response as it came, the tokens and the
@@ -47,7 +48,6 @@ import psycopg
 from pydantic import ValidationError
 
 from scout.config import Settings, get_settings
-from scout.evaluation.queries import DEFAULT_QUERIES, EvalSetError, load_eval_set
 from scout.graph.answer import (
     Brief,
     Passage,
@@ -78,7 +78,6 @@ from scout.llm.fake_backend import FakeBackend
 from scout.llm.pricing import UnknownModelError, Usage, cost_usd, rate_for
 from scout.retrieval.filters import Filters
 from scout.retrieval.vocabulary import NamedFilters, resolve_names
-from scout.tools.search import MAX_SEARCH_LIMIT
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -92,9 +91,8 @@ FEWEST_BYTES_PER_TOKEN = 2
 #: figure, only that it raises the input "slightly".
 MOST_ADDED_TOKENS = 2_000
 
-#: The mean of the first five real answers, thinking included, was 1,357. They thought at
-#: `medium` and cited as prose. Thinking less and copying out evidence pull either way.
-LIKELY_OUTPUT_TOKENS = 1_400
+#: Five real answers used from 772 to 1,499, thinking included.
+LIKELY_OUTPUT_TOKENS = 1_200
 
 
 class CheckError(RuntimeError):
@@ -125,30 +123,6 @@ def grounded(named: NamedFilters, grounding: Grounding, where: str) -> Filters:
         names = ", ".join(item.value for item in resolved.unknown)
         raise CheckError(f"{where} uses names this database does not hold: {names}")
     return resolved.filters
-
-
-def from_eval_set(slugs: Sequence[str], grounding: Grounding) -> list[Ask]:
-    """Queries of the eval set, searched once as asked, the way fixed mode starts."""
-    known = {query.slug: query for query in load_eval_set(ROOT / DEFAULT_QUERIES)}
-    asks = []
-    for slug in slugs:
-        if slug not in known:
-            raise CheckError(f"the eval set has no query {slug!r}")
-        query = known[slug]
-        filters = grounded(query.filters, grounding, slug)
-        parsed = ParseResult(
-            filters=filters,
-            semantic_query=query.semantic_query,
-            unsupported_constraints=tuple(
-                UnsupportedConstraint(constraint=ask, reason="no filter expresses it")
-                for ask in query.unsupported
-            ),
-            ungrounded=(),
-        )
-        asks.append(
-            Ask(slug, query.text, parsed, ((filters, query.semantic_query, MAX_SEARCH_LIMIT),))
-        )
-    return asks
 
 
 def from_saved_run(path: Path, grounding: Grounding) -> Ask:
@@ -237,11 +211,11 @@ class Purse:
     def refusal(self, worst_usd: float) -> str | None:
         """Why the next call may not be made, or ``None`` if it may."""
         if self.calls >= self.max_calls:
-            return f"--max-calls {self.max_calls} have been made"
+            return f"the {self.max_calls} allowed have been made"
         if self.spent_usd + worst_usd > self.max_usd:
             return (
-                f"the next call could cost ${worst_usd:.5f}, which with the ${self.spent_usd:.5f} "
-                f"spent would pass --max-usd {self.max_usd}"
+                f"the next could cost ${worst_usd:.5f}, which with the ${self.spent_usd:.5f} "
+                f"spent would pass the ${self.max_usd} allowed"
             )
         return None
 
@@ -422,11 +396,11 @@ def keep(path: Path, record: dict[str, Any], answer: str) -> None:
 # --- The command ------------------------------------------------------------------------
 
 
-def folder_for(chosen: Path | None) -> Path:
+def folder_for(chosen: Path | None, kind: str = "answer-check") -> Path:
     """Where the files go, refusing any place git would let them be committed from."""
     if chosen is None:
         stamp = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H%M%SZ")
-        chosen = ROOT / "data" / "answer-check" / stamp
+        chosen = ROOT / "data" / kind / stamp
     folder = chosen.resolve()
     if folder.is_relative_to(ROOT) and not folder.is_relative_to(ROOT / "data"):
         raise CheckError(
@@ -454,17 +428,12 @@ def paid_sender(settings: Settings, purse: Purse) -> Sender:
 
 def main(arguments: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
-    parser.add_argument("--eval", nargs="+", default=[], metavar="SLUG", help="eval queries")
-    parser.add_argument(
-        "--run", nargs="+", default=[], type=Path, metavar="FILE", help="saved `--json` runs"
-    )
+    parser.add_argument("runs", nargs="+", type=Path, help="runs `scout ask --json` printed")
     parser.add_argument("--send", action="store_true", help="make the calls. This spends money")
     parser.add_argument("--max-calls", type=int, default=5, help="the most calls to make (5)")
     parser.add_argument("--max-usd", type=float, default=0.02, help="the most to spend (0.02)")
     parser.add_argument("--out", type=Path, help="where to write (data/answer-check/<time>)")
     chosen = parser.parse_args(arguments)
-    if not (chosen.eval or chosen.run):
-        parser.error("nothing to ask: give --eval, --run or both")
 
     settings = get_settings()
     purse = Purse(max_calls=chosen.max_calls, max_usd=chosen.max_usd)
@@ -475,12 +444,9 @@ def main(arguments: Sequence[str] | None = None) -> int:
         out = folder_for(chosen.out)
         say(f"writing to {out}")
         with open_services(settings, FakeBackend()) as services:
-            asks = [
-                *(from_saved_run(path, services.grounding) for path in chosen.run),
-                *from_eval_set(chosen.eval, services.grounding),
-            ]
+            asks = [from_saved_run(path, services.grounding) for path in chosen.runs]
             done = check(asks, services, out, sender)
-    except (RuntimeError, EvalSetError, UnknownModelError, psycopg.Error, OSError) as exc:
+    except (RuntimeError, UnknownModelError, psycopg.Error, OSError) as exc:
         # Each error Scout raises for a database, an index or a model that is not there
         # is one of these. Anything else is a bug, and shows its traceback.
         sys.stderr.write(f"the check failed: {type(exc).__name__}: {exc}\n")
