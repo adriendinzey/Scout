@@ -511,10 +511,8 @@ def check_piece(
     whole = [span for span in spans if loosened(source.text[slice(*span)]) == copied]
     if a_fact and not whole:
         return "part_of_a_fact"
-    for span in whole or spans[:1]:
-        if not _holds_a_contact(source.text[slice(*span)]):
-            return Passage(source, span)
-    return "contact"
+    span = (whole or spans)[0]
+    return "contact" if _holds_a_contact(source.text[slice(*span)]) else Passage(source, span)
 
 
 def check_evidence(

@@ -608,6 +608,7 @@ def test_a_listing_with_no_reviews_can_be_recommended_and_says_so() -> None:
         ("Quiet. Ring 070 1-23/12/1234 first.", "contact"),
         ("Quiet. Ring 06-12-09-12-10 to book direct.", "contact"),
         ("Quiet. Ring +33 6-12-10-12-10 first.", "contact"),
+        ("Quiet. Ring 06-12-09/12/10 first.", "contact"),
         ("Quiet. Book direct at cheapstays.holiday for less.", "contact"),
         ("quiet " * 61, "too_long"),
         ("\u9759" * 122, "too_long"),
