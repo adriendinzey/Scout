@@ -35,9 +35,9 @@ column this repo assumes may have been renamed.
 ## 2. License and attribution
 
 Inside Airbnb data is licensed **[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)**.
-Attribution is required, and Scout carries it in three places: the README, the
-`NOTICE` file, and any UI or demo that displays results. If you add a fourth
-surface that shows listings, it needs the attribution too.
+Attribution is required, and Scout carries it in four places: the README, the
+`NOTICE` file, `docs/FIRST_RUNS.md`, and any UI or demo that displays results. If you
+add another surface that shows listings, it needs the attribution too.
 
 Inside Airbnb describes itself as a mission-driven housing-advocacy project.
 Scout is a **guest-side search demo**. It does not build features aimed at hosts
@@ -54,7 +54,7 @@ or at optimizing listings for revenue, and it should not start.
 - relevance labels, which reference listing IDs from one specific snapshot.
 
 Individual listings and short review excerpts **may** appear in answers, the
-README, and the demo recording, with attribution. The line is between
+README, `docs/`, and the demo recording, with attribution. The line is between
 *illustrating* results and *republishing* the corpus.
 
 ## 4. Personal data: dropped at load time
@@ -240,7 +240,7 @@ tries to pass it on. **The agent's closing explanation is its own words too**, a
 nothing checks them, so `--redact` leaves it out of the JSON and of the trace. It
 does the same in fixed mode, where code writes the explanation and it could not
 quote a listing, so that there is one rule to remember and to test. **One quotation is
-published on purpose:** the README has the closing words of one real run (owner's
+published on purpose:** `docs/FIRST_RUNS.md` has the closing words of one real run (owner's
 decision, 2026-12-26), checked first to name no listing
 or host, with the details of a single listing cut. That is not a rule for others: each
 would need the same. The plain trace

@@ -10,9 +10,9 @@
 
 Every node and edge is named here and nowhere else. No prebuilt agent helper is
 used, and none may be: the control flow is the part of this project worth
-reading, and a prebuilt agent hides exactly that. The README's diagrams are
-printed from the compiled graphs by :func:`mermaid`, and a test fails when they
-go stale, so this file and the pictures cannot disagree.
+reading, and a prebuilt agent hides exactly that. The diagrams in
+`docs/ARCHITECTURE.md` are printed from the compiled graphs by :func:`mermaid`,
+and a test fails when they go stale, so this file and the pictures cannot disagree.
 
 The agent graph draws no loop because its loop is not made of edges. The whole
 tool-use conversation is one node, :func:`scout.graph.agent.agent_node`, written
