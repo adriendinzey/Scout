@@ -49,7 +49,15 @@ from scout.retrieval.search import BranchRun, Candidate, Lookups, RetrievalError
 from scout.tools import counts
 from scout.tools.counts import CountResult
 from scout.tools.search import MAX_SEARCH_LIMIT
-from tests.unit.tool_fakes import LOOKUPS, VOCABULARY, FakeListings, candidate, search_result
+from tests.unit.tool_fakes import (
+    LOOKUPS,
+    NO_ANSWER,
+    NO_TIME,
+    VOCABULARY,
+    FakeListings,
+    candidate,
+    search_result,
+)
 
 NAMES = LookupNames.from_grounding(VOCABULARY)
 SEMANTIC_QUERY = "a quiet place to work"
@@ -255,6 +263,8 @@ def recorded(final: FixedState) -> RunResult:
         stop_reason=final["stop_reason"] or "error",
         explanation=final["explanation"],
         unmet_filters=final["unmet_filters"],
+        answer=NO_ANSWER,
+        answer_times=NO_TIME,
         thin_threshold=5,
         usage=UsageAccumulator(),
         parse_ms=final["parse_ms"],

@@ -93,9 +93,32 @@ the trace are the part of this project worth showing, and a prebuilt agent hides
 exactly those. The same reasoning applies to the graph itself: an explicit
 `StateGraph` for each mode (`src/scout/graph/build.py`), with named nodes and
 visible edges. `scout graph --mermaid --mode agent` or `--mode fixed` prints its
-diagram from the compiled graph, and a test fails when the README's copy is not
+diagram from the compiled graph, and a test fails when the copies below are not
 that output. The agent's tool loop is not in its diagram, because it is code inside
-one node rather than edges between several.
+one node rather than edges between several. The README has a sketch of it, drawn by
+hand.
+
+<!-- Printed by `scout graph --mermaid --mode agent`. Do not edit by hand. -->
+```mermaid
+graph TD;
+	__start__ --> parse;
+	agent --> answer;
+	parse --> agent;
+	answer --> __end__;
+```
+
+Fixed mode's loop is made of edges, so its diagram shows it:
+
+<!-- Printed by `scout graph --mermaid --mode fixed`. Do not edit by hand. -->
+```mermaid
+graph TD;
+	__start__ --> parse;
+	check -.-> answer;
+	check -. &nbsp;relax&nbsp; .-> retrieve;
+	parse --> retrieve;
+	retrieve --> check;
+	answer --> __end__;
+```
 
 **A graph that does not end is an error.** LangGraph counts a step for each node a
 run visits, and stops at a limit of 10,007 by default. Scout sets its own: exactly
@@ -1080,6 +1103,27 @@ meet, and what the run took and cost. An illustrative run, with
 invented listings and figures:
 
 ```
+Answer:      I read your budget as up to £90 a night. Some searches went outside it. I found 5
+             listings. 1 meets every filter in your request.
+
+  1  Garden flat on a quiet street
+     £88 a night · whole place · Hackney · sleeps 2 · 1 bedroom · 4.95 from 19 reviews ·
+     minimum stay 2 nights
+     One guest called the street calm and slept with the windows open. It sleeps the two of you.
+       Guest, May 2026: “A calm street, and we slept with the windows open.”
+       Stored facts: Sleeps 2 guests.
+
+  2  Bright flat by the park
+     £97 a night · whole place · Hackney · sleeps 2 · 1 bedroom · 4.90 from 62 reviews ·
+     minimum stay 2 nights
+     It does not meet every filter in your request.
+     One guest could hear the main road in the morning, but found the bedroom at the back very
+     quiet.
+       Guest, May 2026: “You can hear the main road in the morning, but the bedroom is at the back
+       and very quiet.”
+
+How it was found
+
 Query:       quiet flat for two in Hackney under 90 a night, rated 4.8, with wifi
 Mode:        agent (Claude chooses each step)
 Parsed:      neighbourhoods=[Hackney], room_types=[Entire home/apt], max_price=£90,
@@ -1116,10 +1160,12 @@ Not met:     max_price=£90. The search loosened these, so some listings here ma
    5   0.640  Converted workshop, one bedroom
               £115/night · sleeps 2 · 1 bedroom · 5.00 from 4 reviews · Entire home/apt · Hackney
 
-Took:        9.8 s: parse 1.4 s, 4 tool calls 492 ms (1 of them a search), and the rest waiting for
-             the agent to choose
-Cost:        $0.00202 for 6 model calls: 1 to parse ($0.00013), 5 by the agent ($0.00189)
-Tokens:      6,120 input, 4,300 written to the cache, 21,800 read from the cache, 1,310 output
+Took:        14.1 s: parse 1.4 s, 4 tool calls 492 ms (1 of them a search), the answer 4.2 s
+             (ranking 15 ms, reviews 11 ms, the model 4.2 s), and the rest waiting for the agent to
+             choose
+Cost:        $0.00266 for 7 model calls: 1 to parse ($0.00013), 5 by the agent ($0.00189), 1 for the
+             answer ($0.00064)
+Tokens:      8,020 input, 4,300 written to the cache, 23,500 read from the cache, 2,170 output
 Startup:     5.8 s before that, loading the embedding model and connecting to the database
 ```
 
@@ -1326,6 +1372,31 @@ disagree on any key.
   "stop_reason": "finished",
   "explanation": "Found 20 listings in 1 search. Every filter was held as asked.",
   "unmet_filters": [],
+  "answer": {
+    "opening": ["I searched up to £150 a night.", "I found 20 listings."],
+    "recommendations": [
+      {
+        "candidate": 1,
+        "meets_request": true,
+        "price": "£147 a night",
+        "amenities_listed": [],
+        "amenities_not_listed": [],
+        "reason": "One guest found the street quiet at night, and it sleeps two.",
+        "quotes": [
+          {"passages": ["The street is so quiet at night."], "written": "2026-05-02"}
+        ],
+        "facts": ["Sleeps 2 guests."],
+        "reason_dropped": null,
+        "has_reviews": true
+      }
+    ],
+    "no_reasons": null,
+    "reasons_dropped": [],
+    "evidence_dropped": [],
+    "rank_ms": 15.2,
+    "reviews_ms": 11.4,
+    "write_ms": 4210.0
+  },
   "usage": {
     "calls": [
       {
@@ -1372,7 +1443,19 @@ if the agent finishes without calling a tool or a limit ends the run first.
 | `stop_reason` | Why the run ended: `finished`, `tool_budget`, `search_budget`, `cost_ceiling`, `timeout` or `error` (§ 2). `finished` does not mean that enough was found |
 | `explanation` | The run's closing words. In agent mode the agent's own, and `null` when a limit or an error ended the run first. In fixed mode written by code, and always there. Left out by `--redact` in both |
 | `unmet_filters` | The request's filters, by name, that some candidate may not meet, whatever the `stop_reason`. All of them when there are no candidates |
-| `redacted` | `false` here. With `--redact`, `true`, and the document is built from the allowlist `POSTABLE` in `src/scout/graph/trace.py`. Each candidate keeps only its rank (its position), distance and the fields a filter tests. Each tool call keeps its tool name, the arguments named in the filter vocabulary with their values as they ran, the numbers that came back, and the kind of any mistake. Coordinates, `explanation` and every attempt's and tool call's search text are left out (Parse's is kept as `parse.semantic_query`), as is any key, at any depth, that the allowlist does not name. A list item it cannot keep stays as `null`, so positions hold. It keeps the same `schema_version` and is that shape *minus* what was left out, so a consumer checks `redacted` before relying on a field |
+| `answer.opening` | Whole sentences written by code: how the budget was read, how many listings were found, how many are rooms when that may surprise, and how many meet every filter. When nothing was found, only that and the budget |
+| `answer.recommendations` | At most three, the best first. `[]` when nothing was found |
+| `answer.recommendations[].candidate` | Which listing: its place in `candidates`, from 1 |
+| `answer.recommendations[].meets_request` | Whether it meets every filter Parse set. `true` is not "everything asked for": see `parse.unsupported_constraints` |
+| `answer.recommendations[].price` | Written by code in the terms the guest asked in, with the total first when a length of stay was given |
+| `answer.recommendations[].amenities_listed`, `amenities_not_listed` | Every amenity the request asked for or hinted at, by whether the listing's own list has it |
+| `answer.recommendations[].reason` | The model's words, checked. `null` when it wrote none, or none that could stay. Left out by `--redact` |
+| `answer.recommendations[].quotes`, `facts` | What the reason rests on: sentences from the scrubbed reviews, one entry for each guest, and stored facts. `quotes` is left out by `--redact` |
+| `answer.recommendations[].reason_dropped` | Why the reason was thrown away, if one was: `blank`, `too_long`, `no_evidence`, `misquoted`, `price` or `contact` |
+| `answer.no_reasons` | Why code wrote the whole answer, or `null`: `cost_ceiling`, `no_time`, `timed_out`, `refused`, `cut_short`, `unreadable` or `call_failed` |
+| `answer.reasons_dropped`, `evidence_dropped` | Every reason and every piece of evidence thrown away, by kind, those for listings not recommended included. A reason about a listing that was not sent is an `unknown_listing`. Evidence is dropped as `no_such_document`, `another_listing`, `not_found`, `too_short`, `part_of_a_fact`, `contact` or `too_many` |
+| `answer.rank_ms`, `reviews_ms`, `write_ms` | How long the answer's three parts took. `write_ms` is `null` when the model was not asked |
+| `redacted` | `false` here. With `--redact`, `true`, and the document is built from the allowlist `POSTABLE` in `src/scout/graph/trace.py`. Each candidate keeps only its rank (its position), distance and the fields a filter tests. Each tool call keeps its tool name, the arguments named in the filter vocabulary with their values as they ran, the numbers that came back, and the kind of any mistake. Coordinates, `explanation`, each reason, what guests wrote, and every attempt's and tool call's search text are left out (Parse's is kept as `parse.semantic_query`), as is any key, at any depth, that the allowlist does not name. A list item it cannot keep stays as `null`, so positions hold. It keeps the same `schema_version` and is that shape *minus* what was left out, so a consumer checks `redacted` before relying on a field |
 | `usage` | Every priced call, then the totals. All counts come from the API response, never from an estimate, and `output_tokens` includes any thinking. A call's `model` is the one the API says served it. For an alias such as `claude-haiku-4-5` that is the dated snapshot. `claude-haiku-5-5` has no dated snapshot. The figures in the example show the shape of a call that read Parse's prefix from the cache, priced at Haiku 5.5's rates. They are not a recorded run. Costs are printed as Python floats, so small ones appear in exponent form |
 
 ##### One tool call

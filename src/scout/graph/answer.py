@@ -1,4 +1,4 @@
-"""The answer: up to three of the listings a run found, each with a reason it can back up.
+"""The Answer node: up to three of the listings a run found, each with a reason it can back up.
 
 Code decides everything but the reasons. It picks which listings the model may choose
 from, writes every price, puts the listings in their final order, and holds each reason
@@ -22,21 +22,31 @@ minimum stays are printed by code, so they are not among the facts. Titles are n
 either: they are the host's advertising, and text a host could use to steer it. Listings
 go by number, so no id leaves the process.
 
-Everything here is pure: no database, no model, no clock.
+**The last node of both graphs**, so the two modes differ in how they search and not in how
+they answer. :func:`answer_node` does the reads and the one call to the model, each inside
+its share of the answer's time (:mod:`scout.graph.limits`). Everything above it is pure.
+
+A read that fails, or takes too long, raises, as any database failure does: listings in no
+particular order must not look ranked, nor a listing look unreviewed. A call to the model
+that fails does not. The listings are there to be shown, and code can show them.
 """
 
 from __future__ import annotations
 
+import logging
 import re
+import time
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
-from typing import Any, Final
+from typing import Any, Final, TypedDict
 
+from langgraph.runtime import Runtime
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from scout.data.parsers import OTHER_PROPERTY_TYPE
-from scout.graph.evidence import REVIEWS_PER_LISTING, Evidence
+from scout.graph.evidence import REVIEWS_PER_LISTING, Evidence, fetch_evidence, rank_candidates
+from scout.graph.limits import ANSWER_READS_S, answer_call_s, out_of_time
 from scout.graph.parse import ROOM_TYPE_OF_HOME, ParseResult
 from scout.graph.passages import (
     Span,
@@ -50,15 +60,19 @@ from scout.graph.passages import (
 from scout.graph.prompts.answer import SYSTEM_PROMPT, document, request_message
 from scout.graph.state import (
     Answer,
+    AnswerTimes,
     EvidenceDropped,
     GuestQuote,
     NoReasons,
     ReasonDropped,
     Recommendation,
+    RunContext,
+    ScoutState,
     loosened_filters,
 )
 from scout.llm.backend import (
     Effort,
+    LlmApiError,
     LlmCutShortError,
     LlmError,
     LlmRefusalError,
@@ -69,10 +83,16 @@ from scout.llm.backend import (
     Message,
     takes_effort,
 )
+from scout.llm.pricing import rate_for
 from scout.retrieval.filters import Filters
 from scout.retrieval.ranking import RankedListing
-from scout.retrieval.search import Attempt, Candidate
+from scout.retrieval.search import Attempt, Candidate, RetrievalError
 from scout.tools.detail import ReviewExcerpt
+
+logger = logging.getLogger(__name__)
+
+#: The label this node's call is priced under.
+USAGE_LABEL: Final = "answer"
 
 #: The most listings the model may choose from, and the most it may recommend. Eight
 #: with three reviews each is a few thousand tokens, which costs under a tenth of a cent.
@@ -789,3 +809,109 @@ def _recommend(
         dropped=None if isinstance(reason, CheckedReason) else reason,
         has_reviews=bool(evidence.reviews),
     )
+
+
+# --- The node ------------------------------------------------------------------------
+
+
+class AnswerUpdate(TypedDict):
+    """What the node writes to the state, on every path that does not raise."""
+
+    answer: Answer
+    answer_times: AnswerTimes
+
+
+def answer_node(state: ScoutState, runtime: Runtime[RunContext]) -> AnswerUpdate:
+    """Rank what the run found, read its reviews, and say what to recommend and why.
+
+    Raises:
+        RetrievalError: if the listings could not be ranked or their reviews read, or
+            doing it took longer than :data:`~scout.graph.limits.ANSWER_READS_S`.
+        UnknownModelError: if ``settings.model_answer`` has no published rate. Raised
+            before the call, so nothing more is spent.
+    """
+    context = runtime.context
+    left_s = context.answer_clock()
+    parsed, attempts = state["parsed"], tuple(state.get("attempts", ()))
+    if not state["candidates"]:
+        times = AnswerTimes(rank_ms=0.0, reviews_ms=0.0, write_ms=None)
+        return {"answer": nothing_found(parsed, attempts), "answer_times": times}
+
+    reads_s = _at_most(ANSWER_READS_S, left_s)
+    source = context.services.retriever.with_deadline(reads_s)
+    started = time.perf_counter()
+    found = rank_candidates(state["candidates"], parsed, retriever=source)
+    _refuse_a_late_read(reads_s)
+    rank_ms = _elapsed_ms(started)
+    started = time.perf_counter()
+    considered = fetch_evidence(
+        shortlist(found, parsed.filters), source=source, amenities=wanted_amenities(parsed)
+    )
+    _refuse_a_late_read(reads_s)
+    reviews_ms = _elapsed_ms(started)
+
+    brief = Brief(
+        query=state["query"], parsed=parsed, attempts=attempts, found=found, considered=considered
+    )
+    started = time.perf_counter()
+    came_back = _ask_the_model(brief, context, left_s)
+    write_ms = None if came_back in ("cost_ceiling", "no_time") else _elapsed_ms(started)
+    if isinstance(came_back, LlmResponse):
+        answer = answer_from(brief, came_back)
+    else:
+        answer = answer_without_reasons(brief, came_back)
+    return {"answer": answer, "answer_times": AnswerTimes(rank_ms, reviews_ms, write_ms)}
+
+
+def _ask_the_model(
+    brief: Brief, context: RunContext, left_s: Callable[[], float]
+) -> LlmResponse | NoReasons:
+    """The model's reply, priced, or why there is none.
+
+    The cost ceiling is the whole query's, so a run that has reached it is not billed for
+    an answer as well. The call gets the time the answer has left and no more. A reply that
+    came back unusable was billed like any other and is priced too.
+    """
+    services, usage = context.services, context.usage
+    if usage.total_cost_usd >= services.settings.max_query_cost_usd:
+        return "cost_ceiling"
+    allowed_s = answer_call_s(left_s())
+    if allowed_s is None:
+        return "no_time"
+    model = services.settings.model_answer
+    rate_for(model)
+    request = replace(build_request(brief, model=model), timeout_s=allowed_s)
+    try:
+        response = services.backend.complete(request)
+    except (LlmResponseError, LlmApiError) as exc:
+        if isinstance(exc, LlmResponseError):
+            usage.record_failure(USAGE_LABEL, exc)
+        why = why_no_reasons(exc)
+        # Never the error's text: a refusal's quotes the conversation, reviews and all.
+        logger.warning("the answer has no reasons: %s (%s)", why, type(exc).__name__)
+        return why
+    usage.record(USAGE_LABEL, response)
+    return response
+
+
+def _at_most(limit_s: float, left_s: Callable[[], float]) -> Callable[[], float]:
+    """A clock that starts now with ``limit_s``, or with what ``left_s`` says if less."""
+    started = time.perf_counter()
+    return lambda: min(left_s(), limit_s - (time.perf_counter() - started))
+
+
+def _refuse_a_late_read(left_s: Callable[[], float]) -> None:
+    """Raise once the reads' time is up, however the last of them ended.
+
+    The database cancels a statement that outlasts it. This catches what it cannot, such
+    as embedding the request taking the time instead.
+    """
+    if out_of_time(left_s()):
+        raise RetrievalError(
+            f"ranking what was found and reading its reviews passed their limit of "
+            f"{ANSWER_READS_S:g} s, or the query ran out of time"
+        )
+
+
+def _elapsed_ms(since: float) -> float:
+    return (time.perf_counter() - since) * 1000.0

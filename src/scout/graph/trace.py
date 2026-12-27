@@ -1,6 +1,7 @@
-"""A finished run, rendered two ways: a trace to read, and a JSON shape to rely on.
+"""A finished run, rendered two ways: an answer and a trace to read, and JSON to rely on.
 
-The trace is a first-class output, not debug logging. It answers, at a glance,
+The answer comes first, because it is what the guest asked for (:func:`render_run`). The
+trace under it is a first-class output, not debug logging. It answers, at a glance,
 what was parsed, what could not be expressed, every step the search took and what
 each one changed from the request, why it stopped, and what it all cost in time
 and money. It also says so whenever a result is weaker than it looks: a filter
@@ -37,6 +38,7 @@ from scout.config import SearchMode
 from scout.graph.parse import ROOM_TYPE_OF_HOME, Grounding
 from scout.graph.state import (
     Answer,
+    AnswerTimes,
     NoReasons,
     Recommendation,
     RunResult,
@@ -142,6 +144,25 @@ _WHO_CHOOSES: Final[Mapping[SearchMode, str]] = {
     "agent": "agent (Claude chooses each step)",
     "fixed": "fixed (hardcoded rules choose each step)",
 }
+
+
+def render_run(
+    run: RunResult,
+    names: LookupNames,
+    *,
+    startup_ms: float | None = None,
+    redact: bool = False,
+) -> str:
+    """What `scout ask` prints: the answer, and then the trace of how it was reached."""
+    return "\n".join(
+        [
+            render_answer(run.answer, redact=redact),
+            "",
+            "How it was found",
+            "",
+            render_trace(run, names, startup_ms=startup_ms, redact=redact),
+        ]
+    )
 
 
 def render_trace(
@@ -834,7 +855,7 @@ def _joined(details: list[str], indent: str) -> list[str]:
 
 
 def _render_totals(run: RunResult) -> list[str]:
-    """What the run took and cost, with Parse's share apart from the agent's."""
+    """What the run took and cost, with Parse's share, the agent's and the answer's apart."""
     calls, searches = len(run.tool_calls), len(run.attempts)
     tools_ms = sum(call.latency_ms for call in run.tool_calls)
     took = (
@@ -842,13 +863,17 @@ def _render_totals(run: RunResult) -> list[str]:
         f"{_plural(calls, 'tool call')} {_duration(tools_ms)} "
         f"({searches} of them {'a search' if searches == 1 else 'searches'})"
     )
+    took += f", the answer {_describe_answer_times(run.answer_times)}"
     if run.mode == "agent":
         took += ", and the rest waiting for the agent to choose"
     if run.stop_reason == "timeout":
         took += f"{', or' if run.mode == 'agent' else ', and the rest'} on a call that was cut off"
     # A call to the model that timed out may have been billed, and never came back
     # to be priced.
-    at_least = "at least " if run.mode == "agent" and run.stop_reason == "timeout" else ""
+    unpriced = run.answer.no_reasons == "timed_out" or (
+        run.mode == "agent" and run.stop_reason == "timeout"
+    )
+    at_least = "at least " if unpriced else ""
     usage = run.usage.total_usage
     tokens = [f"{usage.input_tokens:,} input"]
     if usage.cache_write_tokens:
@@ -863,9 +888,17 @@ def _render_totals(run: RunResult) -> list[str]:
     ]
 
 
+def _describe_answer_times(times: AnswerTimes) -> str:
+    parts = [f"ranking {_duration(times.rank_ms)}", f"reviews {_duration(times.reviews_ms)}"]
+    if times.write_ms is not None:
+        parts.append(f"the model {_duration(times.write_ms)}")
+    return f"{_duration(times.total_ms)} ({', '.join(parts)})"
+
+
 def _who_called(label: str) -> str:
     """The part of a run behind a label its calls are priced under."""
-    return {"parse": "to parse", "agent": "by the agent"}.get(label, f"for {label}")
+    parts = {"parse": "to parse", "agent": "by the agent", "answer": "for the answer"}
+    return parts.get(label, f"for {label}")
 
 
 def describe_spend(usage: UsageAccumulator) -> str:
@@ -1015,6 +1048,7 @@ def run_to_json(run: RunResult, names: LookupNames) -> dict[str, Any]:
         "stop_reason": run.stop_reason,
         "explanation": run.explanation,
         "unmet_filters": list(run.unmet_filters),
+        "answer": _answer_to_json(run),
         "usage": _usage_to_json(run),
         "elapsed_ms": run.elapsed_ms,
     }
@@ -1097,6 +1131,39 @@ def _tool_call_to_json(call: ToolCall) -> dict[str, Any]:
         "latency_ms": call.latency_ms,
         "repeated": call.repeated,
         "turn": call.turn,
+    }
+
+
+def _answer_to_json(run: RunResult) -> dict[str, Any]:
+    """The answer, its listings named by their place in ``candidates``, from 1."""
+    answer, times = run.answer, run.answer_times
+    places = {candidate.id: place for place, candidate in enumerate(run.candidates, start=1)}
+    return {
+        "opening": list(answer.opening),
+        "recommendations": [
+            {
+                "candidate": places[item.listing.candidate.id],
+                "meets_request": item.listing.meets_request,
+                "price": item.price,
+                "amenities_listed": list(item.listed),
+                "amenities_not_listed": list(item.not_listed),
+                "reason": item.reason,
+                "quotes": [
+                    {"passages": list(quote.passages), "written": quote.written.isoformat()}
+                    for quote in item.quotes
+                ],
+                "facts": list(item.facts),
+                "reason_dropped": item.dropped,
+                "has_reviews": item.has_reviews,
+            }
+            for item in answer.recommendations
+        ],
+        "no_reasons": answer.no_reasons,
+        "reasons_dropped": list(answer.dropped),
+        "evidence_dropped": list(answer.evidence_dropped),
+        "rank_ms": times.rank_ms,
+        "reviews_ms": times.reviews_ms,
+        "write_ms": times.write_ms,
     }
 
 
@@ -1291,6 +1358,31 @@ POSTABLE: Final[Mapping[str, Spec]] = {
     # out: the agent writes it after reading listing titles. The fixed path's is
     # written by code, and goes with it, so that one rule covers both modes.
     "unmet_filters": SCALARS,
+    # What code wrote: which candidate by its place in the list, its price as already
+    # given with the candidate, amenities by the vocabulary's names, facts any filter can
+    # test, and the kinds of anything thrown away. Not a reason, which the model writes
+    # after reading reviews, and not a guest's words or the date they were written.
+    "answer": {
+        "opening": SCALARS,
+        "recommendations": Each(
+            {
+                "candidate": SCALAR,
+                "meets_request": SCALAR,
+                "price": SCALAR,
+                "amenities_listed": SCALARS,
+                "amenities_not_listed": SCALARS,
+                "facts": SCALARS,
+                "reason_dropped": SCALAR,
+                "has_reviews": SCALAR,
+            }
+        ),
+        "no_reasons": SCALAR,
+        "reasons_dropped": SCALARS,
+        "evidence_dropped": SCALARS,
+        "rank_ms": SCALAR,
+        "reviews_ms": SCALAR,
+        "write_ms": SCALAR,
+    },
     "usage": {
         "calls": Each(
             {

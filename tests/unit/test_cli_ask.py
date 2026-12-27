@@ -54,7 +54,7 @@ from scout.llm.fake_backend import (
     tool_use_turn,
 )
 from scout.retrieval.search import RetrievalError, SearchResult
-from tests.unit.tool_fakes import VOCABULARY, FakeListings, candidate
+from tests.unit.tool_fakes import VOCABULARY, FakeListings, answer_turn, candidate
 
 REAL_BACKEND = Settings(  # type: ignore[call-arg]
     _env_file=None, llm_backend="anthropic", anthropic_api_key="sk-test-not-a-real-key"
@@ -69,7 +69,7 @@ PARSE_BODY = {
 
 CLOSING = "I searched Hackney up to £150 and changed nothing."
 
-#: Parse, one search, and the agent's closing words: the shortest whole agent run.
+#: Parse, one search, the agent's closing words and the answer: the shortest whole agent run.
 AGENT_RUN: tuple[FakeTurn, ...] = (
     json_turn(PARSE_BODY),
     tool_use_turn(
@@ -77,19 +77,24 @@ AGENT_RUN: tuple[FakeTurn, ...] = (
         {"neighbourhoods": ["Hackney"], "max_price": 150, "semantic_query": "quiet flat"},
     ),
     text_turn(CLOSING),
+    answer_turn(),
 )
+#: And in fixed mode, which asks the model for nothing in between.
+FIXED_RUN: tuple[FakeTurn, ...] = (json_turn(PARSE_BODY), answer_turn())
 
 TIMED_OUT = error_turn(LlmTimeoutError("no answer in 30 s"))
 
 runner = CliRunner()
 
 
-def listings(rows: int = 2, error: Exception | None = None, counts: int = 0) -> FakeListings:
-    """What every search returns, or raises, and ``counts`` counts of 9."""
+def listings(
+    rows: int = 2, error: Exception | None = None, counts: int | None = None
+) -> FakeListings:
+    """What every search returns, or raises, and what every count comes to."""
     return FakeListings(
         search_candidates=[candidate(i) for i in range(1, rows + 1)],
         search_error=error,
-        reads=[[(9,)] for _ in range(counts)],
+        count=counts,
     )
 
 
@@ -175,17 +180,17 @@ def test_by_default_the_agent_runs(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "2 by the agent" in result.stdout
 
 
-def test_mode_fixed_runs_the_baseline_and_calls_the_model_only_to_parse(
+def test_mode_fixed_runs_the_baseline_and_calls_the_model_only_to_parse_and_answer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    install(monkeypatch, turns=(json_turn(PARSE_BODY),), searcher=listings(counts=20))
+    install(monkeypatch, turns=FIXED_RUN, searcher=listings(counts=9))
 
     result = ask(QUERY, "--mode", "fixed")
 
     assert result.exit_code == 0, result.output
     assert "Mode:        fixed" in result.stdout
     assert "count_matches" in result.stdout
-    assert "for 1 model call, to parse" in result.stdout
+    assert "for 2 model calls: 1 to parse ($0.00002), 1 for the answer" in result.stdout
 
 
 @pytest.mark.parametrize(
@@ -205,6 +210,7 @@ def test_the_setting_chooses_the_mode_and_the_flag_overrides_it(
     install(
         monkeypatch,
         settings=configured(mode=configured_mode),
+        turns=AGENT_RUN if ran == "agent" else FIXED_RUN,
         searcher=listings(rows=5),
     )
 
@@ -222,7 +228,7 @@ def test_no_relax_searches_once_and_loosens_nothing(
     install(
         monkeypatch,
         settings=configured(mode="agent" if flags else "fixed"),
-        turns=(json_turn(PARSE_BODY),),
+        turns=FIXED_RUN,
         searcher=found,
     )
 
@@ -230,7 +236,7 @@ def test_no_relax_searches_once_and_loosens_nothing(
 
     assert result.exit_code == 0, result.output
     assert len(found.searches) == 1
-    assert found.transactions == [], "nothing was counted"
+    assert "count_matches" not in result.stdout
     assert "loosening filters was turned off (search_budget)" in result.stdout
 
 
@@ -278,7 +284,7 @@ def test_redact_leaves_listing_names_out_of_the_trace(monkeypatch: pytest.Monkey
 
     assert result.exit_code == 0, result.output
     assert "Listing " not in result.stdout
-    assert result.stdout.count("(name removed)") == 2
+    assert result.stdout.count("(name removed)") == 3, "one recommended, and both found"
     assert "Parsed:" in result.stdout
 
 
@@ -288,8 +294,9 @@ def test_redact_leaves_the_closing_explanation_out_in_both_modes(
     monkeypatch: pytest.MonkeyPatch, mode: str, flags: tuple[str, ...]
 ) -> None:
     """The agent has read listing titles by then. The fixed path's goes too, for one rule."""
-    quoting = (*AGENT_RUN[:-1], text_turn("Sarah's cosy flat is the best of them."))
-    install(monkeypatch, turns=quoting, searcher=listings(rows=5))
+    quoting = text_turn("Sarah's cosy flat is the best of them.")
+    turns = (*AGENT_RUN[:-2], quoting, answer_turn()) if mode == "agent" else FIXED_RUN
+    install(monkeypatch, turns=turns, searcher=listings(rows=5))
 
     result = ask(QUERY, "--mode", mode, "--redact", *flags)
 
@@ -414,8 +421,16 @@ def test_the_fake_backend_is_refused_before_the_encoder_loads(
 @pytest.mark.parametrize(
     ("flags", "said", "unsaid"),
     [
-        ((), "up to 11 more as the agent searches. The agent stops once the query has cost", ""),
-        (("--mode", "fixed"), "one paid call to Claude to parse it (2 if", "agent"),
+        (
+            (),
+            "up to 11 more as the agent searches, and one to write the answer. No call is made",
+            "",
+        ),
+        (
+            ("--mode", "fixed"),
+            "first answer is rejected), and one more to write the answer",
+            "agent",
+        ),
     ],
 )
 def test_whoever_turns_the_real_backend_on_is_told_what_a_query_can_cost(
@@ -652,7 +667,7 @@ def test_a_dated_snapshot_in_the_response_is_priced(monkeypatch: pytest.MonkeyPa
 
     assert result.exit_code == 0, result.output
     calls = json.loads(result.stdout)["usage"]["calls"]
-    assert [call["label"] for call in calls] == ["parse", "agent", "agent"]
+    assert [call["label"] for call in calls] == ["parse", "agent", "agent", "answer"]
     for call in calls:
         assert call["model"] == "claude-haiku-4-5-20251001"
         assert call["cost_usd"] > 0
@@ -904,7 +919,7 @@ def _raise_planted(*args: object, **kwargs: object) -> NoReturn:
     [
         ("get_settings", (), "reading the settings"),
         ("build_backend", (), "checking the configuration"),
-        ("render_trace", (), "printing the output"),
+        ("render_run", (), "printing the output"),
         ("run_to_json", ("--json",), "printing the output"),
         ("redact_for_posting", ("--json",), "printing the output"),
     ],
@@ -928,14 +943,14 @@ def test_redact_withholds_logs_and_warnings_from_the_output_phase(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     install(monkeypatch)
-    real_render = cli.render_trace
+    real_render = cli.render_run
 
     def noisy_render(*args: Any, **kwargs: Any) -> str:
         logging.getLogger("scout.graph.trace").warning("rendering %s", PLANTED_TITLE)
         warnings.warn(f"odd title {PLANTED_TITLE}", stacklevel=1)
         return real_render(*args, **kwargs)
 
-    monkeypatch.setattr(cli, "render_trace", noisy_render)
+    monkeypatch.setattr(cli, "render_run", noisy_render)
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
@@ -951,7 +966,7 @@ def test_a_failure_after_a_paid_run_still_says_what_it_cost(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     install(monkeypatch)
-    monkeypatch.setattr(cli, "render_trace", _raise_planted)
+    monkeypatch.setattr(cli, "render_run", _raise_planted)
 
     result = ask(QUERY, "--redact")
 
@@ -964,14 +979,14 @@ def test_a_paid_run_that_cannot_be_printed_says_what_it_cost_and_still_shows_the
     monkeypatch: pytest.MonkeyPatch, flags: tuple[str, ...]
 ) -> None:
     install(monkeypatch)
-    monkeypatch.setattr(cli, "run_to_json" if flags else "render_trace", _raise_planted)
+    monkeypatch.setattr(cli, "run_to_json" if flags else "render_run", _raise_planted)
 
     result = ask(QUERY, *flags)
 
     assert result.exit_code == 1
     assert isinstance(result.exception, ValueError)
     assert "failed while printing the output; spent before failing: $0." in result.stderr
-    assert "for 3 model calls" in result.stderr
+    assert "for 4 model calls" in result.stderr
 
 
 class _Haunted:
@@ -985,7 +1000,7 @@ def test_redact_withholds_background_and_ignored_exception_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     install(monkeypatch)
-    real_render = cli.render_trace
+    real_render = cli.render_run
 
     def render_with_side_failures(*args: Any, **kwargs: Any) -> str:
         worker = threading.Thread(target=_raise_planted)
@@ -998,7 +1013,7 @@ def test_redact_withholds_background_and_ignored_exception_text(
         del haunted
         return real_render(*args, **kwargs)
 
-    monkeypatch.setattr(cli, "render_trace", render_with_side_failures)
+    monkeypatch.setattr(cli, "render_run", render_with_side_failures)
     # Sentinels, not whatever is installed now: pytest installs its own hooks
     # for the session, and comparing against those could not tell a hook this
     # command failed to restore from one an earlier test left behind.
@@ -1039,13 +1054,13 @@ def test_redact_withholds_a_log_level_above_critical(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     install(monkeypatch)
-    real_render = cli.render_trace
+    real_render = cli.render_run
 
     def shouting_render(*args: Any, **kwargs: Any) -> str:
         logging.getLogger("scout.graph.trace").log(logging.CRITICAL + 10, "%s", PLANTED_TITLE)
         return real_render(*args, **kwargs)
 
-    monkeypatch.setattr(cli, "render_trace", shouting_render)
+    monkeypatch.setattr(cli, "render_run", shouting_render)
 
     result = ask(QUERY, "--redact")
 
@@ -1080,7 +1095,7 @@ def test_redact_does_not_turn_an_interrupt_into_a_failure(
     def interrupted(*args: Any, **kwargs: Any) -> NoReturn:
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(cli, "render_trace", interrupted)
+    monkeypatch.setattr(cli, "render_run", interrupted)
 
     result = ask(QUERY, "--redact")
 

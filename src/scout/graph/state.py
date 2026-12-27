@@ -275,6 +275,26 @@ class Answer:
     evidence_dropped: tuple[EvidenceDropped, ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class AnswerTimes:
+    """How long each part of the answer took, in milliseconds.
+
+    What its time limits have to be set from, once enough runs have been measured. The
+    first two include the wait for a connection.
+    """
+
+    #: Measuring and ordering what was found.
+    rank_ms: float
+    #: Reading the reviews of the few considered, and their amenities if any were asked for.
+    reviews_ms: float
+    #: The model call. ``None`` when none was made.
+    write_ms: float | None
+
+    @property
+    def total_ms(self) -> float:
+        return self.rank_ms + self.reviews_ms + (self.write_ms or 0.0)
+
+
 class ScoutState(TypedDict, total=False):
     """One run of the graph. Only ``query`` is supplied; the nodes write the rest.
 
@@ -310,6 +330,9 @@ class ScoutState(TypedDict, total=False):
     #: :func:`unmet_filters`. Worked out by code, so it is there however the run
     #: ended and whatever the agent said.
     unmet_filters: tuple[str, ...]
+    #: What the guest is told, written by the last node of either graph.
+    answer: Answer
+    answer_times: AnswerTimes
 
 
 @dataclass(frozen=True)
@@ -413,6 +436,9 @@ class RunResult:
     #: See :attr:`ScoutState.explanation`. Not safe to post.
     explanation: str | None
     unmet_filters: tuple[str, ...]
+    #: Not safe to post as it is. See :class:`Answer`.
+    answer: Answer
+    answer_times: AnswerTimes
     #: How few listings counted as thin, as the run was configured. What tells a
     #: fixed run that ``finished`` with enough from one that had to stop short.
     thin_threshold: int
