@@ -873,7 +873,6 @@ def answer_node(state: ScoutState, runtime: Runtime[RunContext]) -> AnswerUpdate
     source = context.services.retriever.with_deadline(reads_s)
     started = time.perf_counter()
     found = rank_candidates(state["candidates"], parsed, retriever=source)
-    _refuse_a_late_read(reads_s)
     rank_ms = _elapsed_ms(started)
     started = time.perf_counter()
     considered = fetch_evidence(
