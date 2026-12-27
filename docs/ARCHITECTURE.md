@@ -514,7 +514,7 @@ and a reason with none left goes with it.
 The API has a citations feature that does the looking up itself, and it was tried first.
 In five real answers, four of twelve reasons came back citing nothing, and three had the
 cited sentences pasted onto the end. It also cannot be combined with a response schema.
-With one, evidence is a field the model has to fill, and in 22 real answers since then every
+With one, evidence is a field the model has to fill, and in 27 real answers since then every
 passage was found. **What neither can show is that the evidence supports the
 reason.** Five of the 24 reasons in the first ten whole runs held a false statement, with
 real evidence under every one. It is printed so that the reader can judge.
@@ -532,10 +532,11 @@ two, so a reason in which "another guest" or several are said to have written so
 few reviews behind it, is dropped. A count worded some other way gets through.
 
 Asked for the same ten answers again, the model gave 27 reasons, and Claude found none false
-when it checked each against the documents. **That shows the fixes work on the requests they
-were made for, and nothing about others** ([the results side by
-side](STATUS.md#what-the-answers-have-been-like)). Two reasons still said more than their
-evidence did.
+when it checked each against the documents. That shows the fixes work on the requests they
+were made for. **On five new requests, 1 of 15 reasons was false**: a guest's slip in the middle
+of praise was passed on as a drawback, over a real quotation. Others left out something that
+mattered, or gave one side of a review. Code cannot see any of that ([all three rounds side by
+side](STATUS.md#what-the-answers-have-been-like)).
 
 **The model thinks before it writes, at `low` effort**, and may use 3,000 tokens for both.
 Turned off on the same ten, it answered in 2 to 4 seconds in place of 7 to 11 and for half

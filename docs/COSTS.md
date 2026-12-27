@@ -13,6 +13,15 @@ Four measures keep that cost down, and three of them are already implemented:
 
 Parse, the agent and the answer default to Claude Haiku 5.5, at $0.10 per million input tokens and $0.50 per million output tokens (prices checked 2026-12-01). A call whose prompt is over 100,000 tokens is billed at five times those rates, and Scout prices it that way, though Parse's prompt is about 5% of that length. Haiku 5.5 thinks before it answers unless it is told not to, and its thinking is billed as output, so Parse asks it for `low` effort. So does the answer, though most of its reply is thinking at that level too. The agent, which has to reason about what to loosen, asks for `medium`.
 
-Parse's five real searches cost $0.0011 in total. The prompt and the answer have grown since, and one parse on 2026-12-24 that read nothing from the cache cost $0.0009. The agent's two real queries cost $0.00329 and $0.00296, Parse included. Those two were before the answer was added. Ten whole queries on 2026-12-26, answer included, cost $0.0268 in all: $0.0014 to $0.0041 each. Nine of those ten made an answer call, at $0.0012 on average; the tenth found nothing. **An answer now costs about $0.0017**, because it is sent more and may think for longer: nine calls on the same runs cost $0.0149, for 1,555 to 2,713 tokens of output each. With thinking turned off the same nine cost $0.0077, and were less reliable, so it stays on. No whole query has been run since, and by those figures one would come to about $0.0033. `scout ask` prints the cost of every run, with the shares of Parse, the agent and the answer apart. The real figure for each mode comes from the evaluation run.
+Parse's five real searches cost $0.0011 in total. The prompt and the answer have grown since, and one parse on 2026-12-24 that read nothing from the cache cost $0.0009. The agent's two real queries cost $0.00329 and $0.00296, Parse included. Those two were before the answer was added. The first ten whole queries with an answer, on 2026-12-26, cost $0.0268 in all. Nine of those ten made an answer call, at $0.0012 on average; the tenth found nothing. **An answer now costs about $0.0017**, because it is sent more and may think for longer: nine calls on the same runs cost $0.0149, for 1,555 to 2,713 tokens of output each. With thinking turned off the same nine cost $0.0077, and were less reliable, so it stays on. `scout ask` prints the cost of every run, with the shares of Parse, the agent and the answer apart. The real figure for each mode comes from the evaluation run.
+
+What a whole agent query has cost and taken, answer included, on the London index on 2026-12-26. The two rounds asked different requests, so the difference between them is not only the version.
+
+| Version | Runs | Cost of a query | Time of a query | Of that, the answer's call |
+|---|---|---|---|---|
+| `abf55b9`, the first with an answer | 10, one of which found nothing | $0.0027 on average, $0.0014 to $0.0041 | 10 to 26 s | $0.0012 on average, 5 to 12 s |
+| `14ba6bb`, after the fixes | 5 | $0.0038 on average, $0.0031 to $0.0053 | 19 to 23 s | $0.0018 on average, 8 to 11 s |
+
+The versions are commits of the pull request that added the answer.
 
 Scout needs Claude API credits.

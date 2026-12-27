@@ -5,6 +5,8 @@
 # close to, one of the ten (whole_runs.txt), a query of the eval set
 # (eval/queries/queries.toml) or an example in a prompt.
 #
+# They were answered that day, and nothing was changed because of the answers.
+#
 # In order: two appliances that no filter has; a need a review can contradict, with one
 # price for the stay; French; a group with an evening in mind; asks nobody can check.
 
