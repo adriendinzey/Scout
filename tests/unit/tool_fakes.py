@@ -28,7 +28,7 @@ from scout.retrieval.search import (
     SearchResult,
 )
 from scout.tools import ToolContext, ToolOutcome, ToolServices, call_tool
-from scout.tools.detail import _LISTING_COLUMNS, _NEWEST_REVIEWS, _STORED_REVIEWS
+from scout.tools.detail import _LISTING, _LISTING_COLUMNS, _NEWEST_REVIEWS, _STORED_REVIEWS
 
 # Insertion order deliberately not sorted, so anything that relied on it
 # rather than sorting would render differently from London's real tables.
@@ -139,6 +139,8 @@ class FakeConnection:
             # What a test that has not said finds in a listing's reviews: none. The answer
             # reads them at the end of every run, whatever the run is there to test.
             return FakeCursor([(0,)] if statement == _STORED_REVIEWS else [])
+        if not self._results and statement == _LISTING:
+            return FakeCursor([stored_listing(amenities=[])])  # Nor any amenities.
         if not self._results and self._count is not None:
             return FakeCursor([(self._count,)])
         result = self._results.pop(0)

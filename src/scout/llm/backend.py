@@ -158,8 +158,20 @@ class LlmCutShortError(LlmResponseError):
     """The model stopped before it had finished: out of room, most often.
 
     Its own type because it says something the others do not. The answer was on its
-    way, and more room or less thinking would have let it arrive.
+    way, and more room or less thinking would have let it arrive. ``raw_output`` is the
+    part of a schema-constrained reply that did: never valid JSON by itself.
     """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        raw_output: str = "",
+        model: str | None = None,
+        usage: Usage | None = None,
+    ) -> None:
+        super().__init__(message, model=model, usage=usage)
+        self.raw_output = raw_output
 
 
 class LlmRefusalError(LlmResponseError):
@@ -325,6 +337,9 @@ class LlmRequest:
     # `None` sends no effort at all, so the model runs at its own default and a
     # model without effort levels is not sent a field it would reject.
     effort: Effort | None = None
+    # `False` turns thinking off, on a model that would think by itself. Sent only
+    # then. An effort level above `high` cannot go with it.
+    thinking: bool = True
     # About the longest the whole call may take, retries and the waits between
     # them included; `None` leaves it to the client's own ceiling. Not part of
     # what the model is sent, so it may change from one turn to the next without
@@ -427,7 +442,9 @@ class LlmBackend(Protocol):
 
 
 def check_effort(request: LlmRequest) -> None:
-    """Refuse, before the call, an effort level for a model not listed as taking one.
+    """Refuse, before the call, an effort level the API would answer with a 400.
+
+    One for a model not listed as taking any, or one too high for thinking to be off.
 
     Shared by both backends, so the boundary enforces :data:`EFFORT_MODELS`
     rather than trusting each node to have asked :func:`takes_effort`. The API
@@ -438,6 +455,11 @@ def check_effort(request: LlmRequest) -> None:
         raise LlmApiError(
             f"{request.model} is not listed as taking an effort level, and the request "
             f"set {request.effort!r}; send none, or add the model to EFFORT_MODELS",
+            retryable=False,
+        )
+    if not request.thinking and request.effort in ("xhigh", "max"):
+        raise LlmApiError(
+            f"thinking cannot be off at effort {request.effort!r}; the API refuses it above 'high'",
             retryable=False,
         )
 
@@ -500,13 +522,16 @@ _CUT_SHORT_REMEDY: Mapping[str, str] = {
 }
 
 
-def _cut_short(stop_reason: str, when: str, model: str, usage: Usage) -> LlmCutShortError:
+def _cut_short(
+    stop_reason: str, when: str, model: str, usage: Usage, raw_output: str = ""
+) -> LlmCutShortError:
     """The error for a turn that stopped for a reason other than finishing."""
     remedy = _CUT_SHORT_REMEDY.get(
         stop_reason, "Scout does not continue a turn that stopped this way here"
     )
     return LlmCutShortError(
         f"the model stopped with {stop_reason!r} {when}; {remedy}",
+        raw_output=raw_output,
         model=model,
         usage=usage,
     )
@@ -529,7 +554,7 @@ def structured_output(
     """
     if stop_reason not in FINISHED_STOP_REASONS:
         raise _cut_short(
-            stop_reason, "before finishing a schema-constrained response", model, usage
+            stop_reason, "before finishing a schema-constrained response", model, usage, text
         )
     return decode_json_output(text, model=model, usage=usage)
 

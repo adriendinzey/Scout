@@ -10,7 +10,7 @@ Scout turns a request into filters, then lets Claude choose its own next step ov
 
 Python 3.12 · LangGraph · Claude · PostgreSQL · vector search with [Brindle](https://github.com/adriendinzey/Brindle) and pgvector
 
-> **Where it stands, 26 December 2026.** The agent runs end to end on real data and finishes with a written answer. **How good its results and answers are has not been measured:** it has run twice on the real model, before it wrote answers. Built with AI assistance (Claude Code). [Everything that works, and the test or run behind it](docs/STATUS.md).
+> **Where it stands, 26 December 2026.** The agent runs end to end on real data and finishes with a written answer. **How good its results and answers are has not been measured:** in ten runs on the real model, 5 of the 24 reasons it gave held a false statement, and the fixes are untried. Built with AI assistance (Claude Code). [Everything that works, and the test or run behind it](docs/STATUS.md).
 
 ## What a run looks like
 
@@ -91,10 +91,9 @@ All but the last row are recorded runs on one machine, on the London snapshot of
 |---|---|
 | Loaded and searchable | 92,633 listings, with 291,004 reviews to read |
 | Index search, connection already warm | 4.3 ms median, 10.6 ms p95 (200 searches) |
-| Index search, first on a connection | 156 ms median, 210 ms p95 (40 searches). This is the index alone: in the three real runs the first search took 317 to 869 ms in all |
-| One agent search | $0.0030 and $0.0033, in 10 and 13 s (two runs) |
-| One `--mode fixed` search | $0.0002 in 2 s (one run, with its prompt already cached) |
-| Writing the answer, on top | $0.0008 on average, in 4 to 7 s (five calls) |
+| Index search, first on a connection | 156 ms median, 210 ms p95 (40 searches). This is the index alone: in the first three real runs the first search took 317 to 869 ms in all |
+| One agent query, answer included | $0.0027 on average, $0.0041 at most, in 10 to 26 s (ten runs) |
+| One `--mode fixed` search, without an answer | $0.0002 in 2 s (one run, with its prompt already cached) |
 | Startup before any query | 5 to 7 s, to load the embedding model |
 | Turning requests into filters | Every filter right on all 21 recorded requests, in the fifth recording. The prompt was not corrected on 8 of them. Two miss on the words to rank by. They use a small made-up vocabulary, not London's |
 

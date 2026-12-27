@@ -1,0 +1,15 @@
+# The second round of requests for `scripts/whole_runs.py`, one a line.
+#
+# Claude wrote them on 2026-12-26, after the first ten had been answered and the prompt
+# changed because of those answers, and before any of these had been run. None is, or is
+# close to, one of the ten (whole_runs.txt), a query of the eval set
+# (eval/queries/queries.toml) or an example in a prompt.
+#
+# In order: two appliances that no filter has; a need a review can contradict, with one
+# price for the stay; French; a group with an evening in mind; asks nobody can check.
+
+My daughter bakes for a living and won't take a week off, so we need a proper oven and a dishwasher. Greenwich, three of us, seven nights, £1,050 in total
+I work nights and sleep all day, so dark curtains and no noise before mid afternoon. Redbridge or Newham, one person, six nights, £420 altogether
+On cherche un appartement à Camden pour quatre, avec une baignoire pour les petits et un ascenseur, 210 livres la nuit au plus
+Six of us from a book club want one long table to sit round and somewhere outside to finish the wine, Hammersmith and Fulham, one Saturday night, £380
+Somewhere in Barnet where milk and meat dishes can be kept apart, two sinks if there is such a thing, for two adults and a baby, five nights, £140 a night

@@ -16,10 +16,11 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final, Protocol
 
+from scout.data.amenities import ordinary_amenities
 from scout.graph.parse import ParseResult
 from scout.retrieval.filters import Filters
 from scout.retrieval.ranking import RankedListing, rank_listings
-from scout.retrieval.search import Candidate, Measurement, RetrievalError
+from scout.retrieval.search import Candidate, Lookups, Measurement, RetrievalError
 from scout.tools.base import ListingSource
 from scout.tools.detail import ReviewExcerpt, fetch_listing, fetch_reviews
 
@@ -51,6 +52,9 @@ class Evidence:
     #: Those of the amenities asked about that the listing's own list holds, by the
     #: name that was asked. Never the host's spelling, which can be free text.
     amenities: tuple[str, ...] = ()
+    #: The rest of its list, as far as :func:`~scout.data.amenities.ordinary_amenities`
+    #: has a name for it. What an answer can be told about an ask no filter expresses.
+    ordinary: tuple[str, ...] = ()
 
 
 def rank_candidates(
@@ -83,20 +87,26 @@ def fetch_evidence(
     """The newest reviews of each listing, at most `REVIEWS_PER_LISTING`, in the order given.
 
     Reads each listing's reviews in turn, so pass the few an answer will
-    consider rather than a whole ranking. ``amenities`` are the ones to look for in
-    each listing's own list. With none, that list is not read.
+    consider rather than a whole ranking. ``amenities`` are the ones the request asked
+    about, looked for in each listing's own list the way a filter would.
 
     Raises:
         RetrievalError: if the reviews could not be read, or a listing is no
             longer there. Never a listing shown as having no reviews.
     """
-    return tuple(
-        Evidence(
-            listing=listing,
-            reviews=_reviews(listing.candidate.id, source),
-            amenities=_listed(listing.candidate.id, amenities, source) if amenities else (),
-        )
-        for listing in listings
+    return tuple(_evidence_for(listing, amenities, source) for listing in listings)
+
+
+def _evidence_for(listing: RankedListing, wanted: Sequence[str], source: ListingSource) -> Evidence:
+    reviews = _reviews(listing.candidate.id, source)
+    detail = fetch_listing(listing.candidate.id, source)
+    if detail is None:
+        raise _gone(listing.candidate.id)
+    return Evidence(
+        listing=listing,
+        reviews=reviews,
+        amenities=_which_of(wanted, detail.amenities, source.lookups),
+        ordinary=ordinary_amenities(detail.amenities),
     )
 
 
@@ -107,18 +117,15 @@ def _reviews(listing_id: int, source: ListingSource) -> tuple[ReviewExcerpt, ...
     return result.reviews
 
 
-def _listed(listing_id: int, wanted: Sequence[str], source: ListingSource) -> tuple[str, ...]:
-    """Which of ``wanted`` the listing says it has, matched as an amenity filter matches.
+def _which_of(wanted: Sequence[str], listed: Sequence[str], lookups: Lookups) -> tuple[str, ...]:
+    """Which of ``wanted`` are in a listing's own list, matched as an amenity filter matches.
 
     "Free driveway parking on premises - 20 spaces" and "Free parking on premises" are
     one amenity to a filter, through the column both spellings map to, so they are one
     here.
     """
-    detail = fetch_listing(listing_id, source)
-    if detail is None:
-        raise _gone(listing_id)
-    columns = source.lookups.indexed_amenities
-    held = {columns.get(name, name) for name in detail.amenities}
+    columns = lookups.indexed_amenities
+    held = {columns.get(name, name) for name in listed}
     return tuple(name for name in wanted if columns.get(name, name) in held)
 
 

@@ -26,9 +26,12 @@ first. Choose up to three that you would recommend to this guest, and say why.
 
 What you are given
 - For each listing, one document of stored facts and up to three recent guest reviews, \
-each written by one guest. A document's id says which listing it is about.
-- After the documents, the guest's request in their own words, and what the search found \
-out about how the listings fit it.
+each written by one guest, in any language. A document's id says which listing it is about.
+- The facts end with the common amenities the listing lists, a line each: "Lists Wifi."
+- After the documents, the guest's request in their own words, and then notes from this \
+service: how the listings fit the request, and sometimes which of them the first place is \
+kept for. The guest did not write the notes, so never say that the guest asked for \
+something that is only in them, and do not explain them.
 
 What to return
 - first, second and third: three different listings, the best one first. A guest wants a \
@@ -45,23 +48,29 @@ words, in plain words, spoken to the guest as "you".
 - listing is the listing's number.
 
 What to say in a reason
+- Before you write, look for each thing this guest needs in the listing's facts, its \
+amenities and every one of its reviews, whatever language they are in.
 - Say how the listing suits what this guest asked for, what matters most to them first. \
 General praise from a review is no use to them.
+- What a review says against something this guest needs matters more than any praise. Say \
+it, with that review as evidence.
 - Rest every claim on the evidence you gave for it, the small ones too. To say something \
 more, give the evidence for it as well, or leave it out. The one exception is saying that \
 nothing in the reviews or facts shows something they asked for. Say so when that is true of \
-the main thing they asked for.
+the main thing they asked for, as "it does not list a piano" or "nothing mentions a bakery", \
+never as "it has no piano": a host may not have listed it.
 - When you mention the request or who is coming, keep to what the guest said. Do not add to \
 it, count again, or fill in what they left open.
 - What one guest wrote is that guest's view, so write "one guest found it sunny" and not \
-"it is sunny". Two passages from one review are one guest, not two.
+"it is sunny". One review is one guest, however many passages you take from it. "Another \
+guest" has to be a different review from every one you have spoken of.
 - Say what may not suit them. When a drawback comes from a review, say as well anything \
 the same guest wrote that softens it, with both as evidence. If the listing is a room and \
 the request could mean a whole place, say it is only a room. If it sleeps fewer people than \
 the request suggests, say how many it sleeps.
 - Leave out the price, the rating, the number of reviews and the minimum stay. They are \
-printed beside your words, as is whether the listing has the amenities asked for. A reason \
-that names a price is not shown.
+printed beside your words. A reason that names a price is not shown.
+- Write in English, whatever language the request is in.
 - Use your own words, and do not repeat the evidence in the reason. Its passages are \
 printed as quotations under it.
 - Write about one listing at a time. Do not mention or compare the others.
@@ -89,9 +98,11 @@ def request_message(
 
     ``meeting`` is the listings that meet every filter Parse took from the request, and
     ``first`` the ones the answer has to open with, empty if any may. Code works out both,
-    and moves one of ``first`` up if the model did not open with it.
+    and moves one of ``first`` up if the model did not open with it. Nor does it say what
+    those have in common: told that the first had to be a whole place, the model told four
+    guests that they had asked for one.
     """
-    lines = ["The guest's request:", query.strip(), ""]
+    lines = ["The guest's request:", query.strip(), "", "Notes from this service:"]
     if len(meeting) == listings:
         lines.append("Every listing meets all the filters taken from the request.")
     elif meeting:
@@ -105,10 +116,7 @@ def request_message(
             "No listing meets all the filters taken from the request. These are the closest."
         )
     if first:
-        lines.append(
-            f"Your first recommendation has to be a whole place that meets the request: "
-            f"{_numbers(first, 'or')}."
-        )
+        lines.append(f"The first place is kept for {_numbers(first, 'or')}.")
     return "\n".join(lines)
 
 

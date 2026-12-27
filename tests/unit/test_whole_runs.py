@@ -333,3 +333,7 @@ def test_there_are_ten_requests_and_none_is_an_eval_query() -> None:
     evaluated = tomllib.loads((ROOT / "eval/queries/queries.toml").read_text(encoding="utf-8"))
     assert len(asked) == len(set(asked)) == 10
     assert not set(asked) & {query["text"] for query in evaluated["query"]}
+
+    second_round = requests_in(REQUESTS.with_name("whole_runs_2.txt"))
+    assert len(set(second_round)) == 5
+    assert not set(second_round) & {*asked, *(query["text"] for query in evaluated["query"])}

@@ -4,6 +4,9 @@
 # answer. None is, or is close to, a query of the eval set (eval/queries/queries.toml),
 # which is not for tuning, or an example in a prompt.
 #
+# They were answered that day, and what was wrong with the answers changed the prompt. So
+# they can show that a fix works, and no longer whether answers are good.
+#
 # In order: a solo work trip; two couples with one price for the stay; three amenities asked
 # for by name; nothing to find; a price far too low, with extras; asks no
 # filter can express; Spanish; an odd need; two places to choose from; a month with one price.

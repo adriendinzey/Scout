@@ -7,6 +7,7 @@ stands still unless a test moves it, so each limit is met exactly.
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from typing import Any
 
 import psycopg
@@ -64,7 +65,7 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
 
 
 class Slow(FakeListings):
-    """Takes time to rank, or to read each listing's reviews."""
+    """Takes time to rank, or for each of the two reads a listing needs."""
 
     def __init__(self, clock: Clock, *, rank_s: float = 0.0, read_s: float = 0.0) -> None:
         super().__init__()
@@ -159,7 +160,7 @@ def test_each_part_is_timed(clock: Clock) -> None:
         clock.now += 4.0
         return answer_turn()
 
-    listings = Slow(clock, rank_s=0.5, read_s=0.25)
+    listings = Slow(clock, rank_s=0.5, read_s=0.125)
     times = answer(clock, FakeBackend(router=think), listings)["answer_times"]
 
     assert (times.rank_ms, times.reviews_ms, times.write_ms) == (500.0, 1000.0, 4000.0)
@@ -200,7 +201,7 @@ def test_the_model_is_given_what_is_left_of_the_answer_s_time(
 
 def test_the_reads_come_out_of_the_time_the_model_gets(clock: Clock) -> None:
     backend = FakeBackend([answer_turn()])
-    answer(clock, backend, Slow(clock, rank_s=0.9, read_s=0.5))
+    answer(clock, backend, Slow(clock, rank_s=0.9, read_s=0.25))
     assert [request.timeout_s for request in backend.calls] == [pytest.approx(11.6)]
 
 
@@ -221,17 +222,17 @@ def test_the_model_is_not_asked_with_too_little_time_for_a_reply(clock: Clock) -
 def test_ranking_and_the_reviews_share_one_short_limit(
     clock: Clock, elapsed_s: float, left_s: float
 ) -> None:
-    listings = Slow(clock, rank_s=0.5, read_s=0.25)
+    listings = Slow(clock, rank_s=0.5, read_s=0.125)
 
     answer(clock, FakeBackend([answer_turn()]), listings, elapsed_s=elapsed_s)
 
     (remaining_s,) = listings.deadlines
-    # Half a second to rank, and a quarter for each of four listings' reviews.
+    # Half a second to rank, and a quarter for each of four listings.
     assert remaining_s() == pytest.approx(left_s - 1.5)
 
 
 @pytest.mark.parametrize(
-    ("rank_s", "read_s"), [(3.0, 0.0), (0.1, 0.75)], ids=["ranking", "reviews"]
+    ("rank_s", "read_s"), [(3.0, 0.0), (0.1, 0.375)], ids=["ranking", "reviews"]
 )
 def test_reads_that_pass_their_limit_raise(clock: Clock, rank_s: float, read_s: float) -> None:
     """Even if they came back: whatever took so long, the answer has no time to spare."""
@@ -267,7 +268,7 @@ def test_a_database_failure_raises_and_is_never_an_unranked_answer(
 
 
 def cut_short() -> FakeTurn:
-    return FakeTurn(content=answer_turn().content, stop_reason="max_tokens")
+    return replace(json_turn('{"first": {"evidence": ['), stop_reason="max_tokens")
 
 
 @pytest.mark.parametrize(
@@ -296,6 +297,21 @@ def test_a_call_that_gives_nothing_usable_still_ends_in_an_answer(
     assert all(item.reason is None for item in update["answer"].recommendations)
     assert usage.call_count == billed
     assert "the model declined" not in caplog.text
+
+
+def test_what_was_finished_of_a_reply_cut_short_is_shown_and_all_of_it_is_priced(
+    clock: Clock,
+) -> None:
+    usage = UsageAccumulator()
+
+    update = answer(
+        clock, FakeBackend([replace(answer_turn(2, 1), stop_reason="max_tokens")]), usage=usage
+    )
+
+    assert update["answer"].cut_short
+    assert [item.listing.candidate.id for item in update["answer"].recommendations] == [2, 1]
+    assert all(item.reason for item in update["answer"].recommendations)
+    assert usage.call_count == 1
 
 
 def test_a_query_that_reached_its_cost_ceiling_is_not_billed_for_an_answer_too(

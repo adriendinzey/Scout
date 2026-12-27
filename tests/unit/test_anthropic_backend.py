@@ -400,6 +400,13 @@ def test_an_effort_level_for_a_model_not_listed_is_refused_before_the_call() -> 
     assert stub.messages.kwargs == {}  # nothing was sent, so nothing was billed
 
 
+def test_thinking_is_sent_only_to_turn_it_off() -> None:
+    """Left out, each model thinks as it does by default, and a recorded request still matches."""
+    assert "thinking" not in to_create_params(request())
+    off = to_create_params(request(model="claude-haiku-5-5", effort="high", thinking=False))
+    assert off["thinking"] == {"type": "disabled"}
+
+
 def test_scouts_effort_levels_are_the_ones_the_sdk_accepts() -> None:
     """A level the SDK does not know would reach the API and come back a 400."""
     optional_levels = get_type_hints(OutputConfigParam)["effort"]

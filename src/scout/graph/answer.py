@@ -33,6 +33,7 @@ that fails does not. The listings are there to be shown, and code can show them.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
@@ -107,19 +108,26 @@ WHOLE_PLACES_CONSIDERED: Final = 3
 #: The room type of a place the guest has to themselves, as the source data spells it.
 WHOLE_PLACE: Final = ROOM_TYPE_OF_HOME["flat_or_house"]
 
-#: At `medium`, five real answers spent 1,034 to 1,240 tokens thinking and 163 to 498 on
-#: the reply. What tells against `low` is that Haiku 5.5 is then likelier to write its
-#: reasoning into the reply, and a schema leaves no place for that. A constant, because
-#: the budget below is reasoned for it.
-ANSWER_EFFORT: Final[Effort] = "low"
 
-#: The ceiling on the reply, thinking included, and about the most there is time for. The
-#: slowest of those answers came at 196 tokens a second, and the call may have 11.5
-#: seconds (`scout.graph.limits`), so it is 11.2 of them. A larger one could be cut off
-#: by the clock, which also loses what the reply cost. A full reply is about 700 tokens:
-#: three recommendations of four passages and a reason each. So as much thinking as at
-#: `medium` would still fit.
-ANSWER_MAX_TOKENS: Final = 2200
+@dataclass(frozen=True, slots=True)
+class Writing:
+    """How much the model may think before it replies, and the room for both."""
+
+    thinking: bool
+    effort: Effort
+    #: The ceiling on the reply, thinking included.
+    max_tokens: int
+
+
+#: How the answer is written: one way, for every query. The room is about the most there is
+#: time for. The slowest real answers came at 190 tokens a second, and the call may have as
+#: little as 11.5 seconds (`scout.graph.limits`). A larger ceiling could be cut off by the
+#: clock, which also loses what the reply cost.
+#:
+#: Too little for `low`, which does not hold the thinking down as was hoped: of nine real
+#: answers one was cut off at 2,200 tokens and another used 2,179. Turning thinking off, or
+#: giving it more time and room, is to be decided by trying both.
+WRITING: Final = Writing(thinking=True, effort="low", max_tokens=2150)
 
 
 # --- Which listings are considered, and which may come first -----------------------
@@ -264,7 +272,10 @@ def stored_facts(evidence: Evidence, wanted: Sequence[str]) -> tuple[str, ...]:
     """What Scout stores about a listing that a reason may rest on, a sentence each.
 
     No price, rating, review count or minimum stay, which the model must not write, and
-    nothing the host wrote. A value the source does not publish is left out. A room's
+    nothing the host wrote: an amenity is given by our name for it, or not at all. One that
+    was asked about and is not listed is said to be missing. The others cannot be, because
+    a host may have put it in words of their own. A value the source does not publish is
+    left out. A room's
     bedroom count is often the whole home's, so for a room it says so: a request for
     three bedrooms was once met by seven rooms for one guest.
     """
@@ -290,10 +301,9 @@ def stored_facts(evidence: Evidence, wanted: Sequence[str]) -> tuple[str, ...]:
         facts.append("It can be booked instantly.")
     if not listing.number_of_reviews:
         facts.append("No guest has reviewed it yet.")
-    facts += [
-        f"{'Listed' if name in evidence.amenities else 'Not listed'} among its amenities: {name}."
-        for name in wanted
-    ]
+    facts += [f"Does not list {name}." for name in wanted if name not in evidence.amenities]
+    listed = dict.fromkeys((*evidence.amenities, *evidence.ordinary))
+    facts += [f"Lists {name}." for name in listed]
     return tuple(facts)
 
 
@@ -301,8 +311,12 @@ def _count(number: float, noun: str) -> str:
     return f"{number:g} {noun}{'' if number == 1 else 's'}"
 
 
-def build_request(brief: Brief, *, model: str) -> LlmRequest:
-    """The one call an answer makes. Everything about the query is in the user turn."""
+def build_request(brief: Brief, *, model: str, writing: Writing = WRITING) -> LlmRequest:
+    """The one call an answer makes. Everything about the query is in the user turn.
+
+    ``writing`` is for trying another way on the same request, as
+    `scripts/answer_check.py` does. A run has one.
+    """
     listings = brief.listings
     meeting = [n for n, listing in enumerate(listings, start=1) if listing.meets_request]
     question = request_message(
@@ -320,8 +334,9 @@ def build_request(brief: Brief, *, model: str) -> LlmRequest:
         system=SYSTEM_PROMPT,
         messages=(Message.user("\n\n".join([*documents, question])),),
         response_schema=response_schema(),
-        max_tokens=ANSWER_MAX_TOKENS,
-        effort=ANSWER_EFFORT if takes_effort(model) else None,
+        max_tokens=writing.max_tokens,
+        effort=writing.effort if takes_effort(model) else None,
+        thinking=writing.thinking,
     )
 
 
@@ -471,6 +486,14 @@ _TYPED_QUOTE: Final = re.compile(
     r"|(?<!\w)['\u2018](?!\d|n\b)(.+?)['\u2019](?!\w)"
 )
 
+# A guest after the first. "Another" of anything else, a bedroom or ten minutes, is no guest.
+_ANOTHER_GUEST: Final = re.compile(
+    r"\b(?:another|a (?:second|third))\s+(?:(?:guest|visitor|traveller|traveler)\b"
+    r"|(?:said|says|found|felt|thought|noted|mentioned|called|described|warned|loved|liked"
+    r"|praised|complained|reported|wrote|had|was|could|enjoyed|slept|heard)\b)",
+    re.IGNORECASE,
+)
+
 
 @dataclass(frozen=True, slots=True)
 class Passage:
@@ -573,6 +596,8 @@ def check_reason(
         return "no_evidence"
     if not _quotes_only_what_was_sent(text, sources, brief.query):
         return "misquoted"
+    if 1 + len(_ANOTHER_GUEST.findall(text)) > max(1, _guests_behind(evidence)):
+        return "miscounted"
     quotes: list[GuestQuote] = []
     facts: list[str] = []
     for source in dict.fromkeys(passage.source for passage in evidence):
@@ -583,6 +608,11 @@ def check_reason(
         else:
             quotes.append(GuestQuote(passages=tuple(said), written=source.review.date))
     return CheckedReason(text=text, quotes=tuple(quotes), facts=tuple(facts))
+
+
+def _guests_behind(evidence: Sequence[Passage]) -> int:
+    """How many guests ``evidence`` quotes. Two passages of one review are one guest."""
+    return len({passage.source.id for passage in evidence if passage.source.review is not None})
 
 
 def _names_a_price(text: str, asked: Filters) -> bool:
@@ -741,12 +771,52 @@ def _found_none(attempt: Attempt) -> bool:
 # --- Putting it together -----------------------------------------------------------
 
 
-def answer_from(brief: Brief, response: LlmResponse) -> Answer:
-    """The answer in the model's words, or in code's when its reply cannot be used."""
+def answer_from(brief: Brief, came_back: LlmResponse | LlmError) -> Answer:
+    """The answer in the model's words, or in code's when there are none that can be used.
+
+    A reply that ran out of room is used as far as it got. What it had finished is held to
+    the same checks, and the answer says that it was cut short.
+    """
+    if isinstance(came_back, LlmCutShortError):
+        part = finished_part(came_back.raw_output)
+        if part is not None:
+            answer = _checked(brief, part, otherwise="cut_short")
+            return replace(answer, cut_short=answer.no_reasons is None)
+    if isinstance(came_back, LlmError):
+        return answer_without_reasons(brief, why_no_reasons(came_back))
     try:
-        reply = Reply.model_validate(response.json_output)
+        reply = Reply.model_validate(came_back.json_output)
     except ValidationError:
         return answer_without_reasons(brief, "unreadable")
+    return _checked(brief, reply, otherwise="unreadable")
+
+
+def finished_part(text: str) -> Reply | None:
+    """The recommendations a reply had finished when it was cut short, if any.
+
+    Each place holds a whole JSON object or nothing: one that breaks off inside is left
+    out, with everything after it. So nothing here is half a reason or half its evidence.
+    """
+    decoder, done, at = json.JSONDecoder(), {}, text.find("{") + 1
+    for place in Reply.model_fields:
+        name = re.compile(rf'\s*,?\s*"{place}"\s*:\s*').match(text, at)
+        if name is None:
+            break
+        try:
+            done[place], at = decoder.raw_decode(text, name.end())
+        except json.JSONDecodeError:
+            break
+    try:
+        return Reply.model_validate(done)
+    except ValidationError:
+        return None
+
+
+def _checked(brief: Brief, reply: Reply, *, otherwise: NoReasons) -> Answer:
+    """The answer from a reply, each reason held to its evidence.
+
+    ``otherwise`` is why there are no reasons when it recommends nothing that was sent.
+    """
     sources = brief.sources()
     checked: dict[int, CheckedReason | ReasonDropped] = {}
     dropped: list[ReasonDropped] = []
@@ -769,7 +839,7 @@ def answer_from(brief: Brief, response: LlmResponse) -> Answer:
         if not isinstance(reason, CheckedReason):
             dropped.append(reason)
     if not checked:
-        return answer_without_reasons(brief, "unreadable")
+        return answer_without_reasons(brief, otherwise)
     order = in_order(tuple(checked), brief.listings, brief.parsed.filters)
     return replace(
         _answer(brief, {number: checked.get(number) for number in order}),
@@ -884,18 +954,17 @@ def answer_node(state: ScoutState, runtime: Runtime[RunContext]) -> AnswerUpdate
     )
     started = time.perf_counter()
     came_back = _ask_the_model(brief, context, left_s)
-    write_ms = None if came_back in ("cost_ceiling", "no_time") else _elapsed_ms(started)
-    if isinstance(came_back, LlmResponse):
-        answer = answer_from(brief, came_back)
+    if isinstance(came_back, LlmResponse | LlmError):
+        write_ms, answer = _elapsed_ms(started), answer_from(brief, came_back)
     else:
-        answer = answer_without_reasons(brief, came_back)
+        write_ms, answer = None, answer_without_reasons(brief, came_back)
     return {"answer": answer, "answer_times": AnswerTimes(rank_ms, reviews_ms, write_ms)}
 
 
 def _ask_the_model(
     brief: Brief, context: RunContext, left_s: Callable[[], float]
-) -> LlmResponse | NoReasons:
-    """The model's reply, priced, or why there is none.
+) -> LlmResponse | LlmError | NoReasons:
+    """The model's reply, priced, or how the call failed, or why it was not made.
 
     The cost ceiling is the whole query's, so a run that has reached it is not billed for
     an answer as well. The call gets the time the answer has left and no more. A reply that
@@ -915,10 +984,9 @@ def _ask_the_model(
     except (LlmResponseError, LlmApiError) as exc:
         if isinstance(exc, LlmResponseError):
             usage.record_failure(USAGE_LABEL, exc)
-        why = why_no_reasons(exc)
         # Never the error's text: a refusal's quotes the conversation, reviews and all.
-        logger.warning("the answer has no reasons: %s (%s)", why, type(exc).__name__)
-        return why
+        logger.warning("the answer's call failed: %s", type(exc).__name__)
+        return exc
     usage.record(USAGE_LABEL, response)
     return response
 

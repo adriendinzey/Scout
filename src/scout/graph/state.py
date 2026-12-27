@@ -211,7 +211,14 @@ EvidenceDropped = Literal[
 #: good, it puts words that were not sent in quotation marks, it names a price, it holds a
 #: link, an address or a phone number, or it is about a listing nobody sent.
 ReasonDropped = Literal[
-    "blank", "too_long", "no_evidence", "misquoted", "price", "contact", "unknown_listing"
+    "blank",
+    "too_long",
+    "no_evidence",
+    "misquoted",
+    "miscounted",
+    "price",
+    "contact",
+    "unknown_listing",
 ]
 
 #: Why an answer has none of the model's reasons. ``cost_ceiling`` and ``no_time`` are
@@ -273,6 +280,9 @@ class Answer:
     dropped: tuple[ReasonDropped, ...] = ()
     #: Every piece of evidence thrown away, those behind a reason that was kept included.
     evidence_dropped: tuple[EvidenceDropped, ...] = ()
+    #: The model ran out of room, and what is here is the part it had finished. When it
+    #: had finished nothing, ``no_reasons`` is ``cut_short`` instead.
+    cut_short: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -285,7 +295,7 @@ class AnswerTimes:
 
     #: Measuring and ordering what was found.
     rank_ms: float
-    #: Reading the reviews of the few considered, and their amenities if any were asked for.
+    #: Reading the reviews and the amenities of the few considered.
     reviews_ms: float
     #: The model call. ``None`` when none was made.
     write_ms: float | None

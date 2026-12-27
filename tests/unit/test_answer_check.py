@@ -16,6 +16,7 @@ from pydantic import SecretStr
 from scripts import answer_check
 from scripts.answer_check import (
     ROOT,
+    WAYS,
     Ask,
     CheckError,
     Purse,
@@ -30,14 +31,14 @@ from scripts.answer_check import (
     paid_sender,
 )
 
-from scout.graph.answer import build_request
+from scout.graph.answer import WRITING, build_request
 from scout.graph.parse import ParseResult
 from scout.graph.state import Services
-from scout.llm.anthropic_backend import AnthropicBackend
+from scout.llm.anthropic_backend import AnthropicBackend, to_create_params
 from scout.llm.fake_backend import FakeBackend
 from scout.llm.pricing import Usage, cost_usd
 from scout.retrieval.filters import Filters
-from tests.unit.tool_fakes import SETTINGS, VOCABULARY, FakeListings, candidate
+from tests.unit.tool_fakes import SETTINGS, VOCABULARY, FakeListings, candidate, stored_listing
 
 ASK = Ask(
     name="quiet",
@@ -104,7 +105,8 @@ COST = cost_usd("claude-haiku-5-5", Usage(input_tokens=4_000, output_tokens=400)
 
 def services(times: int = 1) -> Services:
     """One listing with one review, for each time the request is asked."""
-    reads: list[Any] = [[(1,)], [(date(2026, 6, 1), REVIEW)]] * times
+    listed = [stored_listing(amenities=["Kitchen"])]
+    reads: list[Any] = [[(1,)], [(date(2026, 6, 1), REVIEW)], listed] * times
     listings = FakeListings(search_candidates=[candidate(41, name="Sarah's loft")], reads=reads)
     return Services(
         settings=SETTINGS, backend=FakeBackend(), grounding=VOCABULARY, retriever=listings
@@ -172,13 +174,60 @@ def test_the_evidence_thrown_away_is_reported_and_why(
     assert "not_found, for listing 1: listing 1 review 1: a sauna in the garden" in page
 
 
-def test_a_reply_cut_short_is_kept_with_the_answer_the_guest_would_get(tmp_path: Path) -> None:
+def test_a_reply_cut_short_is_kept_with_the_answer_the_guest_would_get(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     client = StubClient(answered(QUIET, stop_reason="max_tokens"))
     assert check([ASK], services(), tmp_path, sender(client, Purse(max_calls=1, max_usd=1.0)))
 
     assert record(tmp_path)["response"]["stop_reason"] == "max_tokens"
     page = " ".join((tmp_path / "01-quiet.txt").read_text().split())
-    assert "I could not write reasons for these, because the model's reply was cut short." in page
+    assert "The model's reply was cut short, so others may be worth offering too." in page
+    assert "One guest found it quiet." in page
+    assert "LlmCutShortError after 0.0 s, 1 reasons kept" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("way", "sent"),
+    [
+        ("off", {"thinking": {"type": "disabled"}, "max_tokens": 1_600}),
+        ("low", {"max_tokens": 3_000}),
+        (None, {"max_tokens": WRITING.max_tokens}),
+    ],
+)
+def test_a_batch_can_be_written_another_way(
+    way: str | None, sent: dict[str, Any], tmp_path: Path
+) -> None:
+    """The same documents and question each time. Only the thinking and its room differ."""
+    client = StubClient(answered(QUIET))
+    paid = sender(client, Purse(max_calls=1, max_usd=1.0))
+
+    assert check([ASK], services(), tmp_path, paid, WAYS.get(way or "", WRITING))
+
+    (params,) = client.sent
+    assert {name: params.get(name) for name in sent} == sent
+    assert ("thinking" in params) is ("thinking" in sent)
+    assert params["output_config"]["effort"] == "low"
+    usual = to_create_params(build_request_for_the_ask())
+    for same in ("model", "messages", "system"):
+        assert params[same] == usual[same]
+
+
+def test_the_limits_hold_over_a_batch_of_twenty(tmp_path: Path) -> None:
+    """Each call is checked against what all those before it cost."""
+    way = WAYS["low"]
+    brief = answer_check.brief_for(ASK, services())
+    worst = most_it_could_cost(build_request(brief, model=SETTINGS.model_answer, writing=way))
+
+    def made(calls: int, usd: float) -> int:
+        client, out = StubClient(answered(QUIET)), tmp_path / f"{calls} {usd}"
+        out.mkdir()
+        check([ASK] * 25, services(25), out, sender(client, Purse(calls, usd)), way)
+        return len(client.sent)
+
+    assert made(20, 1.0) == 20
+    assert made(20, 14 * COST + worst + 1e-9) == 15
+    assert made(20, 14 * COST + worst - 1e-9) == 14
 
 
 def test_a_reply_in_another_shape_is_kept_and_said_to_be_unreadable(

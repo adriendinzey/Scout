@@ -285,6 +285,8 @@ def render_answer(answer: Answer, *, redact: bool = False) -> str:
             f"I could not write reasons for these, because {_NO_REASONS[answer.no_reasons]}. "
             f"They were picked by rule, without weighing the reviews."
         )
+    elif answer.cut_short:
+        said.append("The model's reply was cut short, so others may be worth offering too.")
     lines = _labelled("Answer:", " ".join(said))
     for number, item in enumerate(answer.recommendations, start=1):
         lines += ["", *_render_recommendation(number, item, answer, redact=redact)]
@@ -1161,6 +1163,7 @@ def _answer_to_json(run: RunResult) -> dict[str, Any]:
             for item in answer.recommendations
         ],
         "no_reasons": answer.no_reasons,
+        "cut_short": answer.cut_short,
         "reasons_dropped": list(answer.dropped),
         "evidence_dropped": list(answer.evidence_dropped),
         "rank_ms": times.rank_ms,
@@ -1361,7 +1364,7 @@ POSTABLE: Final[Mapping[str, Spec]] = {
     # written by code, and goes with it, so that one rule covers both modes.
     "unmet_filters": SCALARS,
     # What code wrote: which candidate by its place in the list, its price as already
-    # given with the candidate, amenities by the vocabulary's names, facts any filter can
+    # given with the candidate, amenities by our names for them, facts any filter can
     # test, and the kinds of anything thrown away. Not a reason, which the model writes
     # after reading reviews, and not a guest's words or the date they were written.
     "answer": {
@@ -1379,6 +1382,7 @@ POSTABLE: Final[Mapping[str, Spec]] = {
             }
         ),
         "no_reasons": SCALAR,
+        "cut_short": SCALAR,
         "reasons_dropped": SCALARS,
         "evidence_dropped": SCALARS,
         "rank_ms": SCALAR,

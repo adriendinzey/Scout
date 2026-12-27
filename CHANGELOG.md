@@ -17,6 +17,9 @@ Notable changes to Scout. Format loosely follows
   15 of a query's 60 seconds are kept for it (`SCOUT_ANSWER_TIMEOUT_S`), and when the model
   gives nothing usable, code writes the answer without reasons and says why. `--json` has
   it under `answer`, and `--redact` leaves out the reasons and the guests' words.
+  The first ten whole runs on the real model showed what to fix: the common amenities each
+  listing lists are now among the facts sent, a reason that turns one guest into two is
+  dropped, and a reply cut short is used as far as it got.
 - `scripts/answer_check.py` and `scripts/whole_runs.py`, which try the answer's prompt and
   whole runs on the real model within a set budget, and call nothing without `--send`.
 - The eval set: 75 queries in `eval/queries/queries.toml`, each with the filters it

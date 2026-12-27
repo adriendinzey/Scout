@@ -17,7 +17,7 @@ from scout.graph.parse import ParseResult
 from scout.retrieval.filters import Filters
 from scout.retrieval.ranking import RankedListing
 from scout.retrieval.search import Measurement, RetrievalError
-from tests.unit.tool_fakes import FakeListings, candidate
+from tests.unit.tool_fakes import FakeListings, candidate, stored_listing
 
 PARSED = ParseResult(
     filters=Filters(max_price=150, min_accommodates=2),
@@ -73,8 +73,10 @@ def test_each_listing_carries_its_own_newest_reviews_in_rank_order() -> None:
         reads=[
             [(4,)],
             [(date(2026, 1, day), f"stayed {day} nights.") for day in (9, 8, 7, 6)],
+            [stored_listing(id=5, amenities=["Kitchen"])],
             [(1,)],
             [(date(2025, 3, 2), "Lovely.")],
+            [stored_listing(id=3, amenities=["Wifi"])],
         ]
     )
     evidence = fetch_evidence([ranked(5), ranked(3)], source=source)
@@ -86,6 +88,7 @@ def test_each_listing_carries_its_own_newest_reviews_in_rank_order() -> None:
         "stayed 7 nights.",
     ]
     assert [review.text for review in evidence[1].reviews] == ["Lovely."]
+    assert [item.ordinary for item in evidence] == [("Kitchen",), ("Wifi",)]
 
 
 def test_a_listing_nobody_has_reviewed_is_kept_with_no_reviews() -> None:
@@ -101,7 +104,9 @@ def test_a_listing_that_vanished_raises_rather_than_reading_as_unreviewed() -> N
 
 def test_a_database_failure_raises_and_discards_the_reviews_already_read() -> None:
     failure = psycopg.OperationalError("server closed the connection")
-    source = FakeListings(reads=[[(1,)], [(date(2025, 3, 2), "Lovely.")], failure])
+    source = FakeListings(
+        reads=[[(1,)], [(date(2025, 3, 2), "Lovely.")], [stored_listing()], failure]
+    )
     with pytest.raises(RetrievalError, match="listing 3") as info:
         fetch_evidence([ranked(5), ranked(3)], source=source)
     assert info.value.__cause__ is failure

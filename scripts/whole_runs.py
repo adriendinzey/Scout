@@ -1,4 +1,4 @@
-"""Ask Scout the ten requests in `whole_runs.txt`, once each. With `--send`, this spends money.
+"""Ask Scout each request in `whole_runs.txt`, once. With `--send`, this spends money.
 
 It is there to see whole runs end in an answer, before anyone is told that they do. Run it
 as a module from the repository root, against a database `scout data index` built. It needs
@@ -6,6 +6,10 @@ the `embed` extra (`uv sync --extra embed`).
 
     uv run python -m scripts.whole_runs
     SCOUT_LLM_BACKEND=anthropic uv run python -m scripts.whole_runs --send
+
+`--requests` takes another file. Once a batch has been read and something changed because of
+it, its requests can show that the change works and not that answers are good. So each
+round has new ones: `whole_runs_2.txt` is the second.
 
 **Without `--send` it calls nothing.** Every request goes through the same code and leaves
 the same files, with a stand-in for the model, whose choices mean nothing.
@@ -189,7 +193,8 @@ def summary(result: RunResult) -> str:
     return (
         f"{result.stop_reason}: {len(result.tool_calls)} tool calls, "
         f"{len(result.candidates)} listings found, {len(answer.recommendations)} recommended, "
-        f"{reasons} with a reason{f' ({answer.no_reasons})' if answer.no_reasons else ''}, "
+        f"{reasons} with a reason{f' ({answer.no_reasons})' if answer.no_reasons else ''}"
+        f"{' (reply cut short)' if answer.cut_short else ''}, "
         f"thrown away: {', '.join(thrown_away) or 'nothing'}. "
         f"{result.elapsed_ms / 1000:.1f} s, the answer {result.answer_times.total_ms / 1000:.1f} s"
     )

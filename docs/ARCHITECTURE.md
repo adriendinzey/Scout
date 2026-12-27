@@ -327,8 +327,8 @@ How each is counted:
   reply in, and with under 5 seconds for it the call is not made. Settings that would
   give the answer the whole query, or under the 8.5 seconds its parts can need, are refused
   at startup. **These numbers are guesses.**
-  They come from two real runs, ten trial answers that took 3.8 to 8.2 seconds, and a few
-  probes, and the evaluation has to reset them from the slowest answers it sees.
+  They come from the first twelve real runs, whose searches took 5 to 18 seconds and
+  whose answers took 5 to 12, and the evaluation has to reset them from the slowest it sees.
 
 What the clock does not bound:
 
@@ -513,9 +513,23 @@ and a reason with none left goes with it.
 The API has a citations feature that does the looking up itself, and it was tried first.
 In five real answers, four of twelve reasons came back citing nothing, and three had the
 cited sentences pasted onto the end. It also cannot be combined with a response schema.
-With one, evidence is a field the model has to fill. On the same five requests, all 17
-passages of seven reasons were then found. **What neither can show is that the
-evidence supports the reason.** It is printed under it so that the reader can judge.
+With one, evidence is a field the model has to fill, and in 13 real answers since then every
+passage was found. **What neither can show is that the evidence supports the
+reason.** Five of the 24 reasons in the first ten whole runs held a false statement, with
+real evidence under every one. It is printed so that the reader can judge.
+
+**What went wrong in those five is now ruled out where code can do it.** Four told the guest
+that they had asked for a whole place. They had not: a note to the model said that the first
+pick had to be one. The note now says only which listings the first place is kept for. Three
+of the four also said that nothing mentions a kitchen, which all three listings list. No
+filter has kitchens, so nothing had told the model. The common amenities a listing lists are
+now among its facts, by names from a fixed list, because an amenity can be any text a host
+typed. That adds about 1,300 tokens, by estimate, to a prompt of about 5,000. The last counted one guest as
+two, so a reason that speaks of more guests than it has reviews behind it is dropped. **None of
+this has been tried on the real model yet.**
+
+**Everything is in English**, whatever the request is in. The prompt says so. Reviews are
+quoted in the language they were written in, and are not translated.
 
 The schema is the same for every query, because one that listed a query's own documents
 would be compiled afresh and would cost the cached prefix. It has a place for a first, a
@@ -532,7 +546,8 @@ the model does not write, code does:
 | What happened | What the answer is |
 |---|---|
 | Nothing was found | That none meets the filters, if every listing was checked, or else that the search found nothing, and the budget searched. No call is made |
-| The model timed out, refused, was cut short or replied in another shape, or the API failed | The best three by rank, with their facts and no reasons, and why there are none |
+| The reply was cut short after at least one whole recommendation | What it had finished, held to the same checks, and that there may be others |
+| The model timed out, refused, had finished nothing or replied in another shape, or the API failed | The best three by rank, with their facts and no reasons, and why there are none |
 | The query had reached its cost ceiling, or under 5 seconds were left | The same, and no call is made |
 | A reason could not be kept | Its listing is still recommended, without it |
 | Ranking or the reviews could not be read, or took over 3 seconds | An error. An order nobody measured would look like any other |
@@ -1416,6 +1431,7 @@ disagree on any key.
       }
     ],
     "no_reasons": null,
+    "cut_short": false,
     "reasons_dropped": [],
     "evidence_dropped": [],
     "rank_ms": 15.2,
@@ -1476,8 +1492,9 @@ if the agent finishes without calling a tool or a limit ends the run first.
 | `answer.recommendations[].amenities_listed`, `amenities_not_listed` | Every amenity the request asked for or hinted at, by whether the listing's own list has it |
 | `answer.recommendations[].reason` | The model's words, checked. `null` when it wrote none, or none that could stay. Left out by `--redact` |
 | `answer.recommendations[].quotes`, `facts` | What the reason rests on: sentences from the scrubbed reviews, one entry for each guest, and stored facts. `quotes` is left out by `--redact` |
-| `answer.recommendations[].reason_dropped` | Why the reason was thrown away, if one was: `blank`, `too_long`, `no_evidence`, `misquoted`, `price` or `contact` |
+| `answer.recommendations[].reason_dropped` | Why the reason was thrown away, if one was: `blank`, `too_long`, `no_evidence`, `misquoted`, `miscounted`, `price` or `contact` |
 | `answer.no_reasons` | Why code wrote the whole answer, or `null`: `cost_ceiling`, `no_time`, `timed_out`, `refused`, `cut_short`, `unreadable` or `call_failed` |
+| `answer.cut_short` | `true` when the model ran out of room and this is the part of its reply it had finished |
 | `answer.reasons_dropped`, `evidence_dropped` | Every reason and every piece of evidence thrown away, by kind, those for listings not recommended included. A reason about a listing that was not sent is an `unknown_listing`. Evidence is dropped as `no_such_document`, `another_listing`, `not_found`, `too_short`, `part_of_a_fact`, `contact` or `too_many` |
 | `answer.rank_ms`, `reviews_ms`, `write_ms` | How long the answer's three parts took. `write_ms` is `null` when the model was not asked |
 | `redacted` | `false` here. With `--redact`, `true`, and the document is built from the allowlist `POSTABLE` in `src/scout/graph/trace.py`. Each candidate keeps only its rank (its position), distance and the fields a filter tests. Each tool call keeps its tool name, the arguments named in the filter vocabulary with their values as they ran, the numbers that came back, and the kind of any mistake. Coordinates, `explanation`, each reason, what guests wrote, and every attempt's and tool call's search text are left out (Parse's is kept as `parse.semantic_query`), as is any key, at any depth, that the allowlist does not name. A list item it cannot keep stays as `null`, so positions hold. It keeps the same `schema_version` and is that shape *minus* what was left out, so a consumer checks `redacted` before relying on a field |
