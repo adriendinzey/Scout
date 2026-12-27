@@ -524,7 +524,8 @@ def test_a_fact_cannot_be_clipped_into_saying_the_opposite() -> None:
 def test_a_fact_that_begins_another_is_found_as_the_fact_it_is() -> None:
     """ "Pool" is first found in the line about a pool table, which is not the one copied."""
     evidence = replace(FLAT, amenities=("Pool table", "Pool"))
-    asked = brief(evidence, filters=Filters(amenities=("Pool table", "Pool")))
+    # What is asked for comes before what is hinted at, which puts the longer one first.
+    asked = brief(evidence, filters=Filters(amenities=("Pool table",)), suggested=("Pool",))
     fact = "Listed among its amenities: Pool."
 
     answer = reply(pick(1, "It has a pool.", ("facts", fact)), to=asked)

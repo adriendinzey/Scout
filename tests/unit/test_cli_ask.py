@@ -618,7 +618,7 @@ def test_a_call_that_was_never_billed_reports_no_spend(monkeypatch: pytest.Monke
     assert "spent" not in result.stderr
 
 
-@pytest.mark.parametrize("setting", ["model_parse", "model_agent"])
+@pytest.mark.parametrize("setting", ["model_parse", "model_agent", "model_answer"])
 def test_a_model_with_no_rate_is_refused_before_any_call(
     monkeypatch: pytest.MonkeyPatch, setting: str
 ) -> None:
