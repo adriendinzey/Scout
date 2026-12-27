@@ -37,6 +37,8 @@ _STOP: Final = re.compile(
     r"(?P<marks>[.!?\u2026]+)[\"'\u201d\u2019)\]]*(?=\s|$)"
     r"|[\u3002\uff01\uff1f]+"
 )
+# What may stand between a stop and the first letter after it.
+_BEFORE_A_WORD: Final = " \n\t([\"'\u2018\u201c\u201e\u00ab-\u2013\u2014"
 # What ends in a full stop without ending a sentence: an initial, or a word cut short.
 _CUT_SHORT: Final = re.compile(
     r"(?<!\w)(?:[^\W\d]|st|mr|mrs|ms|dr|no|nr|vs|etc|approx|min|mins|hr|hrs|rd|ave|sq|apt|incl)$",
@@ -56,7 +58,7 @@ def sentence_ends(text: str) -> list[int]:
 
 
 def _goes_on(text: str, stop: re.Match[str]) -> bool:
-    if text[stop.end() :].lstrip()[:1].islower():
+    if text[stop.end() :].lstrip(_BEFORE_A_WORD)[:1].islower():
         return True
     return stop["marks"] == "." and _CUT_SHORT.search(text[: stop.start()]) is not None
 

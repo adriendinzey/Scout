@@ -611,6 +611,8 @@ def test_a_listing_with_no_reviews_can_be_recommended_and_says_so() -> None:
         ("Quiet, about 150 nightly.", "price"),
         ("Quiet, at 150 per person per night.", "price"),
         ("Quiet, a 150-a-night place.", "price"),
+        ("Quiet, and one guest paid 80 per person, per night.", "price"),
+        ("Quiet, for about 80+ a night.", "price"),
         ("Quiet. Book at www.example.com", "contact"),
         ("Quiet. See example.com/pay", "contact"),
         ("Quiet. Write to me@example.com", "contact"),
@@ -688,6 +690,7 @@ def test_a_link_or_a_number_in_a_review_is_not_passed_on_as_a_quotation(passage:
         "One guest arrived @10pm, found it so quiet...and gave it 10/10 and 4.8/5.",
         "It sleeps 2. A night bus stops outside, and a 24 night stay would suit.",
         'It has a 55" TV and a 40" monitor.',
+        "It has a balcony where two guests enjoy the sun, and suits two guests like you.",
         "Done in '90s style, and the guests' lounge is quiet.",
         "One guest found it quiet, with another bedroom and another shared bathroom.",
         "It sleeps three, so there is room for another guest, and one bed is a double and "
@@ -704,6 +707,7 @@ def test_a_link_or_a_number_in_a_review_is_not_passed_on_as_a_quotation(passage:
         "a time and scores",
         "a night bus",
         "inches",
+        "the guests who are coming",
         "decades",
         "another of something else",
         "another guest to come",
@@ -1174,6 +1178,8 @@ def test_a_control_character_in_a_title_or_a_review_does_not_reach_the_terminal(
     ("asked", "listed", "there", "missing"),
     [
         ("Gym", "Gym", ("Gym",), ()),
+        ("Crib", "Paid crib - always at the listing", ("Paid crib",), ()),
+        ("Air conditioning", "LG air conditioner", ("Air conditioning",), ()),
         ("Gym", "Exercise equipment: yoga mat", ("Exercise equipment",), ()),
         ("Patio or balcony", "Shared backyard", ("Shared backyard",), ()),
         ("Air conditioning", "Portable air conditioner", ("Portable air conditioning",), ()),

@@ -141,6 +141,7 @@ def test_a_passage_is_widened_to_whole_sentences(words: str, shown: str) -> None
     [
         "The street is not esp. quiet at night.",
         "It was NOT (!) quiet at night.",
+        'It was not esp. "quiet at night" as promised.',
         "Would I call it quiet? not quiet at night!",
         "great place. it is never quiet at night. thanks",
     ],

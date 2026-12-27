@@ -37,6 +37,7 @@ from scout.llm.anthropic_backend import AnthropicBackend
 from scout.llm.fake_backend import FakeBackend
 from scout.llm.pricing import Usage, cost_usd
 from scout.retrieval.filters import Filters
+from scout.retrieval.search import RetrievalError
 from tests.unit.tool_fakes import SETTINGS, VOCABULARY, FakeListings, candidate, stored_listing
 
 ASK = Ask(
@@ -317,6 +318,24 @@ def test_a_folder_with_files_in_it_is_not_written_over(tmp_path: Path) -> None:
     (tmp_path / "01-quiet.json").write_text("{}")
     with pytest.raises(CheckError, match="already holds files"):
         folder_for(tmp_path)
+
+
+def test_a_database_error_is_told_without_the_listing_it_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Its text holds an id. Any other says what to do about it."""
+
+    def failing(failure: Exception) -> str:
+        def opened(*_: object) -> None:
+            raise failure
+
+        monkeypatch.setattr(answer_check, "get_settings", lambda: SETTINGS)
+        monkeypatch.setattr(answer_check, "open_services", opened)
+        assert main([str(tmp_path / "run.json"), "--out", str(tmp_path / type(failure).__name__)])
+        return capsys.readouterr().err
+
+    assert failing(RetrievalError("listing 987 is gone")) == "the check failed: RetrievalError\n"
+    assert "load the data first" in failing(RuntimeError("load the data first"))
 
 
 def test_asking_for_nothing_is_a_mistake() -> None:

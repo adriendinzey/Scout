@@ -30,9 +30,11 @@ What is counted:
 **The answer has a clock of its own**, so that a search that ran out of time still
 ends in one. Searching stops `answer_timeout_s` before the query's time is up. The
 answer then has that long from when it starts, or what is left of the query if that
-is less: :func:`answer_deadline_s`. Its reads share a small part of it, and its one
-model call is given the rest, or is not made if the rest is too short to be worth it:
-:func:`answer_call_s`. The numbers are guesses until real answers have been measured.
+is less: :func:`answer_deadline_s`. Its one model call is given what its reads leave of
+that, or is not made if that is too short to be worth it: :func:`answer_call_s`. The reads
+themselves always get :data:`ANSWER_READS_S`, so after a search that ended late the query
+can pass its limit by that much, and what was found is not lost. The numbers are guesses
+until the evaluation has measured many real answers.
 
 The fixed baseline has no call budget and no model to pay for, but it runs on
 the same clock. So what counts as out of time is decided here for both modes, by

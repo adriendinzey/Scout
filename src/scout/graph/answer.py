@@ -424,7 +424,8 @@ LONGEST_REASON: Final = 60
 # request's own figures by their value (`budget_figures`).
 _PRICE: Final = re.compile(
     r"(?<![^\W\d])(?:pounds?|quid|gbp|euros?|eur|dollars?|usd)(?![^\W\d])"
-    r"|\d[\s(-]*(?:per person )?(?:(?:a|per|each)[\s-]night\b|/\s*night\b|nightly\b)",
+    # Not across the end of a sentence: "Sleeps 2. A night bus stops outside."
+    r"|\d(?:(?!\.\s)\W)*(?:per\W+person\W+)?(?:(?:a|per|each)\W+night\b|/\s*night\b|nightly\b)",
     re.IGNORECASE,
 )
 _NUMBER: Final = re.compile(r"\d+(?:\.\d+)?")
@@ -465,8 +466,8 @@ _ANOTHER_GUEST: Final = re.compile(
     re.IGNORECASE,
 )
 _SEVERAL_GUESTS: Final = re.compile(
-    rf"\b(?:(three)|two|both|several|many|other) guests (?:also )?(?:{_SAID}|(?:say|find|feel"
-    r"|think|note|mention|call|describe|warn|love|praise|complain|report|write|enjoy|agree)\b)",
+    rf"\b(?:(three)|two|both|several|many|other) guests (?:also )?(?:{_SAID}|(?:say|note"
+    r"|mention|describe|warn|praise|complain|report|write)\b)",
     re.IGNORECASE,
 )
 
