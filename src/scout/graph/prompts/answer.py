@@ -57,8 +57,8 @@ it, with that review as evidence.
 - Rest every claim on the evidence you gave for it, the small ones too. To say something \
 more, give the evidence for it as well, or leave it out. The one exception is saying that \
 nothing in the reviews or facts shows something they asked for. Say so when that is true of \
-the main thing they asked for, as "it does not list a piano" or "nothing mentions a bakery", \
-never as "it has no piano": a host may not have listed it.
+the main thing they asked for, as "nothing here mentions a piano". Write "it does not list \
+a piano" only when a fact says so, and never "it has no piano": a host may not have listed it.
 - When you mention the request or who is coming, keep to what the guest said. Do not add to \
 it, count again, or fill in what they left open.
 - What one guest wrote is that guest's view, so write "one guest found it sunny" and not \

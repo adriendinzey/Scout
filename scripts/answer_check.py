@@ -50,7 +50,6 @@ from typing import Any, cast
 
 import anthropic
 import psycopg
-from pydantic import ValidationError
 
 from scout.config import Settings, get_settings
 from scout.graph.answer import (
@@ -62,6 +61,7 @@ from scout.graph.answer import (
     answer_from,
     build_request,
     check_evidence,
+    read_reply,
     shortlist,
     wanted_amenities,
 )
@@ -340,19 +340,11 @@ def send(
     keep(path, record, "Answered, and not read yet.")
     allowed_s = answer_call_s(settings.answer_timeout_s - ANSWER_READS_S) or 0.0
     late = "" if seconds <= allowed_s else f" (a run may only have {allowed_s:g})"
-    if not isinstance(came_back, LlmResponse):
-        kind = type(came_back).__name__
-        record["error"] = f"{kind}: {came_back}"
-        answer = answer_from(brief, came_back)
-        keep(path, record, f"{record['error']}\n\n{render_answer(answer)}")
-        kept = sum(item.reason is not None for item in answer.recommendations)
-        say(f"  {kind} after {seconds:.1f} s{late}, {kept} reasons kept, counted as ${cost:.5f}")
-        # A reply that could not be used is a finding, and the next may be fine. A call
-        # that failed would most likely fail again, and may be billed again.
-        return isinstance(came_back, LlmResponseError)
-
+    failed = not isinstance(came_back, LlmResponse)
+    if failed:
+        record["error"] = f"{type(came_back).__name__}: {came_back}"
     answer = answer_from(brief, came_back)
-    evidence = check_each_piece(brief, came_back)
+    evidence = check_each_piece(brief, read_reply(came_back))
     kept = sum(item.reason is not None for item in answer.recommendations)
     record["read"] = {
         "evidence": evidence,
@@ -361,7 +353,8 @@ def send(
         "no_reasons": answer.no_reasons,
     }
     bad = [piece for piece in evidence if piece["dropped"] is not None]
-    page = [render_answer(answer), "", f"Evidence thrown away: {len(bad)} of {len(evidence)}"]
+    page = [record["error"], ""] if failed else []
+    page += [render_answer(answer), "", f"Evidence thrown away: {len(bad)} of {len(evidence)}"]
     page += [
         f"  {piece['dropped']}, for listing {piece['listing']}: {piece['document']}: "
         f"{piece['words']}"
@@ -369,21 +362,27 @@ def send(
     ]
     keep(path, record, "\n".join(page))
     unwritten = "" if answer.no_reasons is None else f"NO REASONS: {answer.no_reasons}. "
+    spent = "tokens not reported"
+    if usage is not None:
+        prompt = usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens
+        spent = (
+            f"{prompt} tokens in, {usage.output_tokens} of {request.max_tokens} "
+            f"out{thinking(sender.recorder)}"
+        )
     say(
-        f"  {seconds:.1f} s{late}. {unwritten}{kept} reasons kept, thrown away: "
-        f"{', '.join(answer.dropped) or 'none'}. {len(evidence)} pieces of evidence, thrown "
-        f"away: {', '.join(piece['dropped'] for piece in bad) or 'none'}. "
-        f"{came_back.usage.input_tokens} tokens in, {came_back.usage.output_tokens} of "
-        f"{request.max_tokens} out{thinking(sender.recorder)}, ${cost:.5f}"
+        f"  {f'{type(came_back).__name__}, ' if failed else ''}{seconds:.1f} s{late}. "
+        f"{unwritten}{kept} reasons kept, thrown away: {', '.join(answer.dropped) or 'none'}. "
+        f"{len(evidence)} pieces of evidence, thrown away: "
+        f"{', '.join(piece['dropped'] for piece in bad) or 'none'}. {spent}, ${cost:.5f}"
     )
-    return True
+    # A reply that could not be used is a finding, and the next may be fine. A call that
+    # failed would most likely fail again, and may be billed again.
+    return not isinstance(came_back, LlmApiError)
 
 
-def check_each_piece(brief: Brief, response: LlmResponse) -> list[dict[str, Any]]:
+def check_each_piece(brief: Brief, reply: Reply | None) -> list[dict[str, Any]]:
     """Every piece of evidence in a reply, and why it was thrown away if it was."""
-    try:
-        reply = Reply.model_validate(response.json_output)
-    except ValidationError:
+    if reply is None:
         return []  # Nor could the answer read it, and that is what is reported.
     sources = brief.sources()
     return [

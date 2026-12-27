@@ -17,7 +17,7 @@ from langgraph.runtime import Runtime
 from scout.graph.answer import USAGE_LABEL, AnswerUpdate, answer_node
 from scout.graph.parse import ParseResult
 from scout.graph.state import RunContext, Services
-from scout.llm.backend import LlmApiError, LlmRequest, LlmTimeoutError
+from scout.llm.backend import LlmApiError, LlmRequest, LlmTimeoutError, TextBlock
 from scout.llm.fake_backend import (
     FakeBackend,
     FakeTurn,
@@ -304,9 +304,11 @@ def test_what_was_finished_of_a_reply_cut_short_is_shown_and_all_of_it_is_priced
 ) -> None:
     usage = UsageAccumulator()
 
-    update = answer(
-        clock, FakeBackend([replace(answer_turn(2, 1), stop_reason="max_tokens")]), usage=usage
-    )
+    (block,) = answer_turn(2, 1).content
+    assert isinstance(block, TextBlock)
+    turn = replace(json_turn(block.text[: block.text.index('"third"')]), stop_reason="max_tokens")
+
+    update = answer(clock, FakeBackend([turn]), usage=usage)
 
     assert update["answer"].cut_short
     assert [item.listing.candidate.id for item in update["answer"].recommendations] == [2, 1]

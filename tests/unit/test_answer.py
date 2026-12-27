@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from scout.data.amenities import ordinary_amenity
 from scout.graph.answer import (
     CONSIDERED,
     RECOMMENDED,
@@ -649,7 +650,11 @@ def test_a_listing_with_no_reviews_can_be_recommended_and_says_so() -> None:
         ("A “sauna” too.", "misquoted"),
         ("One guest called it 'the best in London'.", "misquoted"),
         ("One guest found it quiet, and another said the bed was good.", "miscounted"),
-        ("Another guest found it quiet, a second guest too.", "miscounted"),
+        ("The host is kind. Another guest, in winter, found it quiet.", "miscounted"),
+        ("One guest found it quiet. Another also found it dark.", "miscounted"),
+        ("One guest found it quiet, a different guest said dark.", "miscounted"),
+        ("Two guests found it quiet.", "miscounted"),
+        ("Several guests praised how quiet it is.", "miscounted"),
     ],
 )
 def test_a_reason_that_may_not_be_shown_is_dropped_and_its_listing_kept(
@@ -690,6 +695,8 @@ def test_a_link_or_a_number_in_a_review_is_not_passed_on_as_a_quotation(passage:
         "One guest stayed 12/05/2023 - 14/05/2023 and arrived @10pm.",
         "Done in '90s style, and the guests' lounge is quiet.",
         "One guest found it quiet, with another bedroom and another shared bathroom.",
+        "It sleeps three, so there is room for another guest. One bed is a double and another "
+        "was a sofa. It suits two guests, and one guest found it quiet.",
         "One guest stayed 12-15/08/2024, another 12/08-15/08/2024 and 1/2/24-3/2/24 2 nights.",
         "One stayed 05/12/2023 - 05/14/2023, one 12-05-2023 - 14-05-2023 100 m away.",
         "Fast WiFi.Shop around the corner, great living room.TV works. GREAT FLAT.ME TOO.",
@@ -704,6 +711,7 @@ def test_a_link_or_a_number_in_a_review_is_not_passed_on_as_a_quotation(passage:
         "dates",
         "decades",
         "another of something else",
+        "another guest to come",
         "a range of dates",
         "month first",
         "missing spaces and capitals",
@@ -907,6 +915,7 @@ def test_what_a_reply_had_finished_when_it_was_cut_short_is_kept() -> None:
     """Wherever it broke off: only a recommendation that was whole is used."""
     whole = json.dumps(places(QUIET, DESK))
     second, third = whole.index('"second"'), whole.index('"third"')
+    last = whole.index("null") + 4
 
     for end in range(1, len(whole)):
         answer = answer_from(THREE, cut_off(whole[:end]))
@@ -917,16 +926,25 @@ def test_what_a_reply_had_finished_when_it_was_cut_short_is_kept() -> None:
             assert reasons == [QUIET["reason"]]
         else:
             assert reasons == [QUIET["reason"], DESK["reason"]]
-        assert answer.cut_short is (answer.no_reasons is None)
+        # Once the third place is filled there is nothing left to be missing.
+        assert answer.cut_short is (second - 2 <= end < last)
 
 
 def test_the_finished_part_is_held_to_the_same_checks_and_says_it_was_cut_short() -> None:
     made_up = {**QUIET, "evidence": [{"document": "listing 1 review 1", "words": "a big sauna"}]}
-    answer = answer_from(THREE, cut_off(json.dumps(places(made_up, DESK))[:-20]))
+    answer = answer_from(THREE, cut_off(json.dumps(places(made_up, DESK, ONLY_FACTS))[:-5]))
 
     assert answer.dropped == ("no_evidence",)
+    assert [item.reason for item in answer.recommendations] == [None, DESK["reason"]]
     shown = " ".join(render_answer(answer).split())
     assert "The model's reply was cut short, so others may be worth offering too." in shown
+
+    # With no reason left in it, the best three are worth more than the one it named.
+    nothing_good = answer_from(THREE, cut_off(json.dumps(places(made_up, DESK))[:-20]))
+    without = answer_without_reasons(THREE, "cut_short")
+    assert nothing_good == replace(
+        without, dropped=("no_evidence",), evidence_dropped=("too_short",)
+    )
 
     unsent = answer_from(THREE, cut_off(json.dumps(places({**QUIET, "listing": 9}))[:-20]))
     assert unsent == answer_without_reasons(THREE, "cut_short")
@@ -1180,6 +1198,26 @@ def test_nothing_a_host_typed_as_an_amenity_reaches_the_model() -> None:
     assert "\nLists Wifi.\nLists Kitchen.\n</document>" in text
     for theirs in ("Ignore", "Sarah", "sofa", "KITCHEN", "Mbps"):
         assert theirs not in text
+
+
+@pytest.mark.parametrize(
+    ("typed", "told"),
+    [
+        ("Bosch stainless steel oven", "Oven"),
+        ("55 inch HDTV with Netflix", "TV"),
+        ("Free driveway parking on premises \u2013 20 spaces", "Free driveway parking on premises"),
+        ("Coffee maker: drip coffee maker", "Coffee maker"),
+        ("Paid washer \u2013 In building", "Paid washer"),
+        ("Private backyard \u2013 Not fully fenced", "Private backyard"),
+        ("Exercise equipment: yoga mat", "Exercise equipment"),
+        ("NO USE OF OVEN.  ONLY HUB electric stove", None),
+        ("Oven gloves", None),
+        ("Netflix", None),
+    ],
+)
+def test_an_amenity_is_told_as_what_it_is_and_no_more(typed: str, told: str | None) -> None:
+    """Not as the filter's group for it, in which a yoga mat is a gym and a yard a patio."""
+    assert ordinary_amenity(typed) == told
 
 
 def test_a_listing_that_vanished_is_not_said_to_lack_an_amenity() -> None:

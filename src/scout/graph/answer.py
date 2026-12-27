@@ -486,12 +486,20 @@ _TYPED_QUOTE: Final = re.compile(
     r"|(?<!\w)['\u2018](?!\d|n\b)(.+?)['\u2019](?!\w)"
 )
 
-# A guest after the first. "Another" of anything else, a bedroom or ten minutes, is no guest.
+# Another guest who is said to have written something. "Another" of anything else, a bedroom
+# or ten minutes, is no guest, and nor is one there is room for.
+_WROTE: Final = (
+    r"(?:also |even |only )?(?:said|says|found|finds|felt|thought|noted|notes|mentioned|mentions"
+    r"|called|calls|described|describes|warned|warns|loved|liked|praised|complained|reported"
+    r"|wrote|writes|enjoyed|stayed|slept|heard)\b"
+)
 _ANOTHER_GUEST: Final = re.compile(
-    r"\b(?:another|a (?:second|third))\s+(?:(?:guest|visitor|traveller|traveler)\b"
-    r"|(?:said|says|found|felt|thought|noted|mentioned|called|described|warned|loved|liked"
-    r"|praised|complained|reported|wrote|had|was|could|enjoyed|slept|heard)\b)",
+    rf"\b(?:another|a (?:second|third|different)|the other)(?: guest)? {_WROTE}"
+    r"|(?<!for )\banother guest\b(?! (?:to|in)\b)",
     re.IGNORECASE,
+)
+_SEVERAL_GUESTS: Final = re.compile(
+    rf"\b(?:two|three|both|several|many|other) guests {_WROTE}", re.IGNORECASE
 )
 
 
@@ -596,7 +604,7 @@ def check_reason(
         return "no_evidence"
     if not _quotes_only_what_was_sent(text, sources, brief.query):
         return "misquoted"
-    if 1 + len(_ANOTHER_GUEST.findall(text)) > max(1, _guests_behind(evidence)):
+    if _guests_spoken_of(text) > max(1, _guests_behind(evidence)):
         return "miscounted"
     quotes: list[GuestQuote] = []
     facts: list[str] = []
@@ -608,6 +616,11 @@ def check_reason(
         else:
             quotes.append(GuestQuote(passages=tuple(said), written=source.review.date))
     return CheckedReason(text=text, quotes=tuple(quotes), facts=tuple(facts))
+
+
+def _guests_spoken_of(text: str) -> int:
+    """The fewest guests ``text`` can mean. It misses what is worded in some other way."""
+    return max(1 + len(_ANOTHER_GUEST.findall(text)), 2 if _SEVERAL_GUESTS.search(text) else 1)
 
 
 def _guests_behind(evidence: Sequence[Passage]) -> int:
@@ -777,21 +790,33 @@ def answer_from(brief: Brief, came_back: LlmResponse | LlmError) -> Answer:
     A reply that ran out of room is used as far as it got. What it had finished is held to
     the same checks, and the answer says that it was cut short.
     """
+    why = why_no_reasons(came_back) if isinstance(came_back, LlmError) else "unreadable"
+    reply = read_reply(came_back)
+    if reply is None:
+        return answer_without_reasons(brief, why)
+    answer = _checked(brief, reply, otherwise=why)
+    if why != "cut_short" or answer.no_reasons is not None:
+        return answer
+    if not any(item.reason for item in answer.recommendations):
+        # One listing with nothing said for it is worse than the best three.
+        whole = answer_without_reasons(brief, why)
+        return replace(whole, dropped=answer.dropped, evidence_dropped=answer.evidence_dropped)
+    return replace(answer, cut_short="third" not in reply.model_fields_set)
+
+
+def read_reply(came_back: LlmResponse | LlmError) -> Reply | None:
+    """What the model recommended, as far as there is any of it to read."""
     if isinstance(came_back, LlmCutShortError):
-        part = finished_part(came_back.raw_output)
-        if part is not None:
-            answer = _checked(brief, part, otherwise="cut_short")
-            return replace(answer, cut_short=answer.no_reasons is None)
+        return _finished_part(came_back.raw_output)
     if isinstance(came_back, LlmError):
-        return answer_without_reasons(brief, why_no_reasons(came_back))
+        return None
     try:
-        reply = Reply.model_validate(came_back.json_output)
+        return Reply.model_validate(came_back.json_output)
     except ValidationError:
-        return answer_without_reasons(brief, "unreadable")
-    return _checked(brief, reply, otherwise="unreadable")
+        return None
 
 
-def finished_part(text: str) -> Reply | None:
+def _finished_part(text: str) -> Reply | None:
     """The recommendations a reply had finished when it was cut short, if any.
 
     Each place holds a whole JSON object or nothing: one that breaks off inside is left

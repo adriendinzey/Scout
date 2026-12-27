@@ -524,8 +524,10 @@ pick had to be one. The note now says only which listings the first place is kep
 of the four also said that nothing mentions a kitchen, which all three listings list. No
 filter has kitchens, so nothing had told the model. The common amenities a listing lists are
 now among its facts, by names from a fixed list, because an amenity can be any text a host
-typed. That adds about 1,300 tokens, by estimate, to a prompt of about 5,000. The last counted one guest as
-two, so a reason that speaks of more guests than it has reviews behind it is dropped. **None of
+typed. The list names 99.7% of what London listings give. For the rest nothing is said, so
+the model is told to write that nothing mentions a thing, not that it is not there. That adds about 1,300 tokens, by estimate, to a prompt of about 5,000. The last counted one guest as
+two, so a reason that speaks of "another guest", or of several, with too few reviews behind
+it is dropped. A count worded some other way gets through. **None of
 this has been tried on the real model yet.**
 
 **Everything is in English**, whatever the request is in. The prompt says so. Reviews are
@@ -546,7 +548,7 @@ the model does not write, code does:
 | What happened | What the answer is |
 |---|---|
 | Nothing was found | That none meets the filters, if every listing was checked, or else that the search found nothing, and the budget searched. No call is made |
-| The reply was cut short after at least one whole recommendation | What it had finished, held to the same checks, and that there may be others |
+| The reply was cut short after at least one whole recommendation whose reason can be kept | What it had finished, held to the same checks, and that there may be others |
 | The model timed out, refused, had finished nothing or replied in another shape, or the API failed | The best three by rank, with their facts and no reasons, and why there are none |
 | The query had reached its cost ceiling, or under 5 seconds were left | The same, and no call is made |
 | A reason could not be kept | Its listing is still recommended, without it |
@@ -1492,7 +1494,7 @@ if the agent finishes without calling a tool or a limit ends the run first.
 | `answer.recommendations[].amenities_listed`, `amenities_not_listed` | Every amenity the request asked for or hinted at, by whether the listing's own list has it |
 | `answer.recommendations[].reason` | The model's words, checked. `null` when it wrote none, or none that could stay. Left out by `--redact` |
 | `answer.recommendations[].quotes`, `facts` | What the reason rests on: sentences from the scrubbed reviews, one entry for each guest, and stored facts. `quotes` is left out by `--redact` |
-| `answer.recommendations[].reason_dropped` | Why the reason was thrown away, if one was: `blank`, `too_long`, `no_evidence`, `misquoted`, `miscounted`, `price` or `contact` |
+| `answer.recommendations[].reason_dropped` | Why the reason was thrown away, if one was: `blank`, `too_long`, `no_evidence`, `misquoted`, `miscounted` (it speaks of more guests than there are reviews behind it), `price` or `contact` |
 | `answer.no_reasons` | Why code wrote the whole answer, or `null`: `cost_ceiling`, `no_time`, `timed_out`, `refused`, `cut_short`, `unreadable` or `call_failed` |
 | `answer.cut_short` | `true` when the model ran out of room and this is the part of its reply it had finished |
 | `answer.reasons_dropped`, `evidence_dropped` | Every reason and every piece of evidence thrown away, by kind, those for listings not recommended included. A reason about a listing that was not sent is an `unknown_listing`. Evidence is dropped as `no_such_document`, `another_listing`, `not_found`, `too_short`, `part_of_a_fact`, `contact` or `too_many` |

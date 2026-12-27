@@ -528,10 +528,9 @@ def columns_for_spelling(raw: str) -> frozenset[str]:
 
 
 #: The amenities an answer's model may be told a listing has, by the name it is told.
-#: The common ones, commonest first: each is on at least 1% of the London listings of
-#: 2026-06-19. A fixed list, because an amenity can be any text a host typed, and that
-#: must never reach the model. The rest are sent under their group's name if they have
-#: one, and otherwise not at all.
+#: First the common ones, commonest first: each is on at least 1% of the London listings of
+#: 2026-06-19. Then rarer ones a guest might ask for. A fixed list, because an amenity can
+#: be any text a host typed, and that must never reach the model.
 ORDINARY_AMENITIES: Final[tuple[str, ...]] = (
     "Wifi",
     "Smoke alarm",
@@ -685,6 +684,65 @@ ORDINARY_AMENITIES: Final[tuple[str, ...]] = (
     "Record player",
     "Pocket wifi",
     "Central air conditioning",
+    # Rarer, and worth asking for.
+    "Pool",
+    "Shared pool",
+    "Private pool",
+    "Shared indoor pool",
+    "Private indoor pool",
+    "Shared outdoor pool",
+    "Private outdoor pool",
+    "Sauna",
+    "Shared sauna",
+    "Private sauna",
+    "Shared hot tub",
+    "Private hot tub",
+    "Shared gym",
+    "Private gym",
+    "Gym in building",
+    "Shared gym in building",
+    "Private gym in building",
+    "Gym nearby",
+    "Shared gym nearby",
+    "Private gym nearby",
+    "Shared backyard",
+    "Paid washer",
+    "Paid dryer",
+    "Free washer",
+    "Free driveway parking on premises",
+    "Free residential garage on premises",
+    "Free parking garage on premises",
+    "Paid valet parking on premises",
+    "Paid parking lot on premises",
+    "Paid parking garage on premises",
+    "Paid parking garage off premises",
+    "Shared BBQ grill",
+    "Private BBQ grill",
+    "Outdoor kitchen",
+    "Outdoor shower",
+    "Hammock",
+    "Bikes",
+    "Children's bikes",
+    "Children's playroom",
+    "Baby bath",
+    "Baby monitor",
+    "Changing table",
+    "Standalone high chair",
+    "Folding or convertible high chair",
+    "Fireplace guards",
+    "Game console",
+    "Arcade games",
+    "Pool table",
+    "Ping pong table",
+    "Movie theater",
+    "Lake access",
+    "Beach access",
+    "Resort access",
+    "River view",
+    "Canal view",
+    "Doorman",
+    "Mosquito net",
+    "Recycling",
 )
 
 _ORDINARY_BY_FOLDED_NAME: Final[Mapping[str, str]] = {
@@ -692,16 +750,49 @@ _ORDINARY_BY_FOLDED_NAME: Final[Mapping[str, str]] = {
 }
 
 
+#: What Airbnb writes after an amenity's name: how many, how fast, whose, or when.
+_AFTER_THE_NAME: Final = re.compile(r" - |: ")
+
+#: A thing given with its make or its size, by what it is. A host may have typed the rest,
+#: and may have written that there is none.
+_THE_THING_ITSELF: Final[tuple[tuple[re.Pattern[str], str], ...]] = tuple(
+    (re.compile(rf"(?!.*\b(?:no|not|without)\b){pattern}"), name)
+    for pattern, name in (
+        (r".+ oven", "Oven"),
+        (r".+ stove", "Stove"),
+        (r".+ refrigerator", "Refrigerator"),
+        (r"(?:.+ )?sound system(?: with .+)?", "Sound system"),
+        (r"(?:\d+ inch )?(?:hd)?tv(?: with .+)?", "TV"),
+        (r"fast wifi", "Wifi"),
+        (r"ac|window ac unit", "Air conditioning"),
+        (r".+ body soap", "Body soap"),
+        (r".+ shampoo", "Shampoo"),
+        (r".+ conditioner", "Conditioner"),
+    )
+)
+
+
+@lru_cache(maxsize=_SPELLING_CACHE)
+def ordinary_amenity(raw: str) -> str | None:
+    """Our name for one amenity as a listing gives it, or ``None`` if there is none.
+
+    Not the filter's group for it. Those are wide on purpose, so that a search misses
+    nothing, and a guest told of a "Gym" would find a yoga mat.
+    """
+    name = _AFTER_THE_NAME.split(fold_amenity(raw))[0]
+    for spelled in (fold_amenity(raw), name):
+        if spelled in _ORDINARY_BY_FOLDED_NAME:
+            return _ORDINARY_BY_FOLDED_NAME[spelled]
+    return next((ours for thing, ours in _THE_THING_ITSELF if thing.fullmatch(name)), None)
+
+
 def ordinary_amenities(listed: Iterable[str]) -> tuple[str, ...]:
     """The ordinary amenities in a listing's own list, by our names and in our order.
 
-    What is missing here may still be in the listing's own words, so its absence shows
-    only that the listing does not list it under an ordinary name.
+    Of all the amenities London listings give, 99.7% have one. What is missing here may
+    still be in the listing's own words, so nothing may say that it is not listed.
     """
-    held: set[str] = set()
-    for raw in listed:
-        name = _ORDINARY_BY_FOLDED_NAME.get(fold_amenity(raw))
-        held |= {name} if name else {group.name for group in groups_for_spelling(raw)}
+    held = {ordinary_amenity(raw) for raw in listed}
     return tuple(name for name in ORDINARY_AMENITIES if name in held)
 
 

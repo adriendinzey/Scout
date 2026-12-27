@@ -208,8 +208,9 @@ EvidenceDropped = Literal[
 ]
 
 #: Why a reason was thrown away: it says nothing, it runs on, none of its evidence was
-#: good, it puts words that were not sent in quotation marks, it names a price, it holds a
-#: link, an address or a phone number, or it is about a listing nobody sent.
+#: good, it puts words that were not sent in quotation marks, it speaks of more guests than
+#: there are reviews behind it, it names a price, it holds a link, an address or a phone
+#: number, or it is about a listing nobody sent.
 ReasonDropped = Literal[
     "blank",
     "too_long",

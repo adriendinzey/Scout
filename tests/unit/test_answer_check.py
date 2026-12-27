@@ -177,14 +177,18 @@ def test_the_evidence_thrown_away_is_reported_and_why(
 def test_a_reply_cut_short_is_kept_with_the_answer_the_guest_would_get(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    client = StubClient(answered(QUIET, stop_reason="max_tokens"))
+    reply = SdkTextBlock(type="text", text=QUIET.text[:-20])
+    client = StubClient(answered(reply, stop_reason="max_tokens"))
     assert check([ASK], services(), tmp_path, sender(client, Purse(max_calls=1, max_usd=1.0)))
 
     assert record(tmp_path)["response"]["stop_reason"] == "max_tokens"
     page = " ".join((tmp_path / "01-quiet.txt").read_text().split())
     assert "The model's reply was cut short, so others may be worth offering too." in page
     assert "One guest found it quiet." in page
-    assert "LlmCutShortError after 0.0 s, 1 reasons kept" in capsys.readouterr().out
+    assert record(tmp_path)["read"]["reasons_kept"] == 1
+    printed = capsys.readouterr().out
+    assert "LlmCutShortError, 0.0 s" in printed
+    assert "1 reasons kept, thrown away: none. 1 pieces of evidence" in printed
 
 
 @pytest.mark.parametrize(

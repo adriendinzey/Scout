@@ -31,7 +31,7 @@ from scripts.whole_runs import (
 from scout.config import Settings
 from scout.graph.state import Services
 from scout.llm.anthropic_backend import AnthropicBackend
-from scout.llm.backend import LlmApiError, LlmBackend, LlmRequest, LlmTimeoutError
+from scout.llm.backend import LlmApiError, LlmBackend, LlmRequest, LlmTimeoutError, TextBlock
 from scout.llm.fake_backend import FakeBackend, FakeTurn, error_turn, json_turn
 from scout.llm.pricing import UnknownModelError
 from scout.retrieval.search import RetrievalError
@@ -125,6 +125,22 @@ def test_each_request_is_run_once_and_kept_in_all_four_forms(
     ):
         assert "Sarah" not in safe
         assert "stand-in for the model wrote" not in safe
+
+
+def test_a_reply_cut_short_is_told_apart_from_a_whole_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def out_of_room(request: LlmRequest) -> FakeTurn:
+        turn = stand_in(request)
+        if request.system != whole_runs.ANSWER_PROMPT:
+            return turn
+        (block,) = turn.content
+        assert isinstance(block, TextBlock)
+        cut = block.text[: block.text.index('"second"')]
+        return replace(json_turn(cut), stop_reason="max_tokens")
+
+    assert ask_each(batch(tmp_path, out_of_room), QUERIES[:1])
+    assert "1 recommended, 1 with a reason (reply cut short), thrown" in capsys.readouterr().out
 
 
 def test_a_batch_can_carry_on_from_where_another_stopped(tmp_path: Path) -> None:
