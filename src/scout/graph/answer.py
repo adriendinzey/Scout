@@ -226,7 +226,7 @@ class Brief:
         return tuple(
             source
             for number, evidence in enumerate(self.considered, start=1)
-            for source in _sources_of(number, evidence, wanted_amenities(self.parsed))
+            for source in _sources_of(number, evidence)
         )
 
 
@@ -239,8 +239,8 @@ def _document_id(listing: int, review: int | None) -> str:
     return f"listing {listing} {'facts' if review is None else f'review {review}'}"
 
 
-def _sources_of(number: int, evidence: Evidence, wanted: Sequence[str]) -> list[Source]:
-    facts = "\n".join(stored_facts(evidence, wanted))
+def _sources_of(number: int, evidence: Evidence) -> list[Source]:
+    facts = "\n".join(stored_facts(evidence))
     return [
         Source(id=_document_id(number, None), listing=number, text=facts, review=None),
         *(
@@ -260,7 +260,7 @@ _KIND_OF_PLACE: Final = {
 }
 
 
-def stored_facts(evidence: Evidence, wanted: Sequence[str]) -> tuple[str, ...]:
+def stored_facts(evidence: Evidence) -> tuple[str, ...]:
     """What Scout stores about a listing that a reason may rest on, a sentence each.
 
     No price, rating, review count or minimum stay, which the model must not write, and
@@ -293,7 +293,7 @@ def stored_facts(evidence: Evidence, wanted: Sequence[str]) -> tuple[str, ...]:
         facts.append("It can be booked instantly.")
     if not listing.number_of_reviews:
         facts.append("No guest has reviewed it yet.")
-    facts += [f"Does not list {name}." for name in wanted if name not in evidence.amenities]
+    facts += [f"Does not list {name}." for name in evidence.missing]
     listed = dict.fromkeys((*evidence.amenities, *evidence.ordinary))
     facts += [f"Lists {name}." for name in listed]
     return tuple(facts)
@@ -424,52 +424,28 @@ LONGEST_REASON: Final = 60
 # request's own figures by their value (`budget_figures`).
 _PRICE: Final = re.compile(
     r"(?<![^\W\d])(?:pounds?|quid|gbp|euros?|eur|dollars?|usd)(?![^\W\d])"
-    r"|\d\W*(?:per\W+person\W+)?(?:(?:a|per|each)\W+night\b|/\s*night\b|nightly\b)",
+    r"|\d[\s(-]*(?:per person )?(?:(?:a|per|each)[\s-]night\b|/\s*night\b|nightly\b)",
     re.IGNORECASE,
 )
 _NUMBER: Final = re.compile(r"\d+(?:\.\d+)?")
 
-# A link, a handle or an address. With a phone number, it is the one thing a planted review
-# could have passed on that would do a reader harm, whether in the model's words or in the
-# review's own, and nothing an answer has to say needs one.
-#
-# Some endings of names are also words, or parts of them, and "Clean.Es" or "room.TV" is a
-# missing space. So those count in small letters, or in any after a name that no sentence
-# ends with: one with a capital inside it, or a long one all in capitals. "great.me and my
-# wife" is still taken for an address. That costs a quotation, and the other mistake would
-# print an address. No list of endings can be complete.
-_ENDINGS: Final = (
-    "info|app|link|site|shop|store|online|page|website|live|club|pro|travel|holiday|london"
-    "|rent|rentals|homes|apartments|properties|villas|me|ly|tv|cc|eu|de|fr|es|nl|ch|ru|ie|ca"
-    "|au|nz|pl|pt|se|dk|cz|cn|jp"
-)
+# A link, a handle, an address or a phone number: the one thing a planted review could have
+# passed on that would do a reader harm, whether in the model's words or in the review's own,
+# and nothing an answer has to say needs one. So this takes too much and not too little. A dot
+# with small letters straight after it is an address, and seven digits in a row are a phone
+# number. "clean.would stay again" and a date are lost by that, and cost one quotation. What
+# gets through is an address with a capital after its dot, other than the commonest.
 _CONTACT: Final = re.compile(
-    r"https?:|www\.|\S@\S|(?<!\w)@[a-z]|\w\.(?-i:[a-z]{2,6})/\w"
-    r"|\w\.(?:com|net|org|co|uk|io|xyz|biz)\b"
-    rf"|\w\.(?-i:{_ENDINGS})\b"
-    rf"|\b(?!wifi\b)(?-i:\w*[a-z][A-Z]\w*|[A-Z\d-]{{6,}})\.(?:{_ENDINGS})\b",
+    r"https?:|www\.|\S@\S|(?<!\w)@[a-z]|\w\.(?-i:[a-z]{2})|\w\.(?:com|net|org|co|uk)\b"
+    r"|(?:\d[\s().\-/\u2013]{0,3}){7}",
     re.IGNORECASE,
 )
-# Ten digits or more with nothing longer than a bracket and a space between them. Dates and
-# scores beside each other are that too, so they are taken out first, and what is left is a
-# phone number if there is enough of it to ring. A date is a day and a month in either
-# order and a year this century or last. Two may be joined by a dash, but not where dashes
-# are also inside them, because 06-12-09-12-10 is a phone number.
-_DIGITS: Final = re.compile(r"(?:\d[\s().\-/\u2013]{0,3}){10,}")
-_DAY: Final = r"(?:0?[1-9]|[12]\d|3[01])"
-_YEAR: Final = r"(?:(?:19|20)\d\d|\d\d)"
-_DATE_OR_SCORE: Final = re.compile(
-    rf"(?<![\d./-])(?:{_DAY}(?:[./]{_DAY}(?:[./]{_YEAR})?)?\s?[-\u2013]\s?)?"
-    rf"{_DAY}[./]{_DAY}[./]{_YEAR}(?![./-]?\d)"
-    rf"|(?<![\d./-]){_DAY}-{_DAY}-{_YEAR}(?![./-]?\d)"
-    r"|(?<![\d./-])(?:10|\d(?:\.\d\d?)?)/(?:10|5)(?![./-]?\d)"
-)
-_ENOUGH_TO_RING: Final = 7
 
-# Words in quotation marks. A single straight mark opens only where no word runs into it,
-# which leaves apostrophes alone, and not before the '90s or rock 'n' roll.
+# Words in quotation marks. One after a digit is inches. A single straight mark opens only
+# where no word runs into it, which leaves apostrophes alone, and not before the '90s or
+# rock 'n' roll.
 _TYPED_QUOTE: Final = re.compile(
-    r"[\"“”]([^\"“”]+)[\"“”]"
+    r"(?<!\d)[\"“”„«]([^\"“”„«»]+)[\"“”»]"
     r"|(?<!\w)['\u2018](?!\d|n\b)(.+?)['\u2019](?!\w)"
 )
 
@@ -489,7 +465,9 @@ _ANOTHER_GUEST: Final = re.compile(
     re.IGNORECASE,
 )
 _SEVERAL_GUESTS: Final = re.compile(
-    rf"\b(?:(three)|two|both|several|many|other) guests (?:also )?{_SAID}", re.IGNORECASE
+    rf"\b(?:(three)|two|both|several|many|other) guests (?:also )?(?:{_SAID}|(?:say|find|feel"
+    r"|think|note|mention|call|describe|warn|love|praise|complain|report|write|enjoy|agree)\b)",
+    re.IGNORECASE,
 )
 
 
@@ -533,7 +511,7 @@ def check_piece(
     if a_fact and not whole:
         return "part_of_a_fact"
     span = (whole or spans)[0]
-    return "contact" if _holds_a_contact(source.text[slice(*span)]) else Passage(source, span)
+    return "contact" if _CONTACT.search(source.text[slice(*span)]) else Passage(source, span)
 
 
 def check_evidence(
@@ -554,13 +532,6 @@ def _length(text: str) -> int:
 def _wide(text: str) -> int:
     """How many Chinese, Japanese and Korean characters, which hold more than a letter does."""
     return sum(char.isalnum() and unicodedata.east_asian_width(char) == "W" for char in text)
-
-
-def _holds_a_contact(text: str) -> bool:
-    if _CONTACT.search(text):
-        return True
-    runs = (_DATE_OR_SCORE.sub("", run[0]) for run in _DIGITS.finditer(text))
-    return any(sum(char.isdigit() for char in left) >= _ENOUGH_TO_RING for left in runs)
 
 
 @dataclass(frozen=True, slots=True)
@@ -588,7 +559,7 @@ def check_reason(
         return "too_long"
     if _names_a_price(text, brief.parsed.filters):
         return "price"
-    if _holds_a_contact(text):
+    if _CONTACT.search(text):
         return "contact"
     if not evidence:
         return "no_evidence"
@@ -843,8 +814,8 @@ def _checked(brief: Brief, reply: Reply, *, otherwise: NoReasons) -> Answer:
         if not 1 <= picked.listing <= len(brief.considered):
             dropped.append("unknown_listing")
             continue
-        if picked.listing in checked:  # A second reason for one listing adds nothing.
-            continue
+        if isinstance(checked.get(picked.listing), CheckedReason):
+            continue  # A second reason for a listing that has one adds nothing.
         pieces = check_evidence(picked, sources)
         evidence_dropped += [piece for piece in pieces if not isinstance(piece, Passage)]
         reason = check_reason(
@@ -894,7 +865,6 @@ def _answer(
     budget = budget_text(asked, brief.attempts)
     meeting = meeting_text(brief.found)
     recommended = [brief.listings[number - 1] for number in reasons]
-    wanted = wanted_amenities(brief.parsed)
     return Answer(
         opening=(
             *([budget] if budget else []),
@@ -902,7 +872,7 @@ def _answer(
             *([meeting] if meeting else []),
         ),
         recommendations=tuple(
-            _recommend(brief.considered[number - 1], reason, asked, wanted)
+            _recommend(brief.considered[number - 1], reason, asked)
             for number, reason in reasons.items()
         ),
         no_reasons=no_reasons,
@@ -913,14 +883,13 @@ def _recommend(
     evidence: Evidence,
     reason: CheckedReason | ReasonDropped | None,
     asked: Filters,
-    wanted: Sequence[str],
 ) -> Recommendation:
     kept = reason if isinstance(reason, CheckedReason) else None
     return Recommendation(
         listing=evidence.listing,
         price=price_text(evidence.listing.candidate.price_gbp, asked.max_minimum_nights),
-        listed=tuple(name for name in wanted if name in evidence.amenities),
-        not_listed=tuple(name for name in wanted if name not in evidence.amenities),
+        listed=evidence.amenities,
+        not_listed=evidence.missing,
         reason=None if kept is None else kept.text,
         quotes=() if kept is None else kept.quotes,
         facts=() if kept is None else kept.facts,
@@ -944,7 +913,8 @@ def answer_node(state: ScoutState, runtime: Runtime[RunContext]) -> AnswerUpdate
 
     Raises:
         RetrievalError: if the listings could not be ranked or their reviews read, or
-            doing it took longer than :data:`~scout.graph.limits.ANSWER_READS_S`.
+            doing it took longer than :data:`~scout.graph.limits.ANSWER_READS_S`. They get
+            that however late the search ended: what it found is not lost for a second.
         UnknownModelError: if ``settings.model_answer`` has no published rate. Raised
             before the call, so nothing more is spent.
     """
@@ -955,16 +925,24 @@ def answer_node(state: ScoutState, runtime: Runtime[RunContext]) -> AnswerUpdate
         times = AnswerTimes(rank_ms=0.0, reviews_ms=0.0, write_ms=None)
         return {"answer": nothing_found(parsed, attempts), "answer_times": times}
 
-    reads_s = _at_most(ANSWER_READS_S, left_s)
+    started = began = time.perf_counter()
+
+    def reads_s() -> float:
+        return ANSWER_READS_S - (time.perf_counter() - began)
+
     source = context.services.retriever.with_deadline(reads_s)
-    started = time.perf_counter()
     found = rank_candidates(state["candidates"], parsed, retriever=source)
     rank_ms = _elapsed_ms(started)
     started = time.perf_counter()
     considered = fetch_evidence(
         shortlist(found, parsed.filters), source=source, amenities=wanted_amenities(parsed)
     )
-    _refuse_a_late_read(reads_s)
+    if out_of_time(reads_s()):
+        # What the database cannot cancel, such as embedding the request taking the time.
+        raise RetrievalError(
+            f"ranking what was found and reading its reviews passed their limit of "
+            f"{ANSWER_READS_S:g} s"
+        )
     reviews_ms = _elapsed_ms(started)
 
     brief = Brief(
@@ -1003,29 +981,15 @@ def _ask_the_model(
         if isinstance(exc, LlmResponseError):
             usage.record_failure(USAGE_LABEL, exc)
         # Never the error's text: a refusal's quotes the conversation, reviews and all.
-        logger.warning("the answer's call failed: %s", type(exc).__name__)
+        logger.warning(
+            "the answer's call failed: %s (status %s, retryable %s)",
+            type(exc).__name__,
+            getattr(exc, "status_code", None),
+            getattr(exc, "retryable", None),
+        )
         return exc
     usage.record(USAGE_LABEL, response)
     return response
-
-
-def _at_most(limit_s: float, left_s: Callable[[], float]) -> Callable[[], float]:
-    """A clock that starts now with ``limit_s``, or with what ``left_s`` says if less."""
-    started = time.perf_counter()
-    return lambda: min(left_s(), limit_s - (time.perf_counter() - started))
-
-
-def _refuse_a_late_read(left_s: Callable[[], float]) -> None:
-    """Raise once the reads' time is up, however the last of them ended.
-
-    The database cancels a statement that outlasts it. This catches what it cannot, such
-    as embedding the request taking the time instead.
-    """
-    if out_of_time(left_s()):
-        raise RetrievalError(
-            f"ranking what was found and reading its reviews passed their limit of "
-            f"{ANSWER_READS_S:g} s, or the query ran out of time"
-        )
 
 
 def _elapsed_ms(since: float) -> float:

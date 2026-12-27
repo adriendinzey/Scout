@@ -1717,6 +1717,7 @@ def documented_answer(
                 for text in wrote.get(item.candidate.name, ["A nice place."])
             ),
             amenities=("Dedicated workspace",) if item.meets_request else (),
+            missing=() if item.meets_request else ("Dedicated workspace",),
         )
         for item in shortlist(found, asked.filters)
     )

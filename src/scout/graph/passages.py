@@ -47,18 +47,18 @@ _CUT_SHORT: Final = re.compile(
 def sentence_ends(text: str) -> list[int]:
     """Where each sentence of ``text`` stops.
 
-    A pause ("not... quiet") does not end one, and nor does a full stop after an initial or
-    a word cut short: a passage cut there could lose the "no" from "no A.C. or heating".
-    Shown a little too much, a reader is not misled.
+    Nothing does with a small letter after it ("not... quiet", "NOT (!) clean", "not esp.
+    quiet"), and nor does a full stop after an initial or a word cut short: a passage cut
+    there could lose the "no" from "no A.C. or heating". Shown a little too much, a reader
+    is not misled.
     """
     return [stop.end() for stop in _STOP.finditer(text) if not _goes_on(text, stop)]
 
 
 def _goes_on(text: str, stop: re.Match[str]) -> bool:
-    if stop["marks"] == ".":
-        return _CUT_SHORT.search(text[: stop.start()]) is not None
-    a_pause = stop["marks"] is not None and set(stop["marks"]) <= {".", "\u2026"}
-    return a_pause and text[stop.end() :].lstrip()[:1].islower()
+    if text[stop.end() :].lstrip()[:1].islower():
+        return True
+    return stop["marks"] == "." and _CUT_SHORT.search(text[: stop.start()]) is not None
 
 
 def line_ends(text: str) -> list[int]:

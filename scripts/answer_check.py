@@ -448,7 +448,9 @@ def main(arguments: Sequence[str] | None = None) -> int:
     except (RuntimeError, UnknownModelError, psycopg.Error, OSError) as exc:
         # Each error Scout raises for a database, an index or a model that is not there
         # is one of these. Anything else is a bug, and shows its traceback.
-        sys.stderr.write(f"the check failed: {type(exc).__name__}: {exc}\n")
+        # A database error names the listing by its id, so it is not quoted.
+        why = f": {exc}" if isinstance(exc, CheckError | UnknownModelError | OSError) else ""
+        sys.stderr.write(f"the check failed: {type(exc).__name__}{why}\n")
     say(f"{purse.calls} calls, ${purse.spent_usd:.5f}")
     return 0 if done else 1
 

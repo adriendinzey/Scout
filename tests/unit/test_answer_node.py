@@ -217,18 +217,21 @@ def test_the_model_is_not_asked_with_too_little_time_for_a_reply(clock: Clock) -
 
 
 @pytest.mark.parametrize(
-    ("elapsed_s", "left_s"), [(40.0, 3.0), (58.0, 2.0)], ids=["three seconds", "all that is left"]
+    "elapsed_s", [40.0, 58.0, 63.0], ids=["on time", "nearly out of time", "after the query's end"]
 )
-def test_ranking_and_the_reviews_share_one_short_limit(
-    clock: Clock, elapsed_s: float, left_s: float
+def test_ranking_and_the_reviews_share_one_short_limit_however_late_it_is(
+    clock: Clock, elapsed_s: float
 ) -> None:
+    """A search can end late, and what it found is still ranked and shown."""
     listings = Slow(clock, rank_s=0.5, read_s=0.125)
 
-    answer(clock, FakeBackend([answer_turn()]), listings, elapsed_s=elapsed_s)
+    update = answer(clock, FakeBackend([answer_turn()]), listings, elapsed_s=elapsed_s)
 
     (remaining_s,) = listings.deadlines
     # Half a second to rank, and a quarter for each of four listings.
-    assert remaining_s() == pytest.approx(left_s - 1.5)
+    assert remaining_s() == pytest.approx(3.0 - 1.5)
+    assert update["answer"].recommendations
+    assert update["answer"].no_reasons == (None if elapsed_s == 40.0 else "no_time")
 
 
 @pytest.mark.parametrize(

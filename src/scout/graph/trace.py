@@ -277,7 +277,7 @@ def render_answer(answer: Answer, *, redact: bool = False) -> str:
     """The answer as a guest reads it.
 
     ``redact`` leaves out listings' names, the reasons and guests' words, for the same
-    reason :func:`render_trace` does. What is left is facts any filter can test.
+    reason :func:`render_trace` does. What is left is what code wrote and the stored facts.
     """
     said = [*answer.opening]
     if answer.no_reasons is not None:
@@ -315,7 +315,7 @@ def _render_recommendation(
     if item.reason is not None:
         lines += _indented(REDACTED_REASON if redact else item.reason)
     elif item.dropped is not None:
-        lines += _indented("No reason: the one written could not be checked against the listing.")
+        lines += _indented("No reason: the one written did not pass the checks.")
     elif answer.no_reasons is None:
         lines += _indented(
             "No reason was written. It is first because it is a whole place that meets every "
@@ -872,9 +872,9 @@ def _render_totals(run: RunResult) -> list[str]:
         took += ", and the rest waiting for the agent to choose"
     if run.stop_reason == "timeout":
         took += f"{', or' if run.mode == 'agent' else ', and the rest'} on a call that was cut off"
-    # A call to the model that timed out may have been billed, and never came back
-    # to be priced.
-    unpriced = run.answer.no_reasons == "timed_out" or (
+    # A call to the model that timed out or failed may have been billed, and never came
+    # back to be priced.
+    unpriced = run.answer.no_reasons in ("timed_out", "call_failed") or (
         run.mode == "agent" and run.stop_reason == "timeout"
     )
     at_least = "at least " if unpriced else ""
@@ -1364,8 +1364,8 @@ POSTABLE: Final[Mapping[str, Spec]] = {
     # written by code, and goes with it, so that one rule covers both modes.
     "unmet_filters": SCALARS,
     # What code wrote: which candidate by its place in the list, its price as already
-    # given with the candidate, amenities by our names for them, facts any filter can
-    # test, and the kinds of anything thrown away. Not a reason, which the model writes
+    # given with the candidate, amenities and stored facts by our names for them,
+    # and the kinds of anything thrown away. Not a reason, which the model writes
     # after reading reviews, and not a guest's words or the date they were written.
     "answer": {
         "opening": SCALARS,

@@ -136,9 +136,18 @@ def test_a_passage_is_widened_to_whole_sentences(words: str, shown: str) -> None
     assert widen(words, REVIEW) == shown
 
 
-def test_a_review_typed_without_capitals_still_has_sentences() -> None:
-    text = "great place. the street is quiet at night. book at www.example.com. thanks"
-    assert widen("street is quiet at night", text) == "the street is quiet at night."
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The street is not esp. quiet at night.",
+        "It was NOT (!) quiet at night.",
+        "Would I call it quiet? not quiet at night!",
+        "great place. it is never quiet at night. thanks",
+    ],
+)
+def test_no_sentence_ends_before_a_small_letter(text: str) -> None:
+    """What follows may be the rest of it, and the "not" is in what came before."""
+    assert widen("quiet at night", text) == text
 
 
 def test_a_sentence_in_chinese_ends_without_a_space() -> None:

@@ -706,6 +706,8 @@ ORDINARY_AMENITIES: Final[tuple[str, ...]] = (
     "Shared gym nearby",
     "Private gym nearby",
     "Shared backyard",
+    "Shared backyard - Not fully fenced",
+    "Private backyard - Not fully fenced",
     "Paid washer",
     "Paid dryer",
     "Free washer",
@@ -746,44 +748,33 @@ ORDINARY_AMENITIES: Final[tuple[str, ...]] = (
 )
 
 _ORDINARY_BY_FOLDED_NAME: Final[Mapping[str, str]] = {
-    fold_amenity(name): name for name in ORDINARY_AMENITIES
+    **{fold_amenity(name): name for name in ORDINARY_AMENITIES},
+    "ac": "Air conditioning",
+    "portable air conditioner": "Portable air conditioning",
+    "window ac unit": "Air conditioning",
 }
 
-
-#: What Airbnb writes after an amenity's name, where leaving it off leaves the name true.
-#: A pool "available seasonally" is not one of them: told as a pool, it may be shut.
-_HARMLESS_DETAIL: Final = re.compile(
-    r"(?: - (?:\d+ mbps|\d+ spaces?|in (?:unit|building)|(?:not )?fully fenced|level \d"
-    r"|available upon request|always at the listing|split type ductless system"
-    r"|available all year(?:, open (?:\d+|specific) hours)?(?:, heated)?(?:, lap pool)?"
-    r"|open (?:\d+|specific) hours)"
-    r"|(?<=coffee maker): .+|(?<=exercise equipment): .+|(?<=clothing storage): .+"
-    r"|(?<=game console): .+|(?<=bbq grill): .+|(?<=indoor fireplace): .+)$"
-)
-
-#: A thing given with its make or its size, by what it is. A few words of it at most, and
-#: none that takes it back: a host may have typed that the oven is broken.
-_MAKE: Final = r"(?:\S+ ){1,5}"
-_TAKEN_BACK: Final = re.compile(
-    r"\b(?:no|not|non|none|never|without|unavailable|cannot|only|broken|except|n/a)\b|n't\b"
-)
-#: Not what a guest means by an oven or a stove.
-_NOT_A_COOKER: Final = r"(?!.*(?:microwave|toaster|fryer|halogen|pizza|wood|log.burn))"
-_THE_THING_ITSELF: Final[tuple[tuple[re.Pattern[str], str], ...]] = tuple(
-    (re.compile(pattern), name)
-    for pattern, name in (
-        (rf"{_NOT_A_COOKER}{_MAKE}oven", "Oven"),
-        (rf"{_NOT_A_COOKER}{_MAKE}stove", "Stove"),
-        (rf"{_MAKE}refrigerator", "Refrigerator"),
-        (rf"(?:{_MAKE})?sound system(?: with .+)?", "Sound system"),
-        (r"(?:\d+ inch )?(?:hd)?tv(?: with .+)?", "TV"),
-        (r"fast wifi", "Wifi"),
-        (rf"ac|window ac unit|(?:{_MAKE})?air conditioner", "Air conditioning"),
-        (rf"{_MAKE}body soap", "Body soap"),
-        (rf"{_MAKE}shampoo", "Shampoo"),
-        (rf"{_MAKE}(?<!fabric )conditioner", "Conditioner"),
-    )
-)
+#: The words that may come before an amenity's name, or after it and a dash, a colon or
+#: "with", and leave the name true: a make or a size, and what kind, how many or when. Any
+#: other word and the amenity gets no name. So a wine refrigerator is not a refrigerator, a
+#: broken oven is not an oven, and nobody has to think of every way to say so.
+_MAKES_AND_SIZES: Final = """
+    stainless steel electric gas induction single double inch bluetooth fast bosch siemens samsung
+    smeg aeg miele neff beko hotpoint zanussi lg indesit electrolux whirlpool ikea bose sonos sony
+    other
+"""
+_KINDS_AND_TIMES: Final = """
+    and mbps space spaces in unit building available upon request always at the listing level fully
+    fenced split type ductless system all year open specific hours heated
+    standard premium cable netflix amazon prime video disney+ hbo max hulu apple tv chromecast roku
+    fire dvd player bluetooth aux
+    drip coffee maker machine espresso nespresso french press pour-over keurig
+    yoga mat free weights stationary bike treadmill elliptical rowing workout bench
+    closet walk-in wardrobe dresser charcoal gas electric wood-burning ethanol
+    ps3 ps4 ps5 xbox one series x nintendo switch wii
+"""
+_WORDS_BEFORE: Final = frozenset(_MAKES_AND_SIZES.split())
+_WORDS_AFTER: Final = frozenset(_KINDS_AND_TIMES.split())
 
 
 @lru_cache(maxsize=_SPELLING_CACHE)
@@ -791,23 +782,25 @@ def ordinary_amenity(raw: str) -> str | None:
     """Our name for one amenity as a listing gives it, or ``None`` if there is none.
 
     Not the filter's group for it. Those are wide on purpose, so that a search misses
-    nothing, and a guest told of a "Gym" would find a yoga mat. When in doubt there is no
-    name, because one that is wrong would be shown to a guest as a stored fact.
+    nothing, and a guest told of a "Gym" would find a yoga mat.
     """
     spelled = fold_amenity(raw)
-    name = _HARMLESS_DETAIL.sub("", spelled)
-    for given in (spelled, name):
-        if given in _ORDINARY_BY_FOLDED_NAME:
-            return _ORDINARY_BY_FOLDED_NAME[given]
-    if _TAKEN_BACK.search(spelled):
-        return None
-    return next((ours for thing, ours in _THE_THING_ITSELF if thing.fullmatch(name)), None)
+    if spelled in _ORDINARY_BY_FOLDED_NAME:
+        return _ORDINARY_BY_FOLDED_NAME[spelled]
+    name, *detail = re.split(r" - |: | with ", spelled, maxsplit=1)
+    for word in re.findall(r"[^\s,]+", "".join(detail)):
+        if not (word in _WORDS_AFTER or word.isdecimal()):
+            return None
+    words = name.split()
+    while words and (words[0] in _WORDS_BEFORE or words[0].isdecimal()):
+        del words[0]
+    return _ORDINARY_BY_FOLDED_NAME.get(" ".join(words))
 
 
 def ordinary_amenities(listed: Iterable[str]) -> tuple[str, ...]:
     """The ordinary amenities in a listing's own list, by our names and in our order.
 
-    Of all the amenities London listings give, 99.7% have one. What is missing here may
+    Of all the amenities London listings give, 99.3% have one. What is missing here may
     still be in the listing's own words, so nothing may say that it is not listed.
     """
     held = {ordinary_amenity(raw) for raw in listed}

@@ -16,7 +16,7 @@ import psycopg
 import pytest
 from pydantic import ValidationError
 
-from scout.config import Settings
+from scout.config import LEAST_ANSWER_S, Settings
 from scout.graph.limits import (
     ANSWER_CHECKS_S,
     ANSWER_READS_S,
@@ -142,6 +142,7 @@ def test_a_setting_that_could_never_leave_the_model_time_is_refused() -> None:
     """The least there may be is the answer's three parts, each at its own limit."""
     least = ANSWER_READS_S + ANSWER_CHECKS_S + WORTH_TRYING_S
     allowed = Settings(_env_file=None, answer_timeout_s=least)  # type: ignore[call-arg]
+    assert least == LEAST_ANSWER_S
     assert answer_call_s(allowed.answer_timeout_s - ANSWER_READS_S) == WORTH_TRYING_S
     with pytest.raises(ValidationError, match="answer_timeout_s"):
         Settings(_env_file=None, answer_timeout_s=least - 0.1)  # type: ignore[call-arg]

@@ -16,11 +16,11 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final, Protocol
 
-from scout.data.amenities import ordinary_amenities
+from scout.data.amenities import columns_for_spelling, ordinary_amenities, ordinary_amenity
 from scout.graph.parse import ParseResult
 from scout.retrieval.filters import Filters
 from scout.retrieval.ranking import RankedListing, rank_listings
-from scout.retrieval.search import Candidate, Lookups, Measurement, RetrievalError
+from scout.retrieval.search import Candidate, Measurement, RetrievalError
 from scout.tools.base import ListingSource
 from scout.tools.detail import ReviewExcerpt, fetch_listing, fetch_reviews
 
@@ -49,9 +49,12 @@ class Evidence:
     #: which is not a reason to leave the listing out, nor proof that nobody
     #: reviewed it: the candidate's `number_of_reviews` says that.
     reviews: tuple[ReviewExcerpt, ...]
-    #: Those of the amenities asked about that the listing's own list holds, by the
-    #: name that was asked. Never the host's spelling, which can be free text.
+    #: What the listing's own list has of the amenities asked about, by our names for what
+    #: is there and not by the name asked: a yoga mat meets a filter for a gym, and is not
+    #: a gym. Never the host's spelling, which can be free text.
     amenities: tuple[str, ...] = ()
+    #: Those asked about that its list has nothing of.
+    missing: tuple[str, ...] = ()
     #: The rest of its list, as far as :func:`~scout.data.amenities.ordinary_amenities`
     #: has a name for it. What an answer can be told about an ask no filter expresses.
     ordinary: tuple[str, ...] = ()
@@ -102,12 +105,8 @@ def _evidence_for(listing: RankedListing, wanted: Sequence[str], source: Listing
     detail = fetch_listing(listing.candidate.id, source)
     if detail is None:
         raise _gone(listing.candidate.id)
-    return Evidence(
-        listing=listing,
-        reviews=reviews,
-        amenities=_which_of(wanted, detail.amenities, source.lookups),
-        ordinary=ordinary_amenities(detail.amenities),
-    )
+    there, missing = _asked_about(wanted, detail.amenities)
+    return Evidence(listing, reviews, there, missing, ordinary_amenities(detail.amenities))
 
 
 def _reviews(listing_id: int, source: ListingSource) -> tuple[ReviewExcerpt, ...]:
@@ -117,16 +116,28 @@ def _reviews(listing_id: int, source: ListingSource) -> tuple[ReviewExcerpt, ...
     return result.reviews
 
 
-def _which_of(wanted: Sequence[str], listed: Sequence[str], lookups: Lookups) -> tuple[str, ...]:
-    """Which of ``wanted`` are in a listing's own list, matched as an amenity filter matches.
+def _asked_about(
+    wanted: Sequence[str], listed: Sequence[str]
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """What a listing's own list has of ``wanted``, by our names for it, and what it lacks.
 
-    "Free driveway parking on premises - 20 spaces" and "Free parking on premises" are
-    one amenity to a filter, through the column both spellings map to, so they are one
-    here.
+    Found the way an amenity filter finds it, by the wide group a spelling is in. One that
+    was found and has no name of ours is neither: nothing can be said of it.
     """
-    columns = lookups.indexed_amenities
-    held = {columns.get(name, name) for name in listed}
-    return tuple(name for name in wanted if columns.get(name, name) in held)
+    there: dict[str, None] = {}
+    missing: list[str] = []
+    names = {raw: ordinary_amenity(raw) for raw in listed}
+    for name in wanted:
+        group = columns_for_spelling(name)
+        found = [
+            ours
+            for raw, ours in names.items()
+            if ours == name
+            or group & (columns_for_spelling(raw) | columns_for_spelling(ours or ""))
+        ]
+        there |= dict.fromkeys(ours for ours in found if ours)
+        missing += [] if found else [name]
+    return tuple(there), tuple(missing)
 
 
 def _gone(listing_id: int) -> RetrievalError:

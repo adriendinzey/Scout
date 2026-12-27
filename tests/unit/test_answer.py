@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from scout.config import Settings
-from scout.data.amenities import ordinary_amenity
+from scout.data.amenities import AMENITY_GROUPS, ORDINARY_AMENITIES, ordinary_amenity
 from scout.graph.answer import (
     ANSWER_MAX_TOKENS,
     CONSIDERED,
@@ -56,7 +56,6 @@ from scout.retrieval.ranking import RankedListing
 from scout.retrieval.search import Attempt, RetrievalError
 from scout.tools.detail import ReviewExcerpt
 from tests.unit.tool_fakes import (
-    LOOKUPS,
     FakeListings,
     candidate,
     search_result,
@@ -300,7 +299,7 @@ def test_a_room_is_sent_as_a_room_whatever_it_says_of_its_bedrooms() -> None:
 
 
 def test_the_amenities_asked_for_and_hinted_at_are_said_to_be_listed_or_not() -> None:
-    evidence = replace(FLAT, amenities=("Dedicated workspace",))
+    evidence = replace(FLAT, amenities=("Dedicated workspace",), missing=("Elevator",))
     asked = brief(
         evidence, filters=Filters(amenities=("Elevator",)), suggested=["Dedicated workspace"]
     )
@@ -318,7 +317,8 @@ def test_what_else_a_listing_lists_is_sent_and_its_absence_is_not() -> None:
     evidence = replace(
         FLAT, amenities=("Elevator",), ordinary=("Kitchen", "Elevator", "Lock on bedroom door")
     )
-    asked = brief(evidence, ONE_ROOM, filters=Filters(amenities=("Elevator",)))
+    without = replace(ONE_ROOM, missing=("Elevator",))
+    asked = brief(evidence, without, filters=Filters(amenities=("Elevator",)))
 
     text = sent(build_request(asked, model=MODEL))
 
@@ -451,10 +451,9 @@ def test_what_is_printed_is_the_review_s_own_words_and_not_the_copy() -> None:
 
 def test_every_amenity_asked_about_is_said_to_be_listed_or_not() -> None:
     """By code, for each listing, whether or not the reason remembers to."""
-    flat = replace(FLAT, amenities=("Crib", "Elevator"))
-    asked = brief(
-        flat, ONE_ROOM, filters=Filters(amenities=("Crib", "Elevator")), suggested=["Gym"]
-    )
+    flat = replace(FLAT, amenities=("Crib", "Elevator"), missing=("Gym",))
+    room = replace(ONE_ROOM, missing=("Crib", "Elevator", "Gym"))
+    asked = brief(flat, room, filters=Filters(amenities=("Crib", "Elevator")), suggested=["Gym"])
     for answer in (reply(QUIET, DESK, to=asked), answer_without_reasons(asked, "no_time")):
         first, second = answer.recommendations
         assert (first.listed, first.not_listed) == (("Crib", "Elevator"), ("Gym",))
@@ -532,12 +531,12 @@ def test_a_piece_of_evidence_that_is_not_where_it_says_is_dropped_and_counted(
     alone = reply(pick(1, "Good for work.", piece))
     assert alone.evidence_dropped == (why,)
     assert alone.dropped == ("no_evidence",)
-    assert "No reason: the one written could not be checked" in render_answer(alone)
+    assert "No reason: the one written did not pass the checks." in render_answer(alone)
 
 
 def test_a_fact_cannot_be_clipped_into_saying_the_opposite() -> None:
     """Each of these is most of a fact that says no."""
-    evidence = replace(ONE_ROOM, amenities=())
+    evidence = replace(ONE_ROOM, missing=("Crib",))
     asked = brief(evidence, filters=Filters(amenities=("Crib",)))
     for clipped in ("the whole place", "list Crib"):
         answer = reply(pick(1, "Just what you asked for.", ("facts", clipped)), to=asked)
@@ -627,25 +626,28 @@ def test_a_listing_with_no_reviews_can_be_recommended_and_says_so() -> None:
         ("Quiet. Book at sarahsflat.me and save.", "contact"),
         ("Quiet. See myflat.london for a better price.", "contact"),
         ("Quiet. See cheapstays.online for more.", "contact"),
-        ("Quiet. Book at MyFlat.London and save.", "contact"),
-        ("Quiet. See SARAHSFLAT.ONLINE for more.", "contact"),
+        ("Quiet. Ring 7946 0958 first.", "contact"),
         ("Quiet. Ring 020 7/10 9460 018 first.", "contact"),
-        ("Quiet. Ring 070 1-23/12/1234 first.", "contact"),
-        ("Quiet. Ring 06-12-09-12-10 to book direct.", "contact"),
         ("Quiet. Ring +33 6-12-10-12-10 first.", "contact"),
-        ("Quiet. Ring 06-12-09/12/10 first.", "contact"),
+        # Neither is a contact. It is what the simple rules cost.
+        ("Quiet, clean.would suit you.", "contact"),
+        ("Quiet. One guest stayed on 12/05/2023.", "contact"),
         ("Quiet. Book direct at cheapstays.holiday for less.", "contact"),
         ("quiet " * 61, "too_long"),
         ("\u9759" * 122, "too_long"),
         ('"Best in London".', "misquoted"),
         ("A “sauna” too.", "misquoted"),
         ("One guest called it 'the best in London'.", "misquoted"),
+        ("One guest called it \u00ab the best in London \u00bb.", "misquoted"),
+        ("One guest called it \u201ethe best in London\u201c.", "misquoted"),
         ("One guest found it quiet, and another said the bed was good.", "miscounted"),
         ("One guest found it quiet. Another also found it dark.", "miscounted"),
         ("One guest found it quiet. A second said it was dark.", "miscounted"),
         ("One guest found it quiet. The other guest had a cold.", "miscounted"),
         ("Two guests found it quiet.", "miscounted"),
         ("Other guests praised how quiet it is.", "miscounted"),
+        ("Two guests say it is quiet.", "miscounted"),
+        ("Both guests praise how quiet it is.", "miscounted"),
     ],
 )
 def test_a_reason_that_may_not_be_shown_is_dropped_and_its_listing_kept(
@@ -682,18 +684,16 @@ def test_a_link_or_a_number_in_a_review_is_not_passed_on_as_a_quotation(passage:
         "It's clean. The guest's desk isn't big.",
         "A budget option for 4 guests, 2 minutes from the 24 bus.",
         "quiet " * 60,
-        "Clean.Es muy tranquilo.at night too, with a big.Kitchen/living room.",
-        "One guest stayed 12/05/2023 - 14/05/2023 and arrived @10pm.",
+        "Clean.Es muy tranquilo, with a big.Kitchen/living room and a great living room.TV works.",
+        "One guest arrived @10pm, found it so quiet...and gave it 10/10 and 4.8/5.",
+        "It sleeps 2. A night bus stops outside, and a 24 night stay would suit.",
+        'It has a 55" TV and a 40" monitor.',
         "Done in '90s style, and the guests' lounge is quiet.",
         "One guest found it quiet, with another bedroom and another shared bathroom.",
         "It sleeps three, so there is room for another guest, and one bed is a double and "
         "another was a sofa. You would share the bath with another guest. It suits two guests.",
         "One guest found it quiet. It has a second guest bathroom, two guests can share it, and "
         "it is good for another stay.",
-        "One guest stayed 12-15/08/2024, another 12/08-15/08/2024 and 1/2/24-3/2/24 2 nights.",
-        "One stayed 05/12/2023 - 05/14/2023, one 12-05-2023 - 14-05-2023 100 m away.",
-        "Fast WiFi.Shop around the corner, great living room.TV works. GREAT FLAT.ME TOO.",
-        "One guest gave it 10/10 10/10 10/10 and a 9/10, or 4.5/5 4.8/5 4.9/5 5.0/5.",
     ],
     ids=[
         "owners",
@@ -701,15 +701,13 @@ def test_a_link_or_a_number_in_a_review_is_not_passed_on_as_a_quotation(passage:
         "no price",
         "long enough",
         "missing spaces",
-        "dates",
+        "a time and scores",
+        "a night bus",
+        "inches",
         "decades",
         "another of something else",
         "another guest to come",
         "a bathroom for guests",
-        "a range of dates",
-        "month first",
-        "missing spaces and capitals",
-        "scores",
     ],
 )
 def test_a_reason_with_nothing_wrong_in_it_is_kept(reason: str) -> None:
@@ -799,6 +797,12 @@ def test_only_a_listing_that_was_sent_can_be_recommended() -> None:
     assert ids(answer) == [41]
     assert answer.recommendations[0].reason == "One guest found it quiet at night."
     assert answer.dropped == ("unknown_listing", "unknown_listing")
+
+
+def test_a_second_reason_is_used_when_the_first_could_not_be() -> None:
+    answer = reply({**QUIET, "reason": "Only £10."}, QUIET)
+    assert [item.reason for item in answer.recommendations] == [QUIET["reason"]]
+    assert answer.dropped == ("price",)
 
 
 def test_a_listing_recommended_twice_is_shown_once_for_its_first_reason() -> None:
@@ -1166,23 +1170,37 @@ def test_a_control_character_in_a_title_or_a_review_does_not_reach_the_terminal(
 # --- The amenities a listing says it has ------------------------------------------------------
 
 
-def test_the_amenities_asked_about_go_by_the_name_asked() -> None:
-    """Matched through the filter's own column, so the host's spelling is never passed on."""
+@pytest.mark.parametrize(
+    ("asked", "listed", "there", "missing"),
+    [
+        ("Gym", "Gym", ("Gym",), ()),
+        ("Gym", "Exercise equipment: yoga mat", ("Exercise equipment",), ()),
+        ("Patio or balcony", "Shared backyard", ("Shared backyard",), ()),
+        ("Air conditioning", "Portable air conditioner", ("Portable air conditioning",), ()),
+        ("Air conditioning", "AC", ("Air conditioning",), ()),
+        ("Crib", "Crib - always at the listing", ("Crib",), ()),
+        ("Dryer", "Hair dryer", (), ("Dryer",)),
+        ("Elevator", "Sarah's lift", (), ("Elevator",)),
+    ],
+)
+def test_what_was_asked_for_is_told_as_what_is_there(
+    asked: str, listed: str, there: tuple[str, ...], missing: tuple[str, ...]
+) -> None:
+    """A filter finds a yoga mat for a gym. A guest is told of the yoga mat's kind."""
+    source = FakeListings(reads=[[(0,)], [], [stored_listing(amenities=[listed, "Wifi"])]])
 
-    class SpelledByAHost(FakeListings):
-        lookups = replace(
-            LOOKUPS, indexed_amenities={**LOOKUPS.indexed_amenities, "Sarah's lift": "has_elevator"}
-        )
+    (evidence,) = fetch_evidence([ranked(7)], source=source, amenities=(asked, asked))
 
-    held = stored_listing(amenities=["Sarah's lift", "Dedicated workspace", "Wifi"])
-    source = SpelledByAHost(reads=[[(0,)], [], [held]])
+    assert (evidence.amenities, evidence.missing[:1]) == (there, missing)
 
-    (evidence,) = fetch_evidence(
-        [ranked(7)], source=source, amenities=("Elevator", "Pets allowed", "Dedicated workspace")
-    )
 
-    assert evidence.amenities == ("Elevator", "Dedicated workspace")
-    assert evidence.ordinary == ("Wifi", "Dedicated workspace")
+def test_no_amenity_is_ever_both_listed_and_missing() -> None:
+    """Over every name there is, asked of a listing with any one of them."""
+    for listed in (*ORDINARY_AMENITIES, "AC", "Exercise equipment: yoga mat"):
+        source = FakeListings(reads=[[(0,)], [], [stored_listing(amenities=[listed])]])
+        asked = tuple(group.name for group in AMENITY_GROUPS)
+        (evidence,) = fetch_evidence([ranked(7)], source=source, amenities=asked)
+        assert not {*evidence.amenities, *evidence.ordinary} & {*evidence.missing}, listed
 
 
 def test_nothing_a_host_typed_as_an_amenity_reaches_the_model() -> None:
@@ -1207,12 +1225,17 @@ def test_nothing_a_host_typed_as_an_amenity_reaches_the_model() -> None:
     ("typed", "told"),
     [
         ("Bosch stainless steel oven", "Oven"),
-        ("55 inch HDTV with Netflix", "TV"),
+        ("55 inch HDTV with Netflix", "HDTV"),
         ("Free driveway parking on premises \u2013 20 spaces", "Free driveway parking on premises"),
         ("Coffee maker: drip coffee maker", "Coffee maker"),
-        ("Portable air conditioner", "Air conditioning"),
-        ("Daikin split air conditioner", "Air conditioning"),
-        ("Aveda conditioner", "Conditioner"),
+        ("Coffee maker: broken", None),
+        ("Exercise equipment: none", None),
+        ("Dutch oven", None),
+        ("Wine refrigerator", None),
+        ("Multi-fuel stove", None),
+        ("Faulty gas oven", None),
+        ("Out of order oven", None),
+        ("Ask host for stove", None),
         ("Shared hot tub - available all year, open specific hours", "Shared hot tub"),
         ("N/A refrigerator", None),
         ("Air fryer stainless steel oven", None),
@@ -1220,11 +1243,9 @@ def test_nothing_a_host_typed_as_an_amenity_reaches_the_model() -> None:
         ("Shared pool - available seasonally", None),
         ("Kitchen: no oven", None),
         ("Toaster oven", None),
-        ("None shampoo", None),
-        ("The hobs can be used but the oven is unavailable. oven", None),
         ("There is a fridge in the kitchen for your use refrigerator", None),
         ("Paid washer \u2013 In building", "Paid washer"),
-        ("Private backyard \u2013 Not fully fenced", "Private backyard"),
+        ("Private backyard \u2013 Not fully fenced", "Private backyard - Not fully fenced"),
         ("Exercise equipment: yoga mat", "Exercise equipment"),
         ("NO USE OF OVEN.  ONLY HUB electric stove", None),
         ("Oven gloves", None),

@@ -247,8 +247,9 @@ class Recommendation:
     listing: RankedListing
     #: What it costs, in the terms the guest asked in. Written by code.
     price: str
-    #: Of the amenities the request asked for or hinted at, those the listing says it has
-    #: and those it does not. Said by code, because a reason can forget to.
+    #: What the listing lists of the amenities the request asked for or hinted at, by our
+    #: name for what is there, and those it has nothing of. Said by code, because a reason
+    #: can forget to.
     listed: tuple[str, ...]
     not_listed: tuple[str, ...]
     #: The model's words, checked. ``None`` when it wrote none, or none that could stay.
@@ -277,7 +278,8 @@ class Answer:
     recommendations: tuple[Recommendation, ...]
     #: Set when code wrote the whole answer although there were listings.
     no_reasons: NoReasons | None = None
-    #: Every reason thrown away, those for listings not recommended included.
+    #: Every reason that failed a check, those for listings not recommended included. A
+    #: second one for a listing that has a good one is passed over and not counted.
     dropped: tuple[ReasonDropped, ...] = ()
     #: Every piece of evidence thrown away, those behind a reason that was kept included.
     evidence_dropped: tuple[EvidenceDropped, ...] = ()

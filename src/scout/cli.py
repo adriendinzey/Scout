@@ -309,7 +309,7 @@ def _most_calls(settings: Settings) -> str:
     turns = max_turns(Limits.from_settings(settings))
     return (
         f"each query makes {parse}, then up to {turns} more as the agent searches, and one to "
-        f"write the answer. No call is made once the query has cost "
+        f"write the answer. After parsing, none is made once the query has cost "
         f"{dollar_limit(settings.max_query_cost_usd)} (SCOUT_MAX_QUERY_COST_USD)"
     )
 
@@ -433,7 +433,7 @@ def ask(
 
     Every query is paid for. Parsing makes one call to Claude, or two if the first
     answer is rejected. By default the agent then makes up to 11 more. One last call
-    writes the reasons. None is made once the query has cost $0.10
+    writes the reasons. After parsing, none is made once the query has cost $0.10
     (SCOUT_MAX_QUERY_COST_USD). Fixed mode makes only the first and the last.
 
     Exits 0 when the run completes, including when a limit ended it or nothing
