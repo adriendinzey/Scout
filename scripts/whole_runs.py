@@ -17,8 +17,8 @@ ceiling on what a run may spend (`--run-usd`).
 **No request is asked twice**, whatever its answer is like. Two limits are checked before
 each run, and the first one reached ends the batch: `--max-runs`, and `--max-usd`, which the
 money already spent and the most the next run could cost must fit in together. A call that
-failed, or was made again, may have been billed without saying so. Each counts as the most a
-call could cost.
+never came back, or was made again, may have been billed without saying so. Each counts as
+the most a call could cost, and so does whatever ended a run that failed.
 
 For each request, four files: the run as `scout ask --json` prints it and as `scout ask`
 does, and both again with `--redact`. A run that failed leaves its error instead. **All but
@@ -50,7 +50,7 @@ from scout.graph.state import RunResult
 from scout.graph.trace import LookupNames, redact_for_posting, render_run, run_to_json
 from scout.llm import build_backend
 from scout.llm.anthropic_backend import logger as backend_log
-from scout.llm.backend import LlmApiError, LlmBackend, LlmRequest, LlmResponseError, TextBlock
+from scout.llm.backend import LlmBackend, LlmRequest, LlmResponseError, TextBlock
 from scout.llm.fake_backend import FakeBackend, FakeTurn, json_turn, text_turn, tool_use_turn
 from scout.llm.pricing import UnknownModelError, Usage, cost_usd, rate_for
 from scout.llm.usage import UsageAccumulator
@@ -66,9 +66,10 @@ LONGEST_PROMPT_TOKENS = 20_000
 
 
 def most_a_call_could_cost(settings: Settings) -> float:
-    """The agent's: the longest prompt and the most output of the three parts of a run."""
+    """At the agent's output limit, the largest of the three, and the dearest model's rate."""
     longest = Usage(cache_write_tokens=LONGEST_PROMPT_TOKENS, output_tokens=AGENT_MAX_TOKENS)
-    return cost_usd(settings.model_agent, longest)
+    models = (settings.model_parse, settings.model_agent, settings.model_answer)
+    return max(cost_usd(model, longest) for model in models)
 
 
 def most_a_run_could_cost(settings: Settings) -> float:
@@ -94,10 +95,7 @@ def stand_in(request: LlmRequest) -> FakeTurn:
     return text_turn("A stand-in for the model wrote this, in a dry run.")
 
 
-#: What ends a run with a call that may have been billed and was not priced.
-NO_BILL = (LlmApiError, UnknownModelError, KeyboardInterrupt)
-
-#: Why an answer has no reasons, when it is for the same cause.
+#: Why an answer has no reasons, when its call may have been billed and was not priced.
 CUT_OFF = ("timed_out", "call_failed")
 
 
@@ -137,14 +135,16 @@ class Batch:
             self._failed(path, query, exc, self._pay(usage, again.calls))
             return
         except BaseException as exc:
-            # The API, the database, a bug or Ctrl-C. What was spent is counted first.
-            self._failed(path, query, exc, self._pay(usage, again.calls + isinstance(exc, NO_BILL)))
+            # The API, the database, a bug or Ctrl-C. What was spent is counted first, and
+            # one call more, because any of them may have left one that never came back.
+            self._failed(path, query, exc, self._pay(usage, again.calls + 1))
             if isinstance(exc, Exception):
                 raise CheckError(f"run {number} failed, and its error file says why") from exc
             raise
         finally:
             backend_log.removeHandler(again)
-        cut_off = result.stop_reason == "timeout" or result.answer.no_reasons in CUT_OFF
+        # The agent's last call and the answer's. A run can lose both.
+        cut_off = (result.stop_reason == "timeout") + (result.answer.no_reasons in CUT_OFF)
         cost = self._pay(usage, again.calls + cut_off)
         keep(path, result, LookupNames.from_grounding(services.grounding), startup_ms)
         at_most = " at most" if again.calls or cut_off else ""

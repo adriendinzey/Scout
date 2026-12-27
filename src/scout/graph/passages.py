@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from typing import Final
 
 #: Where a passage starts and stops in a text, the stop not included.
@@ -71,22 +71,21 @@ def loosened(text: str) -> str:
     return _loosen(text)[0].strip(_ENDS)
 
 
-def find(words: str, text: str) -> Span | None:
-    """Where ``words`` first are in ``text``, as one unbroken run, or ``None``.
+def places(words: str, text: str) -> Iterator[Span]:
+    """Everywhere ``words`` are in ``text``, as one unbroken run, from the start.
 
     Whole words only: "1 bed" is not in "1 bedroom", nor "sleeps 2" in "sleeps 20".
     """
     wanted = loosened(words)
     if not wanted:
-        return None
+        return
     loose, origin = _loosen(text)
     at = loose.find(wanted)
     while at != -1:
         after = at + len(wanted)
         if not (_inside_a_word(loose, at) or _inside_a_word(loose, after)):
-            return origin[at], _past_accents(text, origin[after - 1] + 1)
+            yield origin[at], _past_accents(text, origin[after - 1] + 1)
         at = loose.find(wanted, at + 1)
-    return None
 
 
 def _inside_a_word(text: str, at: int) -> bool:

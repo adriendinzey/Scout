@@ -79,7 +79,7 @@ REDACTED_SEARCH: Final = "(search text removed)"
 #: What it shows in place of a reason and of a guest's words. A reason is the model's,
 #: written after reading reviews, and a review is a stranger's.
 REDACTED_REASON: Final = "(reason removed)"
-REDACTED_QUOTE: Final = "(guest's words removed)"
+REDACTED_QUOTE: Final = "(guests' words removed)"
 
 _LABEL_WIDTH: Final = 13
 _DOLLAR_PLACES: Final = 5
@@ -319,8 +319,10 @@ def _render_recommendation(
             "No reason was written. It is first because it is a whole place that meets every "
             "filter in your request."
         )
-    for quote in item.quotes:
-        words = REDACTED_QUOTE if redact else " ".join(f"“{said}”" for said in quote.passages)
+    if item.quotes and redact:
+        lines += _indented(REDACTED_QUOTE)
+    for quote in () if redact else item.quotes:
+        words = " ".join(f"“{said}”" for said in quote.passages)
         lines += _indented(f"Guest, {quote.written:%B %Y}: {words}", more="  ")
     if item.facts:
         lines += _indented(f"Stored facts: {' '.join(item.facts)}", more="  ")

@@ -14,9 +14,11 @@ from typing import get_args
 
 import psycopg
 import pytest
+from pydantic import ValidationError
 
 from scout.config import Settings
 from scout.graph.limits import (
+    ANSWER_CHECKS_S,
     ANSWER_READS_S,
     LimitReached,
     Limits,
@@ -32,6 +34,7 @@ from scout.graph.limits import (
     time_is_about_up,
 )
 from scout.graph.state import RunContext, RunStopReason, Services
+from scout.llm.backend import WORTH_TRYING_S
 from scout.llm.fake_backend import FakeBackend
 from scout.llm.usage import UsageAccumulator
 from scout.retrieval.search import RetrievalError
@@ -51,8 +54,8 @@ def test_the_limits_are_the_configured_ones() -> None:
         max_tool_calls=7,
         max_searches=3,
         max_query_cost_usd=0.02,
-        query_timeout_s=12.5,
-        answer_timeout_s=2.5,
+        query_timeout_s=22.5,
+        answer_timeout_s=12.5,
     )
 
     assert Limits.from_settings(settings) == Limits(
@@ -133,6 +136,15 @@ def test_the_model_is_given_what_is_left_or_not_asked(
 def test_the_answer_s_worst_case_leaves_its_model_call_time_to_be_answered() -> None:
     left_s = SHIPPED.answer_timeout_s - ANSWER_READS_S
     assert answer_call_s(left_s) == 11.5
+
+
+def test_a_setting_that_could_never_leave_the_model_time_is_refused() -> None:
+    """The least there may be is the answer's three parts, each at its own limit."""
+    least = ANSWER_READS_S + ANSWER_CHECKS_S + WORTH_TRYING_S
+    allowed = Settings(_env_file=None, answer_timeout_s=least)  # type: ignore[call-arg]
+    assert answer_call_s(allowed.answer_timeout_s - ANSWER_READS_S) == WORTH_TRYING_S
+    with pytest.raises(ValidationError, match="answer_timeout_s"):
+        Settings(_env_file=None, answer_timeout_s=least - 0.1)  # type: ignore[call-arg]
 
 
 class FrozenContext(RunContext):

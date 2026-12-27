@@ -325,7 +325,8 @@ How each is counted:
   left of the query if that is less. Ranking what was found and reading its reviews
   share 3 seconds of it. The model call gets the rest, less half a second to check the
   reply in, and with under 5 seconds for it the call is not made. Settings that would
-  give the answer the whole query are refused at startup. **These numbers are guesses.**
+  give the answer the whole query, or under the 8.5 seconds its parts can need, are refused
+  at startup. **These numbers are guesses.**
   They come from two real runs, ten trial answers that took 3.8 to 8.2 seconds, and a few
   probes, and the evaluation has to reset them from the slowest answers it sees.
 
@@ -353,12 +354,14 @@ which can jump. Earlier than that, both raise. So does a Parse that runs out of
 time, since there is nothing yet to hand on.
 
 **An answer to a search that was cut short must not read like a complete one.** That is the
-worst output this system can produce. So code writes how much was found, that a search
-went outside the budget, and which picks do not meet every filter, however the run
-ended. The state carries what the search gave up: `unmet_filters` names each of the request's filters
-that some search behind the candidates loosened or dropped, worked out by code
-from the searches themselves, and is every filter asked for when nothing was
-found.
+worst output this system can produce, and **the answer does not prevent it yet.** Code
+writes in it how much was found, that a search went outside the budget, and which picks do
+not meet every filter. It does not say that a limit stopped the search, which filters were
+loosened, or which asks no filter could express. Only the trace under it says those. That is
+the next task. What it needs is on the state however the run ended: `unmet_filters` names
+each of the request's filters that some search behind the candidates loosened or dropped,
+worked out by code from the searches themselves, and is every filter asked for when nothing
+was found.
 
 When it finishes, the model says in a few sentences why it searched as it did and
 what the numbers showed. That text goes on the state as `explanation`, for the trace.

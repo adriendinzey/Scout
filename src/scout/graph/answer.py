@@ -50,10 +50,10 @@ from scout.graph.limits import ANSWER_READS_S, answer_call_s, out_of_time
 from scout.graph.parse import ROOM_TYPE_OF_HOME, ParseResult
 from scout.graph.passages import (
     Span,
-    find,
     line_ends,
     loosened,
     merged,
+    places,
     sentence_ends,
     widened,
 )
@@ -429,17 +429,24 @@ _NUMBER: Final = re.compile(r"\d+(?:\.\d+)?")
 
 # A link, a handle, an address or a phone number. Nothing an answer has to say needs one,
 # and it is the one thing a planted review could have passed on that would do a reader
-# harm, whether in the model's words or in the review's own. Some endings of names are
-# read in lower case only, because "clean.Es" is a missing space.
+# harm, whether in the model's words or in the review's own. Most endings of names are
+# read in lower case only, because "clean.Es" is a missing space. The list is the common
+# ones that are not also words to start a sentence with, so it cannot be complete.
 _CONTACT: Final = re.compile(
     r"https?:|www\.|\S@\S|(?<!\w)@[a-z]|(?:\d[\s().\-/]{0,3}){10}|\w\.(?-i:[a-z]{2,6})/\w"
     r"|\w\.(?:com|net|org|co|uk|io|xyz|biz)\b"
-    r"|\w\.(?-i:info|app|link|site|shop|ly|tv|eu|de|fr|es|nl|ch|ru)\b",
+    r"|\w\.(?-i:info|app|link|site|shop|store|online|page|website|live|club|pro|travel|holiday"
+    r"|london|rent|rentals|homes|apartments|properties|villas|me|ly|tv|cc|eu|de|fr|es|nl|ch|ru"
+    r"|ie|ca|au|nz|pl|pt|se|dk|cz|cn|jp)\b",
     re.IGNORECASE,
 )
-# A day, a month and a year. Two of them beside each other have the digits of a phone number.
-_DATE: Final = re.compile(
-    r"(?<![\d./-])(?:0?[1-9]|[12]\d|3[01])[./-](?:0?[1-9]|1[0-2])[./-](?:\d{4}|\d{2})(?![./-]?\d)"
+# A day, a month and a year, or two days and the rest, and a score out of five or ten. A few
+# of either beside each other have the digits of a phone number.
+_DAY: Final = r"(?:0?[1-9]|[12]\d|3[01])"
+_DATE_OR_SCORE: Final = re.compile(
+    rf"(?<![\d./-])(?:{_DAY}\s?[-\u2013]\s?)?{_DAY}[./-](?:0?[1-9]|1[0-2])[./-](?:\d{{4}}|\d{{2}})"
+    r"(?![./-]?\d)"
+    r"|(?<![\d./-])(?:10|\d)/(?:10|5)(?![./-]?\d)"
 )
 # Words in quotation marks. A single straight mark opens only where no word runs into it,
 # which leaves apostrophes alone, and not before the '90s or rock 'n' roll.
@@ -477,15 +484,17 @@ def check_piece(
     copied, a_fact = loosened(piece.words), source.review is None
     if not a_fact and _length(copied) < SHORTEST_PASSAGE:
         return "too_short"
-    place = find(piece.words, source.text)
-    if place is None:
+    ends = (line_ends if a_fact else sentence_ends)(source.text)
+    spans = [widened(place, source.text, ends) for place in places(piece.words, source.text)]
+    if not spans:
         return "not_found"
-    ends = line_ends if a_fact else sentence_ends
-    span = widened(place, source.text, ends(source.text))
-    whole = source.text[span[0] : span[1]]
-    if a_fact and loosened(whole) != copied:
-        return "part_of_a_fact"
-    return "contact" if _holds_a_contact(whole) else Passage(source, span)
+    if a_fact:
+        # The words of one fact can also begin another: "Pool", and "Pool table".
+        spans = [span for span in spans if loosened(source.text[slice(*span)]) == copied]
+        if not spans:
+            return "part_of_a_fact"
+    whole = source.text[slice(*spans[0])]
+    return "contact" if _holds_a_contact(whole) else Passage(source, spans[0])
 
 
 def check_evidence(
@@ -509,7 +518,7 @@ def _wide(text: str) -> int:
 
 
 def _holds_a_contact(text: str) -> bool:
-    return _CONTACT.search(_DATE.sub("a date", text)) is not None
+    return _CONTACT.search(_DATE_OR_SCORE.sub("some figures", text)) is not None
 
 
 @dataclass(frozen=True, slots=True)
@@ -577,7 +586,7 @@ def _quotes_only_what_was_sent(text: str, sources: Sequence[Source], query: str)
     """
     typed = (match[1] or match[2] for match in _TYPED_QUOTE.finditer(text))
     sent = [query, *(source.text for source in sources)]
-    return all(any(find(words, said) is not None for said in sent) for words in typed)
+    return all(any(any(places(words, said)) for said in sent) for words in typed)
 
 
 # --- What code writes --------------------------------------------------------------

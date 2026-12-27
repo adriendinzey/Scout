@@ -81,8 +81,10 @@ class Settings(BaseSettings):
     query_timeout_s: float = Field(default=60.0, gt=0)
     # The most the answer may take, and what the searching leaves it: parsing and
     # searching stop this long before the query's time is up. A guess until the
-    # evaluation has measured real answers.
-    answer_timeout_s: float = Field(default=15.0, gt=0)
+    # evaluation has measured real answers. The least is 3 s to read in, half a second to
+    # check a reply and 5 s for the model, under which it is not asked: with less, every
+    # answer would come without reasons, and blame the query.
+    answer_timeout_s: float = Field(default=15.0, ge=8.5)
 
     # --- Fixed mode --------------------------------------------------------
     # The hardcoded baseline the agent is compared against: search, and if fewer

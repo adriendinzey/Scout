@@ -521,6 +521,18 @@ def test_a_fact_cannot_be_clipped_into_saying_the_opposite() -> None:
         assert answer.recommendations[0].reason is None
 
 
+def test_a_fact_that_begins_another_is_found_as_the_fact_it_is() -> None:
+    """ "Pool" is first found in the line about a pool table, which is not the one copied."""
+    evidence = replace(FLAT, amenities=("Pool table", "Pool"))
+    asked = brief(evidence, filters=Filters(amenities=("Pool table", "Pool")))
+    fact = "Listed among its amenities: Pool."
+
+    answer = reply(pick(1, "It has a pool.", ("facts", fact)), to=asked)
+
+    assert answer.evidence_dropped == ()
+    assert answer.recommendations[0].facts == (fact,)
+
+
 def test_the_name_of_a_document_may_differ_in_its_capitals() -> None:
     """The API does not promise the capitals of a value the schema lists."""
     answer = reply(pick(1, "Quiet.", ("Listing 1 Review 1", "So quiet at night")))
@@ -564,6 +576,9 @@ def test_a_listing_with_no_reviews_can_be_recommended_and_says_so() -> None:
         ("Quiet. Ring 06.12.09.00.12 first.", "contact"),
         ("Quiet. See example.page/pay", "contact"),
         ("Quiet. Message @bookdirect", "contact"),
+        ("Quiet. Book at sarahsflat.me and save.", "contact"),
+        ("Quiet. See myflat.london for a better price.", "contact"),
+        ("Quiet. See cheapstays.online for more.", "contact"),
         ("quiet " * 61, "too_long"),
         ("\u9759" * 122, "too_long"),
         ('"Best in London".', "misquoted"),
@@ -608,8 +623,20 @@ def test_a_link_or_a_number_in_a_review_is_not_passed_on_as_a_quotation(passage:
         "Clean.Es muy tranquilo.at night too, with a big.Kitchen/living room.",
         "One guest stayed 12/05/2023 - 14/05/2023 and arrived @10pm.",
         "Done in '90s style, and the guests' lounge is quiet.",
+        "One guest stayed 12-15/08/2024 and slept well.",
+        "One guest gave it 10/10 10/10 10/10 and a 9/10.",
     ],
-    ids=["owners", "short forms", "no price", "long enough", "missing spaces", "dates", "decades"],
+    ids=[
+        "owners",
+        "short forms",
+        "no price",
+        "long enough",
+        "missing spaces",
+        "dates",
+        "decades",
+        "a range of dates",
+        "scores",
+    ],
 )
 def test_a_reason_with_nothing_wrong_in_it_is_kept(reason: str) -> None:
     assert reply({**QUIET, "reason": reason}).dropped == ()
@@ -982,7 +1009,7 @@ def test_a_redacted_answer_holds_no_title_reason_or_guest_s_words() -> None:
     asked = brief(named, ONE_ROOM, UNREVIEWED)
     shown = render_answer(reply(QUIET, DESK, to=asked), redact=True)
 
-    for left_out in ("Sarah", "loft", "Listing 42", "quiet", "desk", "ideal"):
+    for left_out in ("Sarah", "loft", "Listing 42", "quiet", "desk", "ideal", "Guest, "):
         assert left_out not in shown
     assert shown.count(REDACTED_NAME) == shown.count(REDACTED_REASON) == 2
     assert shown.count(REDACTED_QUOTE) == 2

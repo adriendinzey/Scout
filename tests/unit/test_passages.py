@@ -4,12 +4,24 @@ from __future__ import annotations
 
 import pytest
 
-from scout.graph.passages import find, line_ends, loosened, merged, sentence_ends, widened
+from scout.graph.passages import (
+    Span,
+    line_ends,
+    loosened,
+    merged,
+    places,
+    sentence_ends,
+    widened,
+)
 
 REVIEW = (
     "Lovely host. It\u2019s not quiet at all\u2026  we slept well-ish! "
     "A 1.5 mile walk (\u201cflat\u201d) to the park. Bye"
 )
+
+
+def first_place(words: str, text: str) -> Span | None:
+    return next(places(words, text), None)
 
 
 @pytest.mark.parametrize(
@@ -27,7 +39,7 @@ REVIEW = (
 def test_a_tidied_copy_is_found_and_the_original_is_what_comes_back(
     copied: str, original: str
 ) -> None:
-    place = find(copied, REVIEW)
+    place = first_place(copied, REVIEW)
     assert place is not None
     assert REVIEW[place[0] : place[1]] == original
 
@@ -38,7 +50,7 @@ def test_a_tidied_copy_is_found_and_the_original_is_what_comes_back(
     ids=["a word left out", "joined across a gap", "a word added", "nothing", "marks", "quotes"],
 )
 def test_words_that_are_not_there_as_one_run_are_not_found(copied: str) -> None:
-    assert find(copied, REVIEW) is None
+    assert first_place(copied, REVIEW) is None
 
 
 @pytest.mark.parametrize(
@@ -52,17 +64,17 @@ def test_words_that_are_not_there_as_one_run_are_not_found(copied: str) -> None:
 )
 def test_part_of_a_word_is_not_a_match(words: str, found: str | None) -> None:
     text = "Sleeps 20 people. 11 bedrooms, 1 bedroom, 1 bed. Sleeps 2 guests."
-    place = find(words, text)
+    place = first_place(words, text)
     assert (place and text[place[0] : place[1]]) == found
 
 
 def test_the_first_of_several_places_is_the_one_found() -> None:
-    assert find("a bed", "A bed. A bed.") == (0, 5)
+    assert list(places("a bed", "A bed. A bed.")) == [(0, 5), (7, 12)]
 
 
 def test_a_letter_that_becomes_two_in_lower_case_does_not_shift_the_place() -> None:
     text = "\u0130stanbul grill nearby"
-    place = find("grill nearby", text)
+    place = first_place("grill nearby", text)
     assert place is not None
     assert text[place[0] : place[1]] == "grill nearby"
 
@@ -70,7 +82,7 @@ def test_a_letter_that_becomes_two_in_lower_case_does_not_shift_the_place() -> N
 @pytest.mark.parametrize("words", ["the caf\u00e9", "the cafe\u0301", "CAF\u00c9"])
 def test_an_accent_stored_apart_from_its_letter_is_the_same_letter(words: str) -> None:
     for text in ("Near the caf\u00e9 bar", "Near the cafe\u0301 bar"):
-        place = find(words, text)
+        place = first_place(words, text)
         assert place is not None
         assert text[place[1] :] == " bar", "the accent is part of the passage"
 
@@ -80,7 +92,7 @@ def test_two_copies_that_say_the_same_read_the_same() -> None:
 
 
 def widen(words: str, text: str) -> str:
-    place = find(words, text)
+    place = first_place(words, text)
     assert place is not None
     start, stop = widened(place, text, sentence_ends(text))
     return text[start:stop]
@@ -136,7 +148,7 @@ def test_a_sentence_in_chinese_ends_without_a_space() -> None:
 
 def test_a_stored_fact_is_widened_to_its_own_line() -> None:
     text = "Sleeps 2 guests.\n1.5 bathrooms.\nListed: St. Pancras view."
-    place = find("Pancras", text)
+    place = first_place("Pancras", text)
     assert place is not None
     start, stop = widened(place, text, line_ends(text))
     assert text[start:stop].strip() == "Listed: St. Pancras view."

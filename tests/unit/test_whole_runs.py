@@ -80,6 +80,19 @@ def failing(on: str, failure: Exception) -> Router:
     return router
 
 
+def searched_then(failure: Exception) -> Router:
+    """The stand-in for as long as the agent has nothing to answer from, then a failure."""
+
+    def router(request: LlmRequest) -> FakeTurn:
+        parsing = request.response_schema is not None and request.system != (
+            whole_runs.ANSWER_PROMPT
+        )
+        searching = request.response_schema is None and len(request.messages) == 1
+        return stand_in(request) if parsing or searching else error_turn(failure)
+
+    return router
+
+
 # --- What it keeps and prints -----------------------------------------------------------
 
 
@@ -187,6 +200,23 @@ def test_a_call_that_never_came_back_is_counted_as_the_most_it_could_cost(
     assert " at most" in capsys.readouterr().out
 
 
+def test_a_run_that_lost_the_agent_s_call_and_the_answer_s_counts_both(tmp_path: Path) -> None:
+    lost = LlmTimeoutError("no answer")
+
+    asked = replace(
+        batch(tmp_path, searched_then(lost)),
+        settings=SEND.model_copy(update={"query_timeout_s": 15.5}),
+    )
+    assert ask_each(asked, QUERIES[:1])
+    assert asked.purse.spent_usd == pytest.approx(cost_of(tmp_path) + 2 * WORST_CALL)
+
+
+def test_the_most_a_call_could_cost_is_the_dearest_model_s() -> None:
+    for setting in ("model_parse", "model_agent", "model_answer"):
+        dearer = SEND.model_copy(update={setting: "claude-sonnet-5"})
+        assert most_a_call_could_cost(dearer) == pytest.approx(20 * WORST_CALL)
+
+
 def test_a_call_made_again_is_counted_as_if_both_were_billed(tmp_path: Path) -> None:
     def tried_twice(request: LlmRequest) -> FakeTurn:
         if request.system == whole_runs.ANSWER_PROMPT:
@@ -217,21 +247,19 @@ def test_a_request_that_could_not_be_parsed_is_paid_for_and_the_next_is_asked(
 
 
 @pytest.mark.parametrize(
-    ("failure", "counted"),
-    [
-        (LlmApiError("no credit left", retryable=False), WORST_CALL),
-        (ZeroDivisionError("a bug"), 0.0),
-    ],
+    "failure",
+    [LlmApiError("no credit left", retryable=False), ZeroDivisionError("a bug")],
     ids=["the API", "a bug"],
 )
 def test_a_failure_the_next_run_would_meet_too_ends_the_batch(
-    failure: Exception, counted: float, tmp_path: Path
+    failure: Exception, tmp_path: Path
 ) -> None:
+    """Any of them may have left a call that was billed, so one is counted."""
     asked = batch(tmp_path, failing("parse", failure))
     with pytest.raises(CheckError, match="run 1 failed"):
         ask_each(asked, QUERIES)
     assert asked.purse.calls == 1
-    assert asked.purse.spent_usd == pytest.approx(counted)
+    assert asked.purse.spent_usd == pytest.approx(WORST_CALL)
     assert str(failure) in (tmp_path / "01.error.txt").read_text()
 
 
@@ -245,7 +273,7 @@ def test_what_was_spent_before_the_database_failed_is_counted(
     asked = batch(tmp_path)
     with pytest.raises(CheckError):
         ask_each(asked, QUERIES)
-    assert 0 < asked.purse.spent_usd < WORST_CALL
+    assert WORST_CALL < asked.purse.spent_usd < 2 * WORST_CALL
 
 
 def test_ctrl_c_ends_it_with_what_was_spent_counted(tmp_path: Path) -> None:
