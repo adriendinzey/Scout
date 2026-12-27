@@ -1651,11 +1651,12 @@ def documented_run() -> RunResult:
         )
         for number, (name, distance, price, rating, reviews) in enumerate(found, start=1)
     )
-    request = "quiet flat for two in Hackney under 90 a night, rated 4.8, with wifi"
+    request = "quiet flat for two in Hackney to work from, under 90 a night, rated 4.8, with wifi"
+    understood = parsed(filters=asked, ungrounded=(), suggested_amenities=("Dedicated workspace",))
     return RunResult(
         query=request,
         mode="agent",
-        parsed=parsed(filters=asked, ungrounded=()),
+        parsed=understood,
         candidates=candidates,
         attempts=(search,),
         tool_calls=(
@@ -1673,7 +1674,7 @@ def documented_run() -> RunResult:
             "Hackney cost more than £128, so a small step up in price opened up the most."
         ),
         unmet_filters=("max_price",),
-        answer=documented_answer(request, parsed(filters=asked, ungrounded=()), candidates, search),
+        answer=documented_answer(request, understood, candidates, search),
         answer_times=AnswerTimes(rank_ms=15.0, reviews_ms=11.0, write_ms=4200.0),
         thin_threshold=5,
         usage=usage(
@@ -1715,6 +1716,7 @@ def documented_answer(
                 ReviewExcerpt(date(2026, 5, 1), text)
                 for text in wrote.get(item.candidate.name, ["A nice place."])
             ),
+            amenities=("Dedicated workspace",) if item.meets_request else (),
         )
         for item in shortlist(found, asked.filters)
     )

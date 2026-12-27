@@ -1130,6 +1130,7 @@ Answer:      I read your budget as up to £90 a night. Some searches went outsid
   1  Garden flat on a quiet street
      £88 a night · whole place · Hackney · sleeps 2 · 1 bedroom · 4.95 from 19 reviews ·
      minimum stay 2 nights
+     Amenities: lists Dedicated workspace.
      One guest called the street calm and slept with the windows open. It sleeps the two of you.
        Guest, May 2026: “A calm street, and we slept with the windows open.”
        Stored facts: Sleeps 2 guests.
@@ -1137,6 +1138,7 @@ Answer:      I read your budget as up to £90 a night. Some searches went outsid
   2  Bright flat by the park
      £97 a night · whole place · Hackney · sleeps 2 · 1 bedroom · 4.90 from 62 reviews ·
      minimum stay 2 nights
+     Amenities: does not list Dedicated workspace.
      It does not meet every filter in your request.
      One guest could hear the main road in the morning, but found the bedroom at the back very
      quiet.
@@ -1145,12 +1147,13 @@ Answer:      I read your budget as up to £90 a night. Some searches went outsid
 
 How it was found
 
-Query:       quiet flat for two in Hackney under 90 a night, rated 4.8, with wifi
+Query:       quiet flat for two in Hackney to work from, under 90 a night, rated 4.8, with wifi
 Mode:        agent (Claude chooses each step)
 Parsed:      neighbourhoods=[Hackney], room_types=[Entire home/apt], max_price=£90,
              min_accommodates=2, min_rating=4.8
 Search text: "quiet flat"
 Unsupported: "with wifi" (Scout has no filter for wifi)
+Suggested:   Dedicated workspace. Hinted at and not asked for, so not required
 
  #  Tool             Filters, compared with the request               Came back                 Took
  1  count_matches    as asked                                         2 matches                71 ms
