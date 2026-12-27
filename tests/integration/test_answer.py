@@ -118,7 +118,8 @@ def test_what_is_sent_is_scrubbed_and_says_which_listings_have_the_amenity(
     assert "Marisol" not in block.text
     assert all(source.text in block.text for source in sources)
     facts = [source.text.split("\n") for source in sources if source.review is None]
-    held = [f"Listed among its amenities: {WORKSPACE}." in lines for lines in facts]
+    held = [f"Lists {WORKSPACE}." in lines for lines in facts]
+    assert held == [f"Does not list {WORKSPACE}." not in lines for lines in facts]
     # Half the corpus has a workspace, and its ids are in insertion order.
     assert held == [item.candidate.id % 12 == 1 for item in brief.listings]
     assert True in held
