@@ -41,7 +41,8 @@ Both modes share the tools, the 20-row cap on a search, the group-size floor, th
 
 ## What the answers have been like
 
-Three rounds on the real model and the London index, on 2026-12-26. The third has not been made.
+Two rounds on the real model and the London index, on 2026-12-26, and a place for a third,
+which has not been made.
 
 | | Ten whole runs | The same ten again, after the fixes | Five new requests |
 |---|---|---|---|
@@ -58,8 +59,9 @@ Three rounds on the real model and the London index, on 2026-12-26. The third ha
 
 One of the ten requests was for something nobody has. It was told so, with no call to the model.
 
-**How to read this.** Claude checked every reason against the documents the model was sent, and
-in the first round against the database as well. No person has. The second column says that the
+**How to read this.** Claude did the checking, and no person has. In the first round it read every
+answer and checked the doubtful claims against the database. In the second it checked every
+reason against the documents the model was sent. The second column says that the
 fixes work on the requests that showed the problems. It cannot say how the answers do on
 others, which is what the third is for. None of this measures whether the listings chosen were
 the right ones.
