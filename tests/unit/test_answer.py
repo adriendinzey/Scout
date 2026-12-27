@@ -533,6 +533,22 @@ def test_a_fact_that_begins_another_is_found_as_the_fact_it_is() -> None:
     assert answer.recommendations[0].facts == (fact,)
 
 
+@pytest.mark.parametrize(
+    ("review", "shown"),
+    [
+        ("I would not say the flat was quiet. The flat was quiet.", "The flat was quiet."),
+        ("The flat was quiet, see x.com. Lovely. So the flat was quiet.", "So the flat was quiet."),
+    ],
+    ids=["said whole later", "first beside a link"],
+)
+def test_words_a_review_says_twice_are_quoted_where_they_were_meant(
+    review: str, shown: str
+) -> None:
+    asked = brief(Evidence(ranked(41), reviews(review)))
+    answer = reply(pick(1, "Quiet.", ("review 1", "The flat was quiet.")), to=asked)
+    assert answer.recommendations[0].quotes[0].passages == (shown,)
+
+
 def test_the_name_of_a_document_may_differ_in_its_capitals() -> None:
     """The API does not promise the capitals of a value the schema lists."""
     answer = reply(pick(1, "Quiet.", ("Listing 1 Review 1", "So quiet at night")))
@@ -579,6 +595,10 @@ def test_a_listing_with_no_reviews_can_be_recommended_and_says_so() -> None:
         ("Quiet. Book at sarahsflat.me and save.", "contact"),
         ("Quiet. See myflat.london for a better price.", "contact"),
         ("Quiet. See cheapstays.online for more.", "contact"),
+        ("Quiet. Book at MyFlat.London and save.", "contact"),
+        ("Quiet. See SARAHSFLAT.ONLINE for more.", "contact"),
+        ("Quiet. Ring 020 7/10 9460 018 first.", "contact"),
+        ("Quiet. Ring 070 1-23/12/1234 first.", "contact"),
         ("quiet " * 61, "too_long"),
         ("\u9759" * 122, "too_long"),
         ('"Best in London".', "misquoted"),
@@ -623,8 +643,8 @@ def test_a_link_or_a_number_in_a_review_is_not_passed_on_as_a_quotation(passage:
         "Clean.Es muy tranquilo.at night too, with a big.Kitchen/living room.",
         "One guest stayed 12/05/2023 - 14/05/2023 and arrived @10pm.",
         "Done in '90s style, and the guests' lounge is quiet.",
-        "One guest stayed 12-15/08/2024 and slept well.",
-        "One guest gave it 10/10 10/10 10/10 and a 9/10.",
+        "One guest stayed 12-15/08/2024, another 12/08-15/08/2024 and 1/2/24-3/2/24 2 nights.",
+        "One guest gave it 10/10 10/10 10/10 and a 9/10, or 4.5/5 4.8/5 4.9/5 5.0/5.",
     ],
     ids=[
         "owners",

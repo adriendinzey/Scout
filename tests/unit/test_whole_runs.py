@@ -158,6 +158,10 @@ def test_a_run_is_not_made_if_it_could_pass_the_money_allowed(tmp_path: Path) ->
         assert asked.purse.calls == runs
 
 
+def test_what_is_held_back_for_a_run_covers_one_that_lost_both_its_last_calls() -> None:
+    assert most_a_run_could_cost(SEND) == pytest.approx(0.015 + 2 * WORST_CALL)
+
+
 def test_the_limits_it_starts_with_leave_room_for_ten_likely_runs() -> None:
     before_the_last = 9 * whole_runs.LIKELY_RUN_USD
     assert before_the_last + most_a_run_could_cost(settings_for(0.015)) < 0.08

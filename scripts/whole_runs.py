@@ -73,8 +73,11 @@ def most_a_call_could_cost(settings: Settings) -> float:
 
 
 def most_a_run_could_cost(settings: Settings) -> float:
-    """The ceiling stops a run between calls, so the last call can go past it."""
-    return settings.max_query_cost_usd + most_a_call_could_cost(settings)
+    """The ceiling, and two calls that never came back, which it cannot count.
+
+    The agent's last, and then the answer's. A call made again is counted once it has been.
+    """
+    return settings.max_query_cost_usd + 2 * most_a_call_could_cost(settings)
 
 
 def stand_in(request: LlmRequest) -> FakeTurn:
