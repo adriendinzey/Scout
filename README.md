@@ -10,11 +10,11 @@ Scout turns a request into filters, then lets Claude choose its own next step ov
 
 Python 3.12 · LangGraph · Claude · PostgreSQL · vector search with [Brindle](https://github.com/adriendinzey/Brindle) and pgvector
 
-> **Where it stands, 26 December 2026.** The agent runs end to end on real data and finishes with a list of listings. It does not write a recommendation yet. **How good its results are has not been measured:** it has run twice on the real model. Built with AI assistance (Claude Code). [Everything that works, and the test or run behind it](docs/STATUS.md).
+> **Where it stands, 26 December 2026.** The agent runs end to end on real data and finishes with a written answer. **How good its results and answers are has not been measured:** it has run twice on the real model, before it wrote answers. Built with AI assistance (Claude Code). [Everything that works, and the test or run behind it](docs/STATUS.md).
 
 ## What a run looks like
 
-A real run, shortened: among other lines, the notes under each search, the agent's closing words, the 6.5 s of startup and the listings are left out. This repository holds no listing data.
+A real run from before the answer was added, shortened. Among the lines cut are the notes on each search, the agent's closing words, the 6.5 s of startup and the listings. This repository holds no listing data.
 
 ```
 Query:       3-bed in Hackney under £60 a night, 5-star, good for working remotely
@@ -43,9 +43,10 @@ Cost:        $0.00296 for 5 model calls: 1 to parse ($0.00073), 4 by the agent (
 
 1. **Parse.** Claude turns the request into filters and a phrase to rank by. Names are checked against the database, and an invented one never reaches SQL.
 2. **Search.** Claude picks tools one at a time until it has enough or a limit stops it.
-3. **Report.** Code, not the model, writes down every step, why the run stopped, what it cost, and which of your filters the results may not meet.
+3. **Answer.** Claude recommends up to three, with a guest's words or a stored fact behind each reason. Code checks they are real, not that they support it.
+4. **Report.** Code, not the model, writes down every step, why the run stopped, what it cost, and which of your filters the results may not meet.
 
-This is a sketch of the search step:
+The search step, sketched:
 
 ```mermaid
 flowchart LR
@@ -63,9 +64,9 @@ A limit that lives only in the prompt is a suggestion. Each of these has a test 
 
 | Limit | What happens |
 |---|---|
-| 10 tool calls and 4 searches | The first call past either one ends the run |
+| 10 tool calls and 4 searches | The first call past either one ends the search |
 | $0.10 a query | Priced from the tokens the API reports, and checked before every model turn and tool call. The turn that crosses it is still paid for |
-| 60 seconds | No step starts after the clock runs out, though one already under way can finish late |
+| 60 seconds | 45 to search and 15 to answer. No step starts after its time, though one under way can finish late |
 | Group size | A search for fewer guests than you asked for is refused |
 | Repeats | The same call twice returns the first result |
 
@@ -74,13 +75,13 @@ A limit that lives only in the prompt is a suggestion. Each of these has a test 
 ## Decisions worth a look
 
 - **The agent loop is written out in full**, with no prebuilt agent helper anywhere, so its control flow can be read and tested. [`agent.py`](src/scout/graph/agent.py), [`limits.py`](src/scout/graph/limits.py)
-- **It has a rival.** `--mode fixed` answers the same request with hardcoded rules, the same tools and no model after parsing. If it turns out as good for less money, this page will say so. [What the two share, and what they do not](docs/STATUS.md#the-baseline---mode-fixed)
+- **It has a rival.** `--mode fixed` searches by hardcoded rules, with the same tools and final answer. If it turns out as good for less money, this page will say so. [What the two share, and what they do not](docs/STATUS.md#the-baseline---mode-fixed)
 - **A failure is never an empty result.** If the database breaks, the run stops with an error. Otherwise an agent would read "no results" and loosen filters to fix a broken connection.
 - **The vector index misses matches when few exist, and Scout checks for that.** For one strict filter it found 4 of 8 on average, and for another usually none of 1. A search that comes back short now reads every listing, unless the query's time runs out first. That took about 60 ms and found all 8. In the run above, the index alone missed the one listing that fits. [The details](docs/ARCHITECTURE.md#4-retrieval)
 - **The name and id columns are dropped as the files are read**, for hosts and reviewers alike. Names that people typed into reviews, titles and descriptions are still stored as written. A filter removes names from review text before it is embedded, shown or sent to Claude. That is best effort: it catches 96.5% of mentions of the host's name, and about one word in five that it removes is not a name. [How that was measured](docs/DATA.md)
 - **Nothing is spent by default.** Until you choose the real model, `scout ask` refuses to run. Tests use a scripted fake, and CI has no API key.
 
-Over 2,500 tests run on every pull request, against a real PostgreSQL database where it matters, with `mypy --strict` and `ruff` clean.
+Over 2,800 tests run on every pull request, against a real PostgreSQL database where it matters, with `mypy --strict` and `ruff` clean.
 
 ## Measured so far
 
@@ -91,12 +92,13 @@ All but the last row are recorded runs on one machine, on the London snapshot of
 | Loaded and searchable | 92,633 listings, with 291,004 reviews to read |
 | Index search, connection already warm | 4.3 ms median, 10.6 ms p95 (200 searches) |
 | Index search, first on a connection | 156 ms median, 210 ms p95 (40 searches). This is the index alone: in the three real runs the first search took 317 to 869 ms in all |
-| One agent query | $0.0030 and $0.0033, in 10 and 13 s (two runs) |
-| One `--mode fixed` query | $0.0002 in 2 s (one run, with its prompt already cached) |
+| One agent search | $0.0030 and $0.0033, in 10 and 13 s (two runs) |
+| One `--mode fixed` search | $0.0002 in 2 s (one run, with its prompt already cached) |
+| Writing the answer, on top | $0.0008 on average, in 4 to 7 s (five calls) |
 | Startup before any query | 5 to 7 s, to load the embedding model |
 | Turning requests into filters | Every filter right on all 21 recorded requests, in the fifth recording. The prompt was not corrected on 8 of them. Two miss on the words to rank by. They use a small made-up vocabulary, not London's |
 
-**Not measured yet:** whether the results are good, whether the agent beats the hardcoded rules, and whether Brindle beats pgvector. The evaluation is planned to answer all three, and losses will be published beside wins. Only its queries and a judging tool exist so far: 75 queries, which Claude drafted and no person has reviewed as a whole, and 48 listings I have judged, for 5 of them. [How it will work](docs/EVALUATION.md).
+**Not measured yet:** whether the results and answers are good, whether the agent beats the hardcoded rules, and whether Brindle beats pgvector. The evaluation is planned to answer all three, and losses will be published beside wins. Only its queries and a judging tool exist so far: 75 queries, which Claude drafted and no person has reviewed as a whole, and 48 listings I have judged, for 5 of them. [How it will work](docs/EVALUATION.md).
 
 ## Try it
 
@@ -114,7 +116,7 @@ uv run scout data load           # Reads the two files
 uv run scout data embed          # About 30 minutes on 8 CPU cores. Safe to interrupt and resume
 uv run scout data index          # About 6 minutes
 
-# This one costs money: about a third of a cent in the two real runs so far. It stops at 10 cents
+# This one costs money: under half a cent so far. It stops at 10 cents
 SCOUT_LLM_BACKEND=anthropic uv run scout ask "quiet place near the water for two, under £200, good for working remotely"
 ```
 

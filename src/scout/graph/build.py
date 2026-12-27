@@ -1,4 +1,4 @@
-"""The two graphs, wired by hand. Parse runs first in both and Answer last.
+"""The two graphs, each wired explicitly. Parse runs first in both and Answer last.
 
 ::
 
