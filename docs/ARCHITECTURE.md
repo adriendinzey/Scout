@@ -10,7 +10,7 @@ scout ask "<query>"
 │  LangGraph StateGraph (src/scout/graph/)                              │
 │                                                                       │
 │   --mode agent  (default)                                             │
-│     parse ──▶ agent ──▶ end                                           │
+│     parse ──▶ agent ──▶ answer ──▶ end                                │
 │                ▲  │     (this loop is inside the agent node)          │
 │                │  ▼                                                   │
 │                tools:  search_listings   count_matches   field_stats  │
@@ -25,13 +25,14 @@ scout ask "<query>"
      ┌──────────┴──────────┐
      ▼                     ▼
  Anthropic API      PostgreSQL 17
- (parse/agent)       ├── brindle  (filtered vector search)
-                     └── vector   (pgvector — evaluation baseline)
+ (parse/agent/       ├── brindle  (filtered vector search)
+  answer)            └── vector   (pgvector — evaluation baseline)
 ```
 
-There is no Answer node yet. Both graphs will end with one, so that the two modes
-are compared on the same answer. Until then a run ends with the listings it found
-and the record of how it found them (§ 7).
+Both graphs end in the same Answer node, so the two modes are compared on what they found
+and not on how it was written up. It ranks everything the run found, asks the model once
+for up to three recommendations with evidence for each, and checks them (§ 3). A run keeps
+the record of how it found them too (§ 7).
 
 Four layers, kept separate so each is testable on its own:
 
@@ -95,15 +96,15 @@ exactly those. The same reasoning applies to the graph itself: an explicit
 visible edges. `scout graph --mermaid --mode agent` or `--mode fixed` prints its
 diagram from the compiled graph, and a test fails when the copies below are not
 that output. The agent's tool loop is not in its diagram, because it is code inside
-one node rather than edges between several. The README has a sketch of it, drawn by
-hand.
+one node rather than edges between several. The README has a separate sketch of it.
 
 <!-- Printed by `scout graph --mermaid --mode agent`. Do not edit by hand. -->
 ```mermaid
 graph TD;
 	__start__ --> parse;
+	agent --> answer;
 	parse --> agent;
-	agent --> __end__;
+	answer --> __end__;
 ```
 
 Fixed mode's loop is made of edges, so its diagram shows it:
@@ -112,16 +113,17 @@ Fixed mode's loop is made of edges, so its diagram shows it:
 ```mermaid
 graph TD;
 	__start__ --> parse;
-	check -. &nbsp;answer&nbsp; .-> __end__;
+	check -.-> answer;
 	check -. &nbsp;relax&nbsp; .-> retrieve;
 	parse --> retrieve;
 	retrieve --> check;
+	answer --> __end__;
 ```
 
 **A graph that does not end is an error.** LangGraph counts a step for each node a
 run visits, and stops at a limit of 10,007 by default. Scout sets its own: exactly
-what the mode can need, which is parse and agent, or parse and then retrieve and
-check for each search `SCOUT_MAX_RELAXATIONS` allows. So the limit moves with the
+what the mode can need, which is parse, agent and answer, or parse and answer with
+retrieve and check between them for each search `SCOUT_MAX_RELAXATIONS` allows. So the limit moves with the
 setting, and a loop that runs one step too long raises `RunawayGraphError`. It
 never returns what it had, because a run cut short would read as a complete one.
 It bounds the graph, not the agent's tool calls, which the limits below do.
@@ -280,7 +282,7 @@ before every tool call:
 | Guest count | — | A filter set that lowers `min_accommodates` below the parsed value is **rejected** with a structured error. A place that cannot fit the group is useless however well it scores |
 | Repeated calls | — | An identical call with identical arguments is not executed twice: the cached result is returned and the repeat is noted in the trace |
 | Cost | $0.10/query | Priced from real token counts as the loop runs, not estimated |
-| Wall clock | 60 s | Counted from before Parse |
+| Wall clock | 60 s, the last 20 of them kept for the answer | Counted from before Parse. Parsing and searching stop at 40 s, so that a search that ran out of time can still end in an answer |
 
 How each is counted:
 
@@ -298,7 +300,8 @@ How each is counted:
   call different. A refused call is remembered as well.
 - **Cost** is the whole query's, Parse included. The loop checks it before each
   model turn and each tool call, so the agent's priced spend can pass the ceiling
-  by the one turn that crossed it. Two things fall outside that check. Parse's
+  by the one turn that crossed it. The answer's call is not made at all once the ceiling
+  is reached. Two things fall outside that check. Parse's
   second attempt, after a rejected answer, is priced but not checked first. And a
   try that timed out may have been billed, but no answer came back to price, so
   the reported cost is then a floor. A model with no published rate is refused
@@ -317,6 +320,17 @@ How each is counted:
   - **A failed try is made again** only if at least 5 seconds would be left after
     the wait. Otherwise the API's error is raised at once. The SDK's own retries
     are off for these calls, because they sleep for as long as the server asks.
+- **The answer has a clock of its own**, because the search's is the one that has run
+  out after a timeout. It has `SCOUT_ANSWER_TIMEOUT_S` from when it starts, or what is
+  left of the query if that is less. Ranking what was found and reading its reviews
+  share 3 seconds, and get them however late the search ended, so that what it found is
+  not lost. The model call gets the rest, less half a second to check the
+  reply in, and with under 5 seconds for it the call is not made. Settings that would
+  give the answer the whole query, or under the 8.5 seconds its parts can need, are refused
+  at startup. **These numbers are guesses.**
+  They come from the first twelve real runs, whose searches took 5 to 18 seconds, and from
+  nine answers of the kind written now, which took 7 to 11. The evaluation has to reset them
+  from the slowest it sees.
 
 What the clock does not bound:
 
@@ -334,20 +348,22 @@ A run ends with one stop reason: `finished`, `tool_budget`, `search_budget`,
 used, because the model refused, said nothing, or was cut short. All six end the
 run normally, with the listings found so far. A failure of the API or the
 database raises instead, with one exception in each. A model call that timed out,
-or a statement the server cancelled, with two seconds or less of the query left
-ends the run as `timeout`. That is nearly always the query's own limit, but it
+or a statement the server cancelled, with two seconds or less of the time to search
+left ends the run as `timeout`. That is nearly always Scout's own limit, but it
 cannot be told apart from an API that hung or an operator's cancel at the same
 moment. The two seconds allow for Postgres timing statements on the wall clock,
 which can jump. Earlier than that, both raise. So does a Parse that runs out of
 time, since there is nothing yet to hand on.
 
-When the loop stops for any reason other than Claude finishing, the Answer node
-**must say what could not be satisfied**. A truncated search that reads like a
-complete one is the worst output this system can produce. So the state carries
-it however the run ended: `unmet_filters` names each of the request's filters
-that some search behind the candidates loosened or dropped, worked out by code
-from the searches themselves, and is every filter asked for when nothing was
-found.
+**An answer to a search that was cut short must not read like a complete one.** That is the
+worst output this system can produce, and **the answer does not prevent it yet.** Code
+writes in it how much was found, that a search went outside the budget, and which picks do
+not meet every filter. It does not say that a limit stopped the search, which filters were
+loosened, or which asks no filter could express. Only the trace under it says those. That is
+the next task. What it needs is on the state however the run ended: `unmet_filters` names
+each of the request's filters that some search behind the candidates loosened or dropped,
+worked out by code from the searches themselves, and is every filter asked for when nothing
+was found.
 
 When it finishes, the model says in a few sentences why it searched as it did and
 what the numbers showed. That text goes on the state as `explanation`, for the trace.
@@ -485,8 +501,93 @@ counts against the tool budget.
 Model IDs come from settings (`model_parse`, `model_agent`, `model_answer`), never
 from a node.
 
-Every model setting defaults to Claude Haiku 5.5. Parse and the agent are built, and the
-answer is not. Haiku 5.5 thinks before it answers unless told not to. Both kinds of thinking block the API returns, `thinking` and
+**The answer returns evidence with each reason, and code looks it up.** For each
+listing it recommends the model returns up to four passages, each the id of a document it
+was sent and words copied from it, then a reason written from them. Code finds the words
+in that document as one unbroken run, allowing only for what a careful copy may change:
+capitals, spacing, curly or straight quotation marks, kinds of dash, and punctuation at
+either end. A review passage must have at least 12 characters, so that "great" is
+evidence of nothing. What is printed is the document's own words, out to the ends of the
+sentence, so that "quiet at all" cannot be lifted from "not quiet at all". No sentence ends
+before a small letter, because the rest of "NOT (!) quiet" is still to come. A stored fact has
+to be copied whole, for the same reason. A passage that fails is thrown away and counted,
+and a reason with none left goes with it.
+
+The API has a citations feature that does the looking up itself, and it was tried first.
+In five real answers, four of twelve reasons came back citing nothing, and three had the
+cited sentences pasted onto the end. It also cannot be combined with a response schema.
+With one, evidence is a field the model has to fill. In 27 real answers since then every
+passage was found, and in nine more with the model's thinking turned off, all but two were. **What neither can show is that the evidence supports the
+reason.** At least five of the 24 reasons in the first ten whole runs said something false, with
+real evidence under every one. It is printed so that the reader can judge.
+
+**What went wrong in those five is now ruled out where code can do it.** Four told the guest
+that they had asked for a whole place. They had not: a note to the model said that the first
+pick had to be one. The note now says only which listings the first place is kept for. Three
+of the four also said that nothing mentions a kitchen, which all three listings list. No
+filter has kitchens, so nothing had told the model. The common amenities a listing lists are
+now among its facts, by names from a fixed list, because an amenity can be any text a host
+typed. One gets a name only when every other word in it is a known make, size or kind, so a
+wine refrigerator is not told as a refrigerator, nor a broken oven as an oven. That names 99.3%
+of what London listings give, and everything a filter can match there. For the rest nothing is said, so
+the model is told to write that nothing mentions a thing, not that it is not there. What was
+asked for is told as what is there: a filter finds a yoga mat for "gym", and the guest is told
+of exercise equipment. With the longer
+instructions, that took the prompt from about 5,000 tokens to about 8,000. The last counted one guest as
+two, so a reason in which "another guest" or several are said to have written something, with too
+few reviews behind it, is dropped. A count worded some other way gets through.
+
+Asked for the same ten answers again, the model gave 27 reasons, and 2 said something false.
+That shows the fixes work on the requests they were made for. **On five new requests, 2 of 15
+did**: a guest's slip in the middle of praise was passed on as a drawback, and a quiet
+neighbourhood became a quiet home, both over real quotations. Others left out something that
+mattered, or gave one side of a review. Code cannot see any of that ([all three rounds side by
+side](STATUS.md#what-the-answers-have-been-like)).
+
+**A contact is looked for by two simple rules that take too much.** A dot with small letters
+straight after it is an address, and seven digits in a row are a phone number. They replaced a
+list of endings and a pattern for dates, which grew with every review and still let some
+through. A missing space or a date can now cost a listing its quotation. The naming of amenities, these
+rules and the end of a sentence were all changed after the last real run, and have not met the
+real model.
+
+**The model thinks before it writes, at `low` effort**, and may use 3,000 tokens for both.
+Turned off on the same ten, it answered in 2 to 4 seconds in place of 7 to 11 and for half
+the money. But two passages were not in the reviews, one reason was dropped for miscounting
+guests, one recommendation did not come, and one reason offered a room in somebody's home as
+the guest's own kitchen. With thinking on, none of that happened, though 2 of its 27 reasons
+said something false.
+
+**Everything is in English**, whatever the request is in. The prompt says so. Reviews are
+quoted in the language they were written in, and are not translated.
+
+The schema is the same for every query, because one that listed a query's own documents
+would be compiled afresh and would cost the cached prefix. It has a place for a first, a
+second and a third recommendation rather than a list. As a list, four of five trial answers
+stopped after one. With places, the model has to write `null` to offer fewer than three,
+and cannot offer more. The API takes no upper limit on a list and does not enforce the
+length of a string, so the most passages and the shortest one are held to in code. Whether
+a listing has each amenity the request asked for or hinted at is printed by code as well,
+because a reason can forget to say.
+
+**Once the search has ended, there is always an answer, unless the database fails.** What
+the model does not write, code does:
+
+| What happened | What the answer is |
+|---|---|
+| Nothing was found | That none meets the filters, if every listing was checked, or else that the search found nothing, and the budget searched. No call is made |
+| The reply was cut short after at least one whole recommendation whose reason can be kept | What it had finished, held to the same checks, and that there may be others |
+| The model timed out, refused, had finished nothing or replied in another shape, or the API failed | The best three by rank, with what code prints of each and no reasons, and why there are none |
+| The query had reached its cost ceiling, or under 5 seconds were left | The same, and no call is made |
+| A reason could not be kept | Its listing is still recommended, without it |
+| Ranking or the reviews could not be read, or took over 3 seconds | An error. An order nobody measured would look like any other |
+
+Each listing's price, which of the amenities asked for it lists, how many were found and whether
+a listing meets every filter are always written by code from what is stored. A reason that names
+a price is dropped. A guest's quoted words can name one.
+
+Every model setting defaults to Claude Haiku 5.5, which thinks before it answers unless
+told not to. Both kinds of thinking block the API returns, `thinking` and
 the safety-redacted `redacted_thinking`, are kept verbatim, and nothing reads an
 answer from them: the text and the decoded body come from text blocks alone. How
 much a model thinks is set by an optional effort level on the request, sent as
@@ -671,7 +772,7 @@ search several times, in different words and with different filters. Between the
 last search and the prose, `rank_candidates` in `scout.graph.evidence` puts every
 listing found into one order, and `fetch_evidence` reads the reviews of the few an
 answer will consider. Neither involves a model, so the order can be evaluated on
-its own. Nothing calls them yet: the Answer node will.
+its own. The Answer node calls both.
 
 **Every listing is measured against the request.** A distance only compares with
 another to the same text, and the agent words each search itself. So
@@ -720,8 +821,8 @@ encoder held to one thread on a busy machine).
 Brindle; its text columns are for display and for building `doc_text`.
 
 Nullability is load-bearing: **a NULL satisfies no comparison**, so `rating >= 4.5`
-silently excludes every listing with no rating. Parse and Check both have to know
-this, and the Answer node says so when a quality filter was applied.
+silently excludes every listing with no rating. The run's record says so for each search
+such a filter was part of.
 
 Column width is load-bearing too. `price_gbp`, `bathrooms`, `rating` and
 `location_score` are `float4`, and a Python float binds as `float8`: compared
@@ -1056,7 +1157,11 @@ there: LangGraph would upload the raw state by itself if the environment had
 
 `scout ask "<query>"` runs one query in the configured mode and prints how it went.
 The mode is `SCOUT_MODE`, `agent` unless it is set, and `--mode agent` or
-`--mode fixed` overrides it. The trace says what Parse understood, what it could
+`--mode fixed` overrides it. The answer comes first (§ 3): how the budget was read, up to
+three listings, what a guest wrote or the listing states behind each reason, and which of
+the amenities asked for each one has.
+
+Under it is how it was found. The trace says what Parse understood, what it could
 not express, and any amenity the request only hinted at. Then it lists every tool call
 in order: which tool, what it changed from the request, what came back, and how long it
 took. Then come why the run stopped, what each search changed and found, the agent's
@@ -1065,12 +1170,36 @@ meet, and what the run took and cost. An illustrative run, with
 invented listings and figures:
 
 ```
-Query:       quiet flat for two in Hackney under 90 a night, rated 4.8, with wifi
+Answer:      I read your budget as up to £90 a night. Some searches went outside it. I found 5
+             listings. 1 meets every filter in your request.
+
+  1  Garden flat on a quiet street
+     £88 a night · whole place · Hackney · sleeps 2 · 1 bedroom · 4.95 from 19 reviews ·
+     minimum stay 2 nights
+     Amenities: lists Dedicated workspace.
+     One guest called the street calm and slept with the windows open. It sleeps the two of you.
+       Guest, May 2026: “A calm street, and we slept with the windows open.”
+       Stored facts: Sleeps 2 guests.
+
+  2  Bright flat by the park
+     £97 a night · whole place · Hackney · sleeps 2 · 1 bedroom · 4.90 from 62 reviews ·
+     minimum stay 2 nights
+     Amenities: does not list Dedicated workspace.
+     It does not meet every filter in your request.
+     One guest could hear the main road in the morning, but found the bedroom at the back very
+     quiet.
+       Guest, May 2026: “You can hear the main road in the morning, but the bedroom is at the back
+       and very quiet.”
+
+How it was found
+
+Query:       quiet flat for two in Hackney to work from, under 90 a night, rated 4.8, with wifi
 Mode:        agent (Claude chooses each step)
 Parsed:      neighbourhoods=[Hackney], room_types=[Entire home/apt], max_price=£90,
              min_accommodates=2, min_rating=4.8
 Search text: "quiet flat"
 Unsupported: "with wifi" (Scout has no filter for wifi)
+Suggested:   Dedicated workspace. Hinted at and not asked for, so not required
 
  #  Tool             Filters, compared with the request               Came back                 Took
  1  count_matches    as asked                                         2 matches                71 ms
@@ -1101,10 +1230,12 @@ Not met:     max_price=£90. The search loosened these, so some listings here ma
    5   0.640  Converted workshop, one bedroom
               £115/night · sleeps 2 · 1 bedroom · 5.00 from 4 reviews · Entire home/apt · Hackney
 
-Took:        9.8 s: parse 1.4 s, 4 tool calls 492 ms (1 of them a search), and the rest waiting for
-             the agent to choose
-Cost:        $0.00202 for 6 model calls: 1 to parse ($0.00013), 5 by the agent ($0.00189)
-Tokens:      6,120 input, 4,300 written to the cache, 21,800 read from the cache, 1,310 output
+Took:        14.1 s: parse 1.4 s, 4 tool calls 492 ms (1 of them a search), the answer 4.2 s
+             (ranking 15 ms, reviews 11 ms, the model 4.2 s), and the rest waiting for the agent to
+             choose
+Cost:        $0.00266 for 7 model calls: 1 to parse ($0.00013), 5 by the agent ($0.00189), 1 for the
+             answer ($0.00064)
+Tokens:      8,020 input, 4,300 written to the cache, 23,500 read from the cache, 2,170 output
 Startup:     5.8 s before that, loading the embedding model and connecting to the database
 ```
 
@@ -1135,9 +1266,10 @@ loosen, and between them which one it did loosen, with the counts either side. T
 closing line is written by code, so it is labelled `In short` rather than
 `Agent says`.
 
-**What Parse cost is kept apart from what the agent cost**, in calls and in dollars.
+**What Parse, the agent and the answer cost are kept apart**, in calls and in dollars.
 Dollars are printed to a thousandth of a cent, because a parse read from the cache
-costs about $0.00008, and the parts are rounded so that they add up to the total. An agent run that ended as `timeout` reports its cost as a
+costs about $0.00008, and the parts are rounded so that they add up to the total. An agent
+run that ended as `timeout`, and any run whose answer timed out, reports its cost as a
 floor, since a model call that was cut off may have been billed. A tool call that
 was cut off leaves no record, so a run that timed out says that one may be missing
 from the table, and that some of its time may have gone there.
@@ -1148,9 +1280,9 @@ pays it once, so folding it into the run would make neither number true. For the
 same reason, the first search of every `scout ask` runs cold: a new process means
 a new connection, and that connection decodes the index first.
 
-`--redact` prints the same trace with each listing's name, any `near` filter's
-point, the search text the agent wrote and the closing explanation left out, and
-makes `--json` leave out the same and the ids. The explanation goes in both modes,
+`--redact` prints the same answer and trace with each listing's name, the reasons, what
+guests wrote, any `near` filter's point, the search text the agent wrote and the closing
+explanation left out, and makes `--json` leave out the same and the ids. The explanation goes in both modes,
 though only the agent's could quote a listing, so that there is one rule. A failure
 under `--redact` names only the step and the error's type, and log output is
 withheld. It is what gets pasted into a public issue or PR (`docs/DATA.md` § 4).
@@ -1174,8 +1306,8 @@ reports.
 
 A run that cannot finish is refused before anything loads or is billed. That
 covers the default `SCOUT_LLM_BACKEND=fake`, which answers only scripted calls,
-a missing `ANTHROPIC_API_KEY`, and a `SCOUT_MODEL_PARSE` or, in agent mode, a
-`SCOUT_MODEL_AGENT` with no published rate, whose calls would be billed and then
+a missing `ANTHROPIC_API_KEY`, and a `SCOUT_MODEL_PARSE`, a `SCOUT_MODEL_ANSWER` or, in
+agent mode, a `SCOUT_MODEL_AGENT` with no published rate, whose calls would be billed and then
 could not be priced. Everything else a query needs is loaded before Parse runs, so
 a missing index or a missing embedding extra costs nothing at the API either.
 
@@ -1311,6 +1443,32 @@ disagree on any key.
   "stop_reason": "finished",
   "explanation": "Found 20 listings in 1 search. Every filter was held as asked.",
   "unmet_filters": [],
+  "answer": {
+    "opening": ["I searched up to £150 a night.", "I found 20 listings."],
+    "recommendations": [
+      {
+        "candidate": 1,
+        "meets_request": true,
+        "price": "£147 a night",
+        "amenities_listed": [],
+        "amenities_not_listed": [],
+        "reason": "One guest found the street quiet at night, and it sleeps two.",
+        "quotes": [
+          {"passages": ["The street is so quiet at night."], "written": "2026-05-02"}
+        ],
+        "facts": ["Sleeps 2 guests."],
+        "reason_dropped": null,
+        "has_reviews": true
+      }
+    ],
+    "no_reasons": null,
+    "cut_short": false,
+    "reasons_dropped": [],
+    "evidence_dropped": [],
+    "rank_ms": 15.2,
+    "reviews_ms": 11.4,
+    "write_ms": 4210.0
+  },
   "usage": {
     "calls": [
       {
@@ -1357,7 +1515,20 @@ if the agent finishes without calling a tool or a limit ends the run first.
 | `stop_reason` | Why the run ended: `finished`, `tool_budget`, `search_budget`, `cost_ceiling`, `timeout` or `error` (§ 2). `finished` does not mean that enough was found |
 | `explanation` | The run's closing words. In agent mode the agent's own, and `null` when a limit or an error ended the run first. In fixed mode written by code, and always there. Left out by `--redact` in both |
 | `unmet_filters` | The request's filters, by name, that some candidate may not meet, whatever the `stop_reason`. All of them when there are no candidates |
-| `redacted` | `false` here. With `--redact`, `true`, and the document is built from the allowlist `POSTABLE` in `src/scout/graph/trace.py`. Each candidate keeps only its rank (its position), distance and the fields a filter tests. Each tool call keeps its tool name, the arguments named in the filter vocabulary with their values as they ran, the numbers that came back, and the kind of any mistake. Coordinates, `explanation` and every attempt's and tool call's search text are left out (Parse's is kept as `parse.semantic_query`), as is any key, at any depth, that the allowlist does not name. A list item it cannot keep stays as `null`, so positions hold. It keeps the same `schema_version` and is that shape *minus* what was left out, so a consumer checks `redacted` before relying on a field |
+| `answer.opening` | Whole sentences written by code: how the budget was read, how many listings were found, how many are rooms when that may surprise, and how many meet every filter. When nothing was found, only that and the budget |
+| `answer.recommendations` | At most three, the best first. `[]` when nothing was found |
+| `answer.recommendations[].candidate` | Which listing: its place in `candidates`, from 1 |
+| `answer.recommendations[].meets_request` | Whether it meets every filter Parse set. `true` is not "everything asked for": see `parse.unsupported_constraints` |
+| `answer.recommendations[].price` | Written by code in the terms the guest asked in, with the total first when a length of stay was given |
+| `answer.recommendations[].amenities_listed`, `amenities_not_listed` | What the listing lists of the amenities the request asked for or hinted at, by our name for what is there, and those it has nothing of. One it has under no name of ours is in neither |
+| `answer.recommendations[].reason` | The model's words, checked. `null` when it wrote none, or none that could stay. Left out by `--redact` |
+| `answer.recommendations[].quotes`, `facts` | What the reason rests on: sentences from the scrubbed reviews, one entry for each guest, and stored facts. `quotes` is left out by `--redact` |
+| `answer.recommendations[].reason_dropped` | Why the reason was thrown away, if one was: `blank`, `too_long`, `no_evidence`, `misquoted`, `miscounted` (it speaks of more guests than there are reviews behind it), `price` or `contact` |
+| `answer.no_reasons` | Why code wrote the whole answer, or `null`: `cost_ceiling`, `no_time`, `timed_out`, `refused`, `cut_short`, `unreadable` or `call_failed` |
+| `answer.cut_short` | `true` when the model ran out of room and the recommendations after these were lost |
+| `answer.reasons_dropped`, `evidence_dropped` | Every reason and every piece of evidence thrown away, by kind, those for listings not recommended included. A second reason for a listing that has a good one is passed over and not counted. When no recommendation named a listing that was sent, `reasons_dropped` is empty and `no_reasons` is `unreadable`, or `cut_short` if the reply was. A reason about a listing that was not sent is an `unknown_listing`. Evidence is dropped as `no_such_document`, `another_listing`, `not_found`, `too_short`, `part_of_a_fact`, `contact` or `too_many` |
+| `answer.rank_ms`, `reviews_ms`, `write_ms` | How long the answer's three parts took. `write_ms` is `null` when the model was not asked |
+| `redacted` | `false` here. With `--redact`, `true`, and the document is built from the allowlist `POSTABLE` in `src/scout/graph/trace.py`. Each candidate keeps only its rank (its position), distance and the fields a filter tests. Each tool call keeps its tool name, the arguments named in the filter vocabulary with their values as they ran, the numbers that came back, and the kind of any mistake. Coordinates, `explanation`, each reason, what guests wrote, and every attempt's and tool call's search text are left out (Parse's is kept as `parse.semantic_query`), as is any key, at any depth, that the allowlist does not name. A list item it cannot keep stays as `null`, so positions hold. It keeps the same `schema_version` and is that shape *minus* what was left out, so a consumer checks `redacted` before relying on a field |
 | `usage` | Every priced call, then the totals. All counts come from the API response, never from an estimate, and `output_tokens` includes any thinking. A call's `model` is the one the API says served it. For an alias such as `claude-haiku-4-5` that is the dated snapshot. `claude-haiku-5-5` has no dated snapshot. The figures in the example show the shape of a call that read Parse's prefix from the cache, priced at Haiku 5.5's rates. They are not a recorded run. Costs are printed as Python floats, so small ones appear in exponent form |
 
 ##### One tool call

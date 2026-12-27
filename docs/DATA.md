@@ -239,7 +239,10 @@ returned, the record keeps counts and measurements only. A test in
 tries to pass it on. **The agent's closing explanation is its own words too**, and
 nothing checks them, so `--redact` leaves it out of the JSON and of the trace. It
 does the same in fixed mode, where code writes the explanation and it could not
-quote a listing, so that there is one rule to remember and to test. **One quotation is
+quote a listing, so that there is one rule to remember and to test. **The answer's reasons
+and the guests' words under them go too.** The reasons are written after reading reviews,
+and the scrubber is best-effort. What stays of the answer is what code wrote or counted,
+and the stored facts. **One quotation is
 published on purpose:** `docs/FIRST_RUNS.md` has the closing words of one real run (owner's
 decision, 2026-12-26), checked first to name no listing
 or host, with the details of a single listing cut. That is not a rule for others: each
@@ -289,8 +292,8 @@ reviews. It has little need of them. They cannot be cleaned (above). They are
 long text a host controls, which could be written to steer the agent. And once
 run traces are stored, text that has been shown is harder to take back. The cost
 is that a detail found only in a description cannot be checked, which matters
-most for a listing with no reviews. The cited answer may revisit this, if testing
-shows the agent picking worse listings without them. One local command does
+most for a listing with no reviews. The answer's model is not shown them either, nor any
+title or id. This may be revisited, if testing shows worse listings picked without them. One local command does
 print description text: `scout data show-doc`, which prints the document that was
 embedded so it can be checked. The
 amenity list is shown as the host spelled it. A scratch script outside the

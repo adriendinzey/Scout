@@ -38,6 +38,7 @@ from scout.llm.anthropic_backend import (
 from scout.llm.backend import (
     Effort,
     LlmApiError,
+    LlmCutShortError,
     LlmEmptyResponseError,
     LlmRefusalError,
     LlmRequest,
@@ -657,7 +658,7 @@ def test_a_truncated_schema_response_names_max_tokens() -> None:
     )
     backend, _ = backend_for(message)
 
-    with pytest.raises(LlmResponseError, match="max_tokens") as caught:
+    with pytest.raises(LlmCutShortError, match="max_tokens") as caught:
         backend.complete(request(response_schema={"type": "object"}))
     assert not isinstance(caught.value, LlmSchemaError)
 

@@ -7,6 +7,21 @@ Notable changes to Scout. Format loosely follows
 
 ### Added
 
+- **A run ends in a written answer.** One more node, the same in both modes, ranks what was
+  found and asks the model for up to three recommendations. With each reason the model
+  returns words copied from the listing's reviews or stored facts. Code finds them in the
+  document they were said to come from, prints that document's own words under the reason,
+  and drops a reason with nothing real behind it. Whether they support the reason is left
+  to the reader. Each listing's price, its amenities, the counts and whether it meets every
+  filter are written by code. The last
+  20 of a query's 60 seconds are kept for it (`SCOUT_ANSWER_TIMEOUT_S`), and when the model
+  gives nothing usable, code writes the answer without reasons and says why. `--json` has
+  it under `answer`, and `--redact` leaves out the reasons and the guests' words.
+  The first ten whole runs on the real model showed what to fix: the common amenities each
+  listing lists are now among the facts sent, a reason that turns one guest into two is
+  dropped, and a reply cut short is used as far as it got.
+- `scripts/answer_check.py` and `scripts/whole_runs.py`, which try the answer's prompt and
+  whole runs on the real model within a set budget, and call nothing without `--send`.
 - The eval set: 75 queries in `eval/queries/queries.toml`, each with the filters it
   should parse to, the asks that must be reported as unsupported, and a reference
   phrase to rank by. Claude drafted them, and no person has reviewed the whole set
@@ -243,7 +258,7 @@ Notable changes to Scout. Format loosely follows
   disjunction past the fan-out cap, which is filtered after the scan by
   design, returned 11 of the 100 rows asked for while 5,276 listings match. (A search
   that comes back short has since been made to check every listing: see Fixed.)
-- `scout ask`, over a hand-written LangGraph `StateGraph` with no prebuilt agent
+- `scout ask`, over an explicit LangGraph `StateGraph` with no prebuilt agent
   helper, which a unit test enforces. It first parsed a request and searched once;
   the two modes described below replaced that.
   The backend, vocabulary, search path and settings reach the nodes as the
@@ -392,7 +407,7 @@ Notable changes to Scout. Format loosely follows
   review does not beat 4.9 from two hundred. `fetch_evidence` adds up to three of
   each listing's newest reviews, through the scrubber `get_reviews` uses. A failed
   read, or a listing gone since it was found, raises rather than shortening the
-  list. No model is involved, and nothing calls either yet: the Answer node will.
+  list. No model is involved.
 
 ### Changed
 
@@ -413,8 +428,7 @@ Notable changes to Scout. Format loosely follows
 - Eight runtime dependencies updated, `anthropic` to 2.14 among them, which sends
   Parse's name lists in a slightly shorter form.
 - `model_answer` defaults to Claude Haiku 5.5 instead of Claude Sonnet 5, so every
-  model setting now names the same model. Nothing reads it yet: the Answer node is
-  not built. The reason is cost: Sonnet 5 is priced at 20 times as much per token,
+  model setting now names the same model. The reason is cost: Sonnet 5 is priced at 20 times as much per token,
   in and out. Whether Haiku answers well enough is for the evaluation to show, and
   `SCOUT_MODEL_ANSWER` still overrides it. A `.env` copied from an older
   `.env.example` still names Sonnet 5 until that line is changed.

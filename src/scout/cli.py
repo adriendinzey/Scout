@@ -54,7 +54,7 @@ from scout.graph.trace import (
     describe_spend,
     dollar_limit,
     redact_for_posting,
-    render_trace,
+    render_run,
     run_to_json,
 )
 from scout.llm import LlmError, LlmTimeoutError, UsageAccumulator, build_backend
@@ -110,7 +110,8 @@ def doctor() -> None:
     print(
         f"  agent limits   : {settings.max_tool_calls} tool calls, "
         f"{settings.max_searches} searches, {dollar_limit(settings.max_query_cost_usd)}, "
-        f"{settings.query_timeout_s:.0f}s"
+        f"{settings.query_timeout_s:.0f}s, the last {settings.answer_timeout_s:.0f}s of it "
+        f"kept for the answer"
     )
 
     if settings.llm_backend == "anthropic" and settings.anthropic_api_key is None:
@@ -304,12 +305,12 @@ def _most_calls(settings: Settings) -> str:
     """The most one query can call Claude in this mode, as a warning before the first."""
     parse = f"one paid call to Claude to parse it ({MAX_ATTEMPTS} if the first answer is rejected)"
     if settings.mode == "fixed":
-        return f"each query makes {parse}"
+        return f"each query makes {parse}, and one more to write the answer"
     turns = max_turns(Limits.from_settings(settings))
     return (
-        f"each query makes {parse}, and then up to {turns} more as the agent searches. The agent "
-        f"stops once the query has cost {dollar_limit(settings.max_query_cost_usd)} "
-        f"(SCOUT_MAX_QUERY_COST_USD)"
+        f"each query makes {parse}, then up to {turns} more as the agent searches, and one to "
+        f"write the answer. After parsing, none is made once the query has cost "
+        f"{dollar_limit(settings.max_query_cost_usd)} (SCOUT_MAX_QUERY_COST_USD)"
     )
 
 
@@ -335,7 +336,10 @@ def _refuse_an_unusable_backend(settings: Settings) -> None:
             "ANTHROPIC_API_KEY is not set, and scout ask needs it to parse the query",
             hint="set it in the environment or in .env; it is never committed",
         )
-    models = {"SCOUT_MODEL_PARSE": settings.model_parse}
+    models = {
+        "SCOUT_MODEL_PARSE": settings.model_parse,
+        "SCOUT_MODEL_ANSWER": settings.model_answer,
+    }
     if settings.mode == "agent":
         models["SCOUT_MODEL_AGENT"] = settings.model_agent
     for variable, model in models.items():
@@ -401,9 +405,9 @@ def ask(
         typer.Option(
             "--redact",
             help=(
-                "Leave out listing names, listing ids and what the agent wrote after "
-                "reading them, for pasting into a public issue or PR. Works with or "
-                "without --json. Errors then show only the step and the error's type, "
+                "Leave out listing names and ids, guests' words, the reasons, and what the "
+                "agent wrote after reading them, for pasting into a public issue or PR. Works "
+                "with or without --json. Errors then show only the step and the error's type, "
                 "and log output is withheld."
             ),
         ),
@@ -423,13 +427,14 @@ def ask(
 
     Claude turns the request into filters. Then an agent searches with them:
     Claude chooses each step, and limits in the code decide how many it gets.
-    Prints every step, why the run stopped, what it cost, and the listings found.
-    With --mode fixed, hardcoded rules choose the steps instead.
+    Prints up to three listings to consider, each with a reason and the guest reviews
+    or stored facts it rests on. Then every step, why the run stopped, what it cost,
+    and the listings found. With --mode fixed, hardcoded rules choose the steps instead.
 
     Every query is paid for. Parsing makes one call to Claude, or two if the first
-    answer is rejected. By default the agent then makes up to 11 more, and stops
-    once the query has cost $0.10 (SCOUT_MAX_QUERY_COST_USD). Fixed mode makes
-    none after parsing.
+    answer is rejected. By default the agent then makes up to 11 more. One last call
+    writes the reasons. After parsing, none is made once the query has cost $0.10
+    (SCOUT_MAX_QUERY_COST_USD). Fixed mode makes only the first and the last.
 
     Exits 0 when the run completes, including when a limit ended it or nothing
     came back; 1 when it could not; 2 for a blank query, a mode that does not
@@ -602,7 +607,7 @@ def _ask(
             document = redact_for_posting(document)
         _emit(json.dumps(document, indent=2, ensure_ascii=False))
     else:
-        _emit(render_trace(result, names, startup_ms=startup_ms, redact=redact))
+        _emit(render_run(result, names, startup_ms=startup_ms, redact=redact))
 
 
 @app.command()

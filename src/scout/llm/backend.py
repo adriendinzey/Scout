@@ -30,7 +30,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from typing import Any, Literal, Protocol, runtime_checkable
+from typing import Any, Final, Literal, Protocol, runtime_checkable
 
 from scout.llm.pricing import Usage, model_alias
 
@@ -72,6 +72,11 @@ Effort = Literal["low", "medium", "high", "xhigh", "max"]
 #: level and thinks at its own default, while a model wrongly on it rejects
 #: every request. A test fails until each model in the rate table is placed.
 EFFORT_MODELS: frozenset[str] = frozenset({"claude-haiku-5-5", "claude-sonnet-5", "claude-opus-5"})
+
+
+#: The least time in which a call could plausibly be answered. With less than this
+#: left, asking spends the time and most likely comes back with nothing.
+WORTH_TRYING_S: Final = 5.0
 
 
 def takes_effort(model: str) -> bool:
@@ -142,6 +147,26 @@ class LlmSchemaError(LlmResponseError):
         message: str,
         *,
         raw_output: str,
+        model: str | None = None,
+        usage: Usage | None = None,
+    ) -> None:
+        super().__init__(message, model=model, usage=usage)
+        self.raw_output = raw_output
+
+
+class LlmCutShortError(LlmResponseError):
+    """The model stopped before it had finished: out of room, most often.
+
+    Its own type because it says something the others do not. The answer was on its
+    way, and more room or less thinking would have let it arrive. ``raw_output`` is the
+    part of a schema-constrained reply that did: never valid JSON by itself.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        raw_output: str = "",
         model: str | None = None,
         usage: Usage | None = None,
     ) -> None:
@@ -487,13 +512,16 @@ _CUT_SHORT_REMEDY: Mapping[str, str] = {
 }
 
 
-def _cut_short(stop_reason: str, when: str, model: str, usage: Usage) -> LlmResponseError:
+def _cut_short(
+    stop_reason: str, when: str, model: str, usage: Usage, raw_output: str = ""
+) -> LlmCutShortError:
     """The error for a turn that stopped for a reason other than finishing."""
     remedy = _CUT_SHORT_REMEDY.get(
         stop_reason, "Scout does not continue a turn that stopped this way here"
     )
-    return LlmResponseError(
+    return LlmCutShortError(
         f"the model stopped with {stop_reason!r} {when}; {remedy}",
+        raw_output=raw_output,
         model=model,
         usage=usage,
     )
@@ -516,7 +544,7 @@ def structured_output(
     """
     if stop_reason not in FINISHED_STOP_REASONS:
         raise _cut_short(
-            stop_reason, "before finishing a schema-constrained response", model, usage
+            stop_reason, "before finishing a schema-constrained response", model, usage, text
         )
     return decode_json_output(text, model=model, usage=usage)
 

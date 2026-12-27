@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import replace
+from datetime import date
 from decimal import Decimal
 from types import MappingProxyType
 from typing import Any, get_args
@@ -26,6 +27,8 @@ import pytest
 
 from scout import __version__
 from scout.config import SearchMode
+from scout.graph.answer import Brief, answer_from, build_request, shortlist
+from scout.graph.evidence import Evidence
 from scout.graph.parse import (
     Grounding,
     ParseAttempt,
@@ -34,7 +37,16 @@ from scout.graph.parse import (
     UnsupportedConstraint,
 )
 from scout.graph.relaxation import AppliedRelaxation, DropFilter, MoveBound
-from scout.graph.state import RunResult, RunStopReason, ToolCall, ToolRefusal
+from scout.graph.state import (
+    Answer,
+    AnswerTimes,
+    GuestQuote,
+    Recommendation,
+    RunResult,
+    RunStopReason,
+    ToolCall,
+    ToolRefusal,
+)
 from scout.graph.trace import (
     OMITTED_CANDIDATE_FIELDS,
     REDACTED_EXPLANATION,
@@ -47,17 +59,23 @@ from scout.graph.trace import (
     describe_spend,
     dollar_limit,
     filters_to_json,
+    render_answer,
+    render_run,
     render_trace,
     run_to_json,
     tool_arguments,
 )
+from scout.llm.fake_backend import FakeBackend, json_turn
 from scout.llm.pricing import Usage
 from scout.llm.usage import UsageAccumulator
 from scout.retrieval.filters import Filters, NearFilter
 from scout.retrieval.query import _NULLABLE_COLUMNS
+from scout.retrieval.ranking import RankedListing
 from scout.retrieval.search import Attempt, BranchRun, Candidate
 from scout.tools import ToolErrorCode
+from scout.tools.detail import ReviewExcerpt
 from tests.documented_shape import (
+    ARCHITECTURE,
     documented_example,
     documented_relaxation,
     documented_tool_calls,
@@ -152,12 +170,16 @@ def parsed(**fields: Any) -> ParseResult:
     return replace(base, **fields)
 
 
-def usage(*calls: Usage, agent: tuple[Usage, ...] = ()) -> UsageAccumulator:
+def usage(
+    *calls: Usage, agent: tuple[Usage, ...] = (), answer: tuple[Usage, ...] = ()
+) -> UsageAccumulator:
     accumulator = UsageAccumulator()
     for call in calls:
         accumulator.record_usage("parse", "claude-haiku-5-5", call)
     for call in agent:
         accumulator.record_usage("agent", "claude-haiku-5-5", call)
+    for call in answer:
+        accumulator.record_usage("answer", "claude-haiku-5-5", call)
     return accumulator
 
 
@@ -209,12 +231,35 @@ def run(**fields: Any) -> RunResult:
         stop_reason="finished",
         explanation=EXPLANATION,
         unmet_filters=(),
+        answer=an_answer(*candidates),
+        answer_times=AnswerTimes(rank_ms=15.0, reviews_ms=11.0, write_ms=4200.0),
         thin_threshold=5,
         usage=usage(Usage(input_tokens=1412, output_tokens=96)),
         parse_ms=840.0,
         elapsed_ms=1204.0,
     )
     return replace(base, **fields)
+
+
+def an_answer(*found: Candidate) -> Answer:
+    """The first of ``found`` recommended, with everything a recommendation can carry."""
+    return Answer(
+        opening=("I searched up to £150 a night.", "I found 3 listings."),
+        recommendations=tuple(
+            Recommendation(
+                listing=RankedListing(listing, meets_request=True),
+                price="£147 a night",
+                listed=("Dedicated workspace",),
+                not_listed=("Crib",),
+                reason="One guest found the street quiet.",
+                quotes=(GuestQuote(("The street is quiet.",), date(2026, 5, 1)),),
+                facts=("Sleeps 2 guests.",),
+                dropped=None,
+                has_reviews=True,
+            )
+            for listing in found[:1]
+        ),
+    )
 
 
 EXPLANATION = "I searched Hackney and Islington up to £150 and changed nothing."
@@ -788,7 +833,7 @@ AGENT_STOPS: dict[RunStopReason, str] = {
     "tool_budget": "the agent had used all 1 tool call it may make",
     "search_budget": "the agent had used all 1 search it may make",
     "cost_ceiling": "the query had reached the most it may cost",
-    "timeout": "the time allowed for one query ran out",
+    "timeout": "the time allowed for searching ran out",
     "error": "the agent's last answer could not be used: refused, empty or cut short",
 }
 
@@ -840,7 +885,7 @@ def test_why_the_agent_stopped_is_said_in_words_beside_the_reason_s_name(
             {"stop_reason": "search_budget"},
             "the search found fewer than 5, and loosening filters was turned off",
         ),
-        ({"stop_reason": "timeout"}, "the time allowed for one query ran out"),
+        ({"stop_reason": "timeout"}, "the time allowed for searching ran out"),
     ],
 )
 def test_why_the_fixed_path_stopped_is_said_in_words(fields: dict[str, Any], words: str) -> None:
@@ -1235,16 +1280,46 @@ def test_every_kind_of_token_is_counted_cache_writes_included() -> None:
     )
 
 
+def test_what_is_printed_is_the_answer_and_then_how_it_was_found() -> None:
+    text = render_run(run(), NAMES, startup_ms=5800.0)
+
+    answer, trace = text.split("\n\nHow it was found\n\n")
+    assert answer == render_answer(run().answer)
+    assert trace == render_trace(run(), NAMES, startup_ms=5800.0)
+    hidden = render_run(run(), NAMES, redact=True)
+    assert "Listing " not in hidden
+    assert "One guest found" not in hidden
+    assert "The street is quiet." not in hidden
+
+
+def test_the_answer_names_its_listings_by_their_place_among_the_candidates() -> None:
+    result = run()
+    second = result.candidates[1]
+    document = run_to_json(replace(result, answer=an_answer(second)), NAMES)
+
+    (item,) = document["answer"]["recommendations"]
+    assert document["candidates"][item["candidate"] - 1]["id"] == second.id
+    assert item["quotes"] == [{"passages": ["The street is quiet."], "written": "2026-05-01"}]
+    assert document["answer"]["write_ms"] == 4200.0
+
+
 def test_the_time_is_split_between_parsing_the_tools_and_the_rest() -> None:
     result = run(
         attempts=(attempt(), attempt()),
         tool_calls=(count_call(1), search_call(attempt()), search_call(attempt())),
-        elapsed_ms=6100.0,
+        elapsed_ms=10300.0,
     )
 
     assert flat(render_trace(result, NAMES)).count(
-        "Took: 6.1 s: parse 840 ms, 3 tool calls 138 ms (2 of them searches), and the rest "
-        "waiting for the agent to choose"
+        "Took: 10.3 s: parse 840 ms, 3 tool calls 138 ms (2 of them searches), the answer 4.2 s "
+        "(ranking 15 ms, reviews 11 ms, the model 4.2 s), and the rest waiting for the agent to "
+        "choose"
+    )
+    unasked = replace(
+        result, answer_times=AnswerTimes(rank_ms=15.0, reviews_ms=11.0, write_ms=None)
+    )
+    assert "the answer 26 ms (ranking 15 ms, reviews 11 ms), and" in flat(
+        render_trace(unasked, NAMES)
     )
     assert "waiting" not in render_trace(replace(result, mode="fixed"), NAMES)
 
@@ -1252,8 +1327,12 @@ def test_the_time_is_split_between_parsing_the_tools_and_the_rest() -> None:
 def test_an_agent_run_that_ran_out_of_time_reports_its_cost_as_a_floor() -> None:
     """A model call cut off by the clock may have been billed, and never came back to say."""
     late = run(stop_reason="timeout", explanation=None)
+    unanswered = replace(run(), answer=replace(run().answer, no_reasons="timed_out"))
+    failed = replace(run(), answer=replace(run().answer, no_reasons="call_failed"))
 
-    assert line_starting(render_trace(late, NAMES), "Cost:").startswith("Cost:        at least $")
+    for floor in (late, unanswered, replace(unanswered, mode="fixed"), failed):
+        cost = line_starting(render_trace(floor, NAMES), "Cost:")
+        assert cost.startswith("Cost:        at least $")
     for exact in (run(), replace(late, mode="fixed")):
         assert "at least" not in line_starting(render_trace(exact, NAMES), "Cost:")
 
@@ -1288,6 +1367,7 @@ TOP_LEVEL_KEYS = [
     "stop_reason",
     "explanation",
     "unmet_filters",
+    "answer",
     "usage",
     "elapsed_ms",
 ]
@@ -1567,21 +1647,19 @@ def documented_run() -> RunResult:
         ("Small flat near the canal", 0.623, 104.0, 4.81, 133),
         ("Converted workshop, one bedroom", 0.64, 115.0, 5.0, 4),
     )
+    candidates = tuple(
+        candidate(
+            number, distance, name=name, price_gbp=price, rating=rating, number_of_reviews=reviews
+        )
+        for number, (name, distance, price, rating, reviews) in enumerate(found, start=1)
+    )
+    request = "quiet flat for two in Hackney to work from, under 90 a night, rated 4.8, with wifi"
+    understood = parsed(filters=asked, ungrounded=(), suggested_amenities=("Dedicated workspace",))
     return RunResult(
-        query="quiet flat for two in Hackney under 90 a night, rated 4.8, with wifi",
+        query=request,
         mode="agent",
-        parsed=parsed(filters=asked, ungrounded=()),
-        candidates=tuple(
-            candidate(
-                number,
-                distance,
-                name=name,
-                price_gbp=price,
-                rating=rating,
-                number_of_reviews=reviews,
-            )
-            for number, (name, distance, price, rating, reviews) in enumerate(found, start=1)
-        ),
+        parsed=understood,
+        candidates=candidates,
         attempts=(search,),
         tool_calls=(
             tool_call("count_matches", tool_arguments(asked, NAMES), {"count": 2}, latency_ms=71.0),
@@ -1598,6 +1676,8 @@ def documented_run() -> RunResult:
             "Hackney cost more than £128, so a small step up in price opened up the most."
         ),
         unmet_filters=("max_price",),
+        answer=documented_answer(request, understood, candidates, search),
+        answer_times=AnswerTimes(rank_ms=15.0, reviews_ms=11.0, write_ms=4200.0),
         thin_threshold=5,
         usage=usage(
             Usage(input_tokens=30, output_tokens=162, cache_read_tokens=4600),
@@ -1608,15 +1688,79 @@ def documented_run() -> RunResult:
                 Usage(input_tokens=1380, output_tokens=210, cache_read_tokens=4300),
                 Usage(input_tokens=2370, output_tokens=208, cache_read_tokens=4300),
             ),
+            answer=(Usage(input_tokens=1900, output_tokens=860, cache_read_tokens=1700),),
         ),
         parse_ms=1400.0,
-        elapsed_ms=9800.0,
+        elapsed_ms=14100.0,
     )
 
 
-def test_the_documented_trace_is_what_the_code_prints() -> None:
+def documented_answer(
+    query: str, asked: ParseResult, candidates: tuple[Candidate, ...], search: Attempt
+) -> Answer:
+    """The answer to that run, by the code that writes one, from an invented reply."""
+    limit = asked.filters.max_price or 0
+    found = sorted(
+        (RankedListing(item, meets_request=(item.price_gbp or 0) <= limit) for item in candidates),
+        key=lambda item: not item.meets_request,
+    )
+    wrote = {
+        "Garden flat on a quiet street": ["A calm street, and we slept with the windows open."],
+        "Bright flat by the park": [
+            "Lovely light. You can hear the main road in the morning, but the bedroom is at the "
+            "back and very quiet."
+        ],
+    }
+    considered = tuple(
+        Evidence(
+            item,
+            tuple(
+                ReviewExcerpt(date(2026, 5, 1), text)
+                for text in wrote.get(item.candidate.name, ["A nice place."])
+            ),
+            amenities=("Dedicated workspace",) if item.meets_request else (),
+            missing=() if item.meets_request else ("Dedicated workspace",),
+        )
+        for item in shortlist(found, asked.filters)
+    )
+    brief = Brief(query, asked, (search,), tuple(found), considered)
+    reply = {
+        "first": {
+            "evidence": [
+                {"document": "listing 1 review 1", "words": "A calm street"},
+                {"document": "listing 1 facts", "words": "Sleeps 2 guests."},
+            ],
+            "reason": "One guest called the street calm and slept with the windows open. "
+            "It sleeps the two of you.",
+            "listing": 1,
+        },
+        "second": {
+            "evidence": [
+                {"document": "listing 2 review 1", "words": "the bedroom is at the back"},
+            ],
+            "reason": "One guest could hear the main road in the morning, but found the bedroom "
+            "at the back very quiet.",
+            "listing": 2,
+        },
+        "third": None,
+    }
+    request = build_request(brief, model="claude-haiku-5-5")
+    return answer_from(brief, FakeBackend([json_turn(reply)]).complete(request))
+
+
+def test_the_documented_output_is_what_the_code_prints() -> None:
     """Drawn by hand, it kept old wording, and a cost its own tokens did not add up to."""
-    assert documented_trace() == render_trace(documented_run(), NAMES, startup_ms=5800.0)
+    assert documented_trace() == render_run(documented_run(), NAMES, startup_ms=5800.0)
+
+
+def test_the_readme_s_made_up_answer_is_what_the_code_prints() -> None:
+    """Its first pick only, and the page says that it is invented."""
+    readme = ARCHITECTURE.parents[1].joinpath("README.md").read_text(encoding="utf-8")
+    said, shown = readme.split("```\nAnswer:", 1)
+    assert "This one is made up" in said.rsplit("\n\n", 2)[-2]
+
+    first_pick, _ = render_answer(documented_run().answer).split("\n\n  2  ")
+    assert "Answer:" + shown.split("\n```", 1)[0] == first_pick
 
 
 def test_the_documented_example_states_the_current_schema_version() -> None:

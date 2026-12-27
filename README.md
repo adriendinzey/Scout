@@ -10,11 +10,11 @@ Scout turns a request into filters, then lets Claude choose its own next step ov
 
 Python 3.12 · LangGraph · Claude · PostgreSQL · vector search with [Brindle](https://github.com/adriendinzey/Brindle) and pgvector
 
-> **Where it stands, 26 December 2026.** The agent runs end to end on real data and finishes with a list of listings. It does not write a recommendation yet. **How good its results are has not been measured:** it has run twice on the real model. Built with AI assistance (Claude Code). [Everything that works, and the test or run behind it](docs/STATUS.md).
+> **Where it stands, 26 December 2026.** The agent runs end to end on real data and finishes with a written answer. **How good its results and answers are has not been measured.** In its first ten real runs that ended in an answer, at least 5 of 24 reasons said something untrue of the listing, the request or a guest's words. After fixes, 2 of 15 did on five new requests, too few to show an improvement. Claude checked them, and no person has. More has been fixed since, and not tried on the real model. Built with AI assistance (Claude Code). [Everything that works, and the test or run behind it](docs/STATUS.md).
 
 ## What a run looks like
 
-A real run, shortened: among other lines, the notes under each search, the agent's closing words, the 6.5 s of startup and the listings are left out. This repository holds no listing data.
+A real search from before answers were added, shortened. Among what is left out: a last count, the notes under each search, the agent's closing words, why it stopped, its time and cost, and the listings. This repository holds no listing data.
 
 ```
 Query:       3-bed in Hackney under £60 a night, 5-star, good for working remotely
@@ -25,25 +25,37 @@ Parsed:      neighbourhoods=[Hackney], max_price=£60, min_bedrooms=3, min_ratin
  2  count_matches    without min_rating                               8 matches                43 ms
  3  search_listings  as asked                                         1 listing               869 ms
  4  search_listings  without min_rating                               8 listings (limit)      221 ms
- 5  count_matches    plus amenities [Dedicated workspace], without    3 matches                41 ms
-                     min_rating
 
-Stopped:     the agent decided it was done (finished)
 Not met:     min_rating=5. The search loosened these, so some listings here may not meet them
-Took:        9.7 s: parse 1.7 s, 5 tool calls 1.4 s (2 of them searches), and the rest waiting for
-             the agent to choose
-Cost:        $0.00296 for 5 model calls: 1 to parse ($0.00073), 4 by the agent ($0.00223)
 ```
+
+This request was made hard on purpose. Dropping a filter is not typical: in 15 later runs, the agent found listings that way once.
 
 **What it did well.** Only one listing meets this request, and eight do without the rating. The agent counted both before it searched, then dropped only the rating.
 
-**What it did badly.** Seven of the eight results are private rooms for one guest, which is probably not what "3-bed" meant, and it did not say so. The day before, on the same request, its summary was wrong in three ways. Its instructions were then rewritten to rule those out, so one better run does not prove they are gone. [Both runs in full, with what changed between them](docs/FIRST_RUNS.md).
+**What it did badly.** Seven of the eight results are private rooms for one guest, which is probably not what "3-bed" meant, and it did not say so. The day before, on the same request, its summary was wrong in three ways. Its instructions were then rewritten to rule those out, so one better run does not prove they are gone. [This run's trace, and what changed since the one before](docs/FIRST_RUNS.md).
+
+**A run now starts with its answer.** This one is made up, listing, guest and all, and cut to its first pick. A test keeps it to what the code prints:
+
+```
+Answer:      I read your budget as up to £90 a night. Some searches went outside it. I found 5
+             listings. 1 meets every filter in your request.
+
+  1  Garden flat on a quiet street
+     £88 a night · whole place · Hackney · sleeps 2 · 1 bedroom · 4.95 from 19 reviews ·
+     minimum stay 2 nights
+     Amenities: lists Dedicated workspace.
+     One guest called the street calm and slept with the windows open. It sleeps the two of you.
+       Guest, May 2026: “A calm street, and we slept with the windows open.”
+       Stored facts: Sleeps 2 guests.
+```
 
 ## How it works
 
 1. **Parse.** Claude turns the request into filters and a phrase to rank by. Names are checked against the database, and an invented one never reaches SQL.
 2. **Search.** Claude picks tools one at a time until it has enough or a limit stops it.
-3. **Report.** Code, not the model, writes down every step, why the run stopped, what it cost, and which of your filters the results may not meet.
+3. **Answer.** Claude recommends up to three, with a guest's words or a stored fact behind each reason. Code checks they are real, not that they support it.
+4. **Report.** Code, not the model, writes down every step, why the run stopped, what it cost, and which of your filters the results may not meet.
 
 This is a sketch of the search step:
 
@@ -63,9 +75,9 @@ A limit that lives only in the prompt is a suggestion. Each of these has a test 
 
 | Limit | What happens |
 |---|---|
-| 10 tool calls and 4 searches | The first call past either one ends the run |
-| $0.10 a query | Priced from the tokens the API reports, and checked before every model turn and tool call. The turn that crosses it is still paid for |
-| 60 seconds | No step starts after the clock runs out, though one already under way can finish late |
+| 10 tool calls and 4 searches | The first call past either one ends the search |
+| $0.10 a query | Priced from the tokens the API reports, and checked before every model turn and tool call, and before the answer. The turn that crosses it is still paid for |
+| 60 seconds | 40 to search and 20 to answer. No search or model call starts after its time runs out, though one already under way can finish late. Ranking and reading reviews for the answer always get up to 3 seconds |
 | Group size | A search for fewer guests than you asked for is refused |
 | Repeats | The same call twice returns the first result |
 
@@ -74,13 +86,13 @@ A limit that lives only in the prompt is a suggestion. Each of these has a test 
 ## Decisions worth a look
 
 - **The agent loop is written out in full**, with no prebuilt agent helper anywhere, so its control flow can be read and tested. [`agent.py`](src/scout/graph/agent.py), [`limits.py`](src/scout/graph/limits.py)
-- **It has a rival.** `--mode fixed` answers the same request with hardcoded rules, the same tools and no model after parsing. If it turns out as good for less money, this page will say so. [What the two share, and what they do not](docs/STATUS.md#the-baseline---mode-fixed)
+- **It has a rival.** `--mode fixed` answers the same request with hardcoded rules and the same tools. It uses the model only to parse and, as the agent does, to write the answer. If it turns out as good for less money, this page will say so. [What the two share, and what they do not](docs/STATUS.md#the-baseline---mode-fixed)
 - **A failure is never an empty result.** If the database breaks, the run stops with an error. Otherwise an agent would read "no results" and loosen filters to fix a broken connection.
-- **The vector index misses matches when few exist, and Scout checks for that.** For one strict filter it found 4 of 8 on average, and for another usually none of 1. A search that comes back short now reads every listing, unless the query's time runs out first. That took about 60 ms and found all 8. In the run above, the index alone missed the one listing that fits. [The details](docs/ARCHITECTURE.md#4-retrieval)
+- **The vector index misses matches when few exist, and Scout checks for that.** For one strict filter it found 4 of 8 on average, and for another usually none of 1. A search that comes back short now reads every listing, unless the query's time runs out first. That took about 60 ms and found all 8. In the real run above, the index alone missed the one listing that fits. [The details](docs/ARCHITECTURE.md#4-retrieval)
 - **The name and id columns are dropped as the files are read**, for hosts and reviewers alike. Names that people typed into reviews, titles and descriptions are still stored as written. A filter removes names from review text before it is embedded, shown or sent to Claude. That is best effort: it catches 96.5% of mentions of the host's name, and about one word in five that it removes is not a name. [How that was measured](docs/DATA.md)
 - **Nothing is spent by default.** Until you choose the real model, `scout ask` refuses to run. Tests use a scripted fake, and CI has no API key.
 
-Over 2,500 tests run on every pull request, against a real PostgreSQL database where it matters, with `mypy --strict` and `ruff` clean.
+Over 2,800 tests run on every pull request, against a real PostgreSQL database where it matters, with `mypy --strict` and `ruff` clean.
 
 ## Measured so far
 
@@ -90,13 +102,13 @@ All but the last row are recorded runs on one machine, on the London snapshot of
 |---|---|
 | Loaded and searchable | 92,633 listings, with 291,004 reviews to read |
 | Index search, connection already warm | 4.3 ms median, 10.6 ms p95 (200 searches) |
-| Index search, first on a connection | 156 ms median, 210 ms p95 (40 searches). This is the index alone: in the three real runs the first search took 317 to 869 ms in all |
-| One agent query | $0.0030 and $0.0033, in 10 and 13 s (two runs) |
-| One `--mode fixed` query | $0.0002 in 2 s (one run, with its prompt already cached) |
+| Index search, first on a connection | 156 ms median, 210 ms p95 (40 searches). This is the index alone: in 18 real runs the first search took 228 to 1,743 ms in all |
+| One agent query, answer included | $0.0053 with nothing cached, then $0.0031 to $0.0040 for four straight after, in 19 to 23 s each (before the latest fixes) |
+| One `--mode fixed` search, without an answer | $0.0002 in 2 s (one run, with its prompt already cached) |
 | Startup before any query | 5 to 7 s, to load the embedding model |
 | Turning requests into filters | Every filter right on all 21 recorded requests, in the fifth recording. The prompt was not corrected on 8 of them. Two miss on the words to rank by. They use a small made-up vocabulary, not London's |
 
-**Not measured yet:** whether the results are good, whether the agent beats the hardcoded rules, and whether Brindle beats pgvector. The evaluation is planned to answer all three, and losses will be published beside wins. Only its queries and a judging tool exist so far: 75 queries, which Claude drafted and no person has reviewed as a whole, and 48 listings I have judged, for 5 of them. [How it will work](docs/EVALUATION.md).
+**Not measured yet:** whether the results and answers are good, whether the agent beats the hardcoded rules, and whether Brindle beats pgvector. The evaluation is planned to answer all three, and losses will be published beside wins. Only its queries and a judging tool exist so far: 75 queries, which Claude drafted and no person has reviewed as a whole, and 48 listings I have judged, for 5 of them. [How it will work](docs/EVALUATION.md).
 
 ## Try it
 
@@ -106,6 +118,7 @@ All but the last row are recorded runs on one machine, on the London snapshot of
 git clone https://github.com/adriendinzey/Scout.git && cd Scout
 docker compose up -d --wait      # PostgreSQL with Brindle and pgvector. The first build takes minutes
 uv sync --all-extras
+mkdir -p data/london             # Put the two files here
 cp .env.example .env             # Then set SCOUT_SNAPSHOT_DATE, the files' release date, and ANTHROPIC_API_KEY
 
 uv run scout doctor              # Checks the database and settings
@@ -114,7 +127,7 @@ uv run scout data load           # Reads the two files
 uv run scout data embed          # About 30 minutes on 8 CPU cores. Safe to interrupt and resume
 uv run scout data index          # About 6 minutes
 
-# This one costs money: about a third of a cent in the two real runs so far. It stops at 10 cents
+# This one costs money: about half a cent for a first query, less for others soon after. It stops at 10 cents
 SCOUT_LLM_BACKEND=anthropic uv run scout ask "quiet place near the water for two, under £200, good for working remotely"
 ```
 

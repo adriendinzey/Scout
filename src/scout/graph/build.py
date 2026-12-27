@@ -1,10 +1,10 @@
-"""The two graphs, wired by hand. Parse runs first in both, and nothing else is shared.
+"""The two graphs, each wired explicitly. Parse runs first in both and Answer last.
 
 ::
 
-    agent:  START -> parse -> agent -> END
+    agent:  START -> parse -> agent -> answer -> END
 
-    fixed:  START -> parse -> retrieve -> check --answer-> END
+    fixed:  START -> parse -> retrieve -> check --answer-> answer -> END
                                  ^          |
                                  +--relax---+
 
@@ -43,6 +43,7 @@ from langsmith import tracing_context
 from scout.config import SearchMode, Settings
 from scout.data.embed import load_encoder
 from scout.graph.agent import agent_node
+from scout.graph.answer import answer_node
 from scout.graph.fixed import FixedState, check_node, next_step, search_node
 from scout.graph.parse import ParseResult, grounding_for, parse_query
 from scout.graph.state import RunawayGraphError, RunContext, RunResult, ScoutState, Services
@@ -58,6 +59,7 @@ PARSE: Final = "parse"
 AGENT: Final = "agent"
 RETRIEVE: Final = "retrieve"
 CHECK: Final = "check"
+ANSWER: Final = "answer"
 
 # Any: the two modes carry different state, `ScoutState` and `FixedState`.
 ScoutGraph = CompiledStateGraph[Any, RunContext, Any, Any]
@@ -82,7 +84,7 @@ def parse_node(state: ScoutState, runtime: Runtime[RunContext]) -> _ParseUpdate:
         grounding=services.grounding,
         settings=services.settings,
         usage=runtime.context.usage,
-        remaining_s=runtime.context.remaining_s,
+        remaining_s=runtime.context.search_remaining_s,
     )
     return {"parsed": parsed, "parse_ms": _elapsed_ms(started)}
 
@@ -92,32 +94,31 @@ def build_graph(mode: SearchMode) -> ScoutGraph:
     return _agent_graph() if mode == "agent" else _fixed_graph()
 
 
-# TODO: an Answer node, which ranks what a run found and cites it. It goes at the
-# end of both graphs, so that the two modes are compared on the same answer: after
-# `agent` in one, and at the end of the "answer" edge in the other.
-
-
 def _agent_graph() -> ScoutGraph:
     """The model decides. Its loop, and every limit on it, is inside ``agent``."""
     graph = StateGraph(ScoutState, context_schema=RunContext)
     graph.add_node(PARSE, parse_node)
     graph.add_node(AGENT, agent_node)
+    graph.add_node(ANSWER, answer_node)
     graph.add_edge(START, PARSE)
     graph.add_edge(PARSE, AGENT)
-    graph.add_edge(AGENT, END)
+    graph.add_edge(AGENT, ANSWER)
+    graph.add_edge(ANSWER, END)
     return graph.compile()
 
 
 def _fixed_graph() -> ScoutGraph:
-    """Rules decide. ``check`` ends the run, or loosens a filter and searches again."""
+    """Rules decide. ``check`` hands on what was found, or loosens a filter to search again."""
     graph = StateGraph(FixedState, context_schema=RunContext)
     graph.add_node(PARSE, parse_node)
     graph.add_node(RETRIEVE, search_node)
     graph.add_node(CHECK, check_node)
+    graph.add_node(ANSWER, answer_node)
     graph.add_edge(START, PARSE)
     graph.add_edge(PARSE, RETRIEVE)
     graph.add_edge(RETRIEVE, CHECK)
-    graph.add_conditional_edges(CHECK, next_step, {"relax": RETRIEVE, "answer": END})
+    graph.add_conditional_edges(CHECK, next_step, {"relax": RETRIEVE, "answer": ANSWER})
+    graph.add_edge(ANSWER, END)
     return graph.compile()
 
 
@@ -136,10 +137,10 @@ def recursion_limit(settings: Settings) -> int:
     `scout.graph.limits` is what bounds those.
     """
     if settings.mode == "agent":
-        visited = 2  # parse, agent
+        visited = 3  # parse, agent, answer
     else:
         searches = settings.max_relaxations + 1
-        visited = 1 + 2 * searches  # parse, then retrieve and check for each search
+        visited = 2 + 2 * searches  # parse, retrieve and check for each search, answer
     return visited + 1
 
 
@@ -187,14 +188,15 @@ def run_query(
     and `scout.graph.fixed.without_relaxing` settings are the ``--no-relax`` control.
 
     **Not every setting can be changed by replacing ``services.settings``.** These take
-    effect for the next run: ``mode``, ``model_parse``, ``model_agent``,
+    effect for the next run: ``mode``, ``model_parse``, ``model_agent``, ``model_answer``,
     ``max_tool_calls``, ``max_searches``, ``max_query_cost_usd``, ``max_relaxations``,
-    ``thin_result_threshold``, ``candidate_pool`` up to the opened ``ef_search``, and a
-    shorter ``query_timeout_s``. The retriever keeps the others as it was opened with
-    them: ``ef_search``, ``exact_when_short``, ``disjunction_fanout_cap``, the embedding
-    model and the database, and it still holds each statement to the opened
-    ``query_timeout_s`` when a longer one is set. Changed here, those would be recorded
-    and not used, so open new services for them.
+    ``thin_result_threshold``, ``candidate_pool`` up to the opened ``ef_search``,
+    ``answer_timeout_s``, and a shorter ``query_timeout_s``, which has to stay above it:
+    ``model_copy`` does not check, and there would be no time to search. The retriever
+    keeps the others as it was opened with them: ``ef_search``, ``exact_when_short``,
+    ``disjunction_fanout_cap``, the embedding model and the database, and it still holds
+    each statement to the opened ``query_timeout_s`` when a longer one is set. Changed
+    here, those would be recorded and not used, so open new services for them.
 
     LangGraph's own tracing is off for the run whatever the environment says, and
     ``LANGCHAIN_TRACING`` and ``LANGCHAIN_HANDLER`` are deleted from ``os.environ``.
@@ -242,6 +244,8 @@ def run_query(
         stop_reason=final["stop_reason"],
         explanation=final["explanation"],
         unmet_filters=final["unmet_filters"],
+        answer=final["answer"],
+        answer_times=final["answer_times"],
         thin_threshold=services.settings.thin_result_threshold,
         usage=usage,
         parse_ms=final["parse_ms"],

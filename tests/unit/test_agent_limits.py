@@ -14,12 +14,17 @@ from typing import get_args
 
 import psycopg
 import pytest
+from pydantic import ValidationError
 
-from scout.config import Settings
+from scout.config import LEAST_ANSWER_S, Settings
 from scout.graph.limits import (
+    ANSWER_CHECKS_S,
+    ANSWER_READS_S,
     LimitReached,
     Limits,
     Spent,
+    answer_call_s,
+    answer_deadline_s,
     call_key,
     max_turns,
     out_of_time,
@@ -28,8 +33,12 @@ from scout.graph.limits import (
     stop_before_turn,
     time_is_about_up,
 )
-from scout.graph.state import RunStopReason
+from scout.graph.state import RunContext, RunStopReason, Services
+from scout.llm.backend import WORTH_TRYING_S
+from scout.llm.fake_backend import FakeBackend
+from scout.llm.usage import UsageAccumulator
 from scout.retrieval.search import RetrievalError
+from tests.unit.tool_fakes import VOCABULARY, FakeListings
 
 LIMITS = Limits(tool_calls=10, searches=4, cost_usd=0.10, elapsed_s=60.0)
 NOTHING = Spent(tool_calls=0, searches=0, cost_usd=0.0, elapsed_s=0.0)
@@ -45,11 +54,12 @@ def test_the_limits_are_the_configured_ones() -> None:
         max_tool_calls=7,
         max_searches=3,
         max_query_cost_usd=0.02,
-        query_timeout_s=12.5,
+        query_timeout_s=22.5,
+        answer_timeout_s=12.5,
     )
 
     assert Limits.from_settings(settings) == Limits(
-        tool_calls=7, searches=3, cost_usd=0.02, elapsed_s=12.5
+        tool_calls=7, searches=3, cost_usd=0.02, elapsed_s=10.0
     )
 
 
@@ -90,6 +100,76 @@ def test_only_a_statement_cancelled_at_the_end_is_the_clock(
     failure.__cause__ = cause
 
     assert ran_out_the_clock(failure, remaining_s) is ran_out
+
+
+# --- The answer's own clock ----------------------------------------------------------
+
+#: A minute for the query and the last twenty seconds of it for the answer.
+SHIPPED = Settings(  # type: ignore[call-arg]
+    _env_file=None, query_timeout_s=60.0, answer_timeout_s=20.0
+)
+
+
+@pytest.mark.parametrize(
+    ("elapsed_s", "deadline_s"),
+    [(9.7, 29.7), (40.0, 60.0), (41.4, 60.0), (61.0, 60.0)],
+    ids=["a quick search", "one that used its time", "one that ran a little over", "far over"],
+)
+def test_an_answer_has_twenty_seconds_or_what_is_left_of_the_query(
+    elapsed_s: float, deadline_s: float
+) -> None:
+    """Twenty even when more is left, so a call that hangs does not take the rest."""
+    assert answer_deadline_s(elapsed_s, SHIPPED) == pytest.approx(deadline_s)
+
+
+@pytest.mark.parametrize(
+    ("remaining_s", "allowed_s"),
+    [(20.0, 19.5), (17.0, 16.5), (5.5, 5.0), (5.4, None), (0.0, None), (-3.0, None)],
+)
+def test_the_model_is_given_what_is_left_or_not_asked(
+    remaining_s: float, allowed_s: float | None
+) -> None:
+    """Half a second is kept to check the reply in, and under five no reply would come."""
+    assert answer_call_s(remaining_s) == allowed_s
+
+
+def test_the_answer_s_worst_case_leaves_its_model_call_time_to_be_answered() -> None:
+    left_s = SHIPPED.answer_timeout_s - ANSWER_READS_S
+    assert answer_call_s(left_s) == 16.5
+
+
+def test_a_setting_that_could_never_leave_the_model_time_is_refused() -> None:
+    """The least there may be is the answer's three parts, each at its own limit."""
+    least = ANSWER_READS_S + ANSWER_CHECKS_S + WORTH_TRYING_S
+    allowed = Settings(_env_file=None, answer_timeout_s=least)  # type: ignore[call-arg]
+    assert least == LEAST_ANSWER_S
+    assert answer_call_s(allowed.answer_timeout_s - ANSWER_READS_S) == WORTH_TRYING_S
+    with pytest.raises(ValidationError, match="answer_timeout_s"):
+        Settings(_env_file=None, answer_timeout_s=least - 0.1)  # type: ignore[call-arg]
+
+
+class FrozenContext(RunContext):
+    """A run's context at a moment the test sets, rather than the machine's."""
+
+    now_s = 0.0
+
+    def elapsed_s(self) -> float:
+        return type(self).now_s
+
+
+def test_a_run_s_two_clocks_are_told_apart(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The search's has run out at 40 seconds. The answer's starts there, and has 20."""
+    services = Services(
+        settings=SHIPPED, backend=FakeBackend(), grounding=VOCABULARY, retriever=FakeListings()
+    )
+    context = FrozenContext(services=services, usage=UsageAccumulator())
+    monkeypatch.setattr(FrozenContext, "now_s", 40.0)
+    assert context.search_remaining_s() == 0.0
+
+    left = context.answer_clock()
+    assert left() == 20.0
+    monkeypatch.setattr(FrozenContext, "now_s", 52.0)
+    assert left() == 8.0, "it counts down from when it was started"
 
 
 # --- Before asking the model for another turn ---------------------------------------

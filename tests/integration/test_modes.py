@@ -25,7 +25,7 @@ from scout.config import SearchMode
 from scout.graph.build import open_services, run_query
 from scout.graph.fixed import without_relaxing
 from scout.graph.state import RunResult, Services
-from scout.graph.trace import LookupNames, redact_for_posting, render_trace, run_to_json
+from scout.graph.trace import LookupNames, redact_for_posting, render_run, run_to_json
 from scout.llm.backend import LlmRequest, ToolResultBlock
 from scout.llm.fake_backend import FakeBackend, FakeTurn, json_turn, text_turn, tool_use_turn
 from scout.tools.search import MAX_SEARCH_LIMIT
@@ -40,12 +40,14 @@ from tests.integration.graph_corpus import (
     NOTHING_MATCHES_QUERY,
     SCHEMA,
     Connection,
+    asks_for_an_answer,
     corpus,
     count_where,
     graph_settings,
     not_matching,
     outbound_connections,
     stand_in_encoder,
+    the_answer,
 )
 
 #: Fixtures, named here because pytest finds them by name rather than by use.
@@ -60,7 +62,9 @@ CLOSING = "Harbour has no private rooms, so I looked everywhere else."
 
 
 def the_model(request: LlmRequest) -> FakeTurn:
-    """Parse's answer, then an agent that finds what is in the way before it searches."""
+    """A parse, then an agent that finds what is in the way before it searches, then an answer."""
+    if asks_for_an_answer(request):
+        return the_answer(request)
     if request.response_schema is not None:
         return json_turn(NOTHING_MATCHES_BODY)
     results = [
@@ -115,9 +119,9 @@ def in_mode(services: Services, mode: SearchMode, *, relax: bool = True) -> Serv
 
 
 def trace_of(result: RunResult, services: Services) -> str:
-    """The trace on one line, for a sentence that wraps."""
+    """What `scout ask` prints, on one line, for a sentence that wraps."""
     names = LookupNames.from_grounding(services.grounding)
-    return " ".join(render_trace(result, names).split())
+    return " ".join(render_run(result, names).split())
 
 
 def test_the_agent_finds_what_is_in_the_way_and_the_trace_shows_how(
@@ -143,7 +147,7 @@ def test_the_agent_finds_what_is_in_the_way_and_the_trace_shows_how(
     assert NO_PRIVATE_ROOMS not in {candidate.neighbourhood for candidate in result.candidates}
     assert result.unmet_filters == ("neighbourhoods",)
     assert result.explanation == CLOSING
-    assert [call.label for call in result.usage.calls] == ["parse", *["agent"] * 6]
+    assert [call.label for call in result.usage.calls] == ["parse", *["agent"] * 6, "answer"]
 
     shown = trace_of(result, services)
     assert "1 count_matches as asked 0 matches" in shown
@@ -154,7 +158,9 @@ def test_the_agent_finds_what_is_in_the_way_and_the_trace_shows_how(
     assert "Stopped: the agent decided it was done (finished)" in shown
     assert f"Agent says: {CLOSING}" in shown
     assert f"Not met: neighbourhoods=[{NO_PRIVATE_ROOMS}]." in shown
-    assert "7 model calls: 1 to parse ($" in shown and "6 by the agent ($" in shown
+    assert "8 model calls: 1 to parse ($" in shown and "6 by the agent ($" in shown
+    assert "None meets every filter in your request." in shown
+    assert "It does not meet every filter in your request." in shown
     assert "5 tool calls" in shown and "(1 of them a search)" in shown
 
 
@@ -171,7 +177,7 @@ def test_the_fixed_path_loosens_by_rule_and_the_trace_shows_that(
     found = [candidate.id for candidate in result.candidates]
     assert not_matching(corpus, found, *_is_private()) == []
     assert result.unmet_filters == ("neighbourhoods",)
-    assert [call.label for call in result.usage.calls] == ["parse"]
+    assert [call.label for call in result.usage.calls] == ["parse", "answer"]
 
     shown = trace_of(result, services)
     assert "1 search_listings as asked 0 listings" in shown
@@ -179,7 +185,7 @@ def test_the_fixed_path_loosens_by_rule_and_the_trace_shows_that(
     assert f"5 search_listings without neighbourhoods {MAX_SEARCH_LIMIT} listings (limit)" in shown
     assert "Stopped: the last search found enough, meaning 5 or more (finished)" in shown
     assert f"Not met: neighbourhoods=[{NO_PRIVATE_ROOMS}]." in shown
-    assert "for 1 model call, to parse" in shown
+    assert "for 2 model calls: 1 to parse ($" in shown and "1 for the answer ($" in shown
 
 
 def test_the_same_request_can_be_compared_across_modes_on_one_set_of_services(
@@ -197,7 +203,11 @@ def test_the_same_request_can_be_compared_across_modes_on_one_set_of_services(
     assert control.candidates == ()
     assert [len(run.attempts) for run in (agent, fixed, control)] == [1, 2, 1]
     assert control.stop_reason == "search_budget"
-    assert control.usage.total_cost_usd == fixed.usage.total_cost_usd < agent.usage.total_cost_usd
+    # The control found nothing, so it was not billed for an answer.
+    assert control.usage.total_cost_usd < fixed.usage.total_cost_usd < agent.usage.total_cost_usd
+    # One node answers for both, so what they are compared on is what they found.
+    assert len(agent.answer.recommendations) == len(fixed.answer.recommendations) == 2
+    assert control.answer.opening[0].startswith("I checked every listing I can search")
 
 
 @pytest.mark.parametrize("mode", ["agent", "fixed"])

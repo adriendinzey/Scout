@@ -1,6 +1,7 @@
-"""A finished run, rendered two ways: a trace to read, and a JSON shape to rely on.
+"""A finished run, rendered two ways: an answer and a trace to read, and JSON to rely on.
 
-The trace is a first-class output, not debug logging. It answers, at a glance,
+The answer comes first, because it is what the guest asked for (:func:`render_run`). The
+trace under it is a first-class output, not debug logging. It answers, at a glance,
 what was parsed, what could not be expressed, every step the search took and what
 each one changed from the request, why it stopped, and what it all cost in time
 and money. It also says so whenever a result is weaker than it looks: a filter
@@ -34,8 +35,18 @@ from typing import Any, Final, Literal
 
 from scout import __version__
 from scout.config import SearchMode
-from scout.graph.parse import Grounding
-from scout.graph.state import RunResult, ToolCall, ToolRefusal, is_thin, searched_one_text
+from scout.graph.parse import ROOM_TYPE_OF_HOME, Grounding
+from scout.graph.state import (
+    Answer,
+    AnswerTimes,
+    NoReasons,
+    Recommendation,
+    RunResult,
+    ToolCall,
+    ToolRefusal,
+    is_thin,
+    searched_one_text,
+)
 from scout.llm.usage import UsageAccumulator
 from scout.retrieval.filters import Filters
 from scout.retrieval.search import Attempt, BranchRun, Candidate
@@ -65,6 +76,10 @@ OMITTED_CANDIDATE_FIELDS: Final = frozenset({"latitude", "longitude"})
 REDACTED_NAME: Final = "(name removed)"
 REDACTED_EXPLANATION: Final = "(explanation removed)"
 REDACTED_SEARCH: Final = "(search text removed)"
+#: What it shows in place of a reason and of a guest's words. A reason is the model's,
+#: written after reading reviews, and a review is a stranger's.
+REDACTED_REASON: Final = "(reason removed)"
+REDACTED_QUOTE: Final = "(guests' words removed)"
 
 _LABEL_WIDTH: Final = 13
 _DOLLAR_PLACES: Final = 5
@@ -129,6 +144,25 @@ _WHO_CHOOSES: Final[Mapping[SearchMode, str]] = {
     "agent": "agent (Claude chooses each step)",
     "fixed": "fixed (hardcoded rules choose each step)",
 }
+
+
+def render_run(
+    run: RunResult,
+    names: LookupNames,
+    *,
+    startup_ms: float | None = None,
+    redact: bool = False,
+) -> str:
+    """What `scout ask` prints: the answer, and then the trace of how it was reached."""
+    return "\n".join(
+        [
+            render_answer(run.answer, redact=redact),
+            "",
+            "How it was found",
+            "",
+            render_trace(run, names, startup_ms=startup_ms, redact=redact),
+        ]
+    )
 
 
 def render_trace(
@@ -221,6 +255,114 @@ def _constrained(filters: Filters, names: LookupNames, *, redact: bool) -> dict[
         point = "(point removed)" if redact else f"{near.latitude:.4f},{near.longitude:.4f}"
         found["near"] = f"{point} within {_number(near.radius_km)} km"
     return found
+
+
+# --- The answer ----------------------------------------------------------------
+
+#: Why there are no reasons, as "... because" is followed.
+_NO_REASONS: Final[Mapping[NoReasons, str]] = {
+    "cost_ceiling": "the query had reached the most it may cost",
+    "no_time": "too little of the query's time was left",
+    "timed_out": "the model did not answer in time",
+    "refused": "the model declined to answer",
+    "cut_short": "the model's reply was cut short",
+    "unreadable": "the model's reply could not be read",
+    "call_failed": "the call to the model failed",
+}
+
+_RANK_INDENT: Final = " " * 5
+
+
+def render_answer(answer: Answer, *, redact: bool = False) -> str:
+    """The answer as a guest reads it.
+
+    ``redact`` leaves out listings' names, the reasons and guests' words, for the same
+    reason :func:`render_trace` does. What is left is what code wrote and the stored facts.
+    """
+    said = [*answer.opening]
+    if answer.no_reasons is not None:
+        said.append(
+            f"I could not write reasons for these, because {_NO_REASONS[answer.no_reasons]}. "
+            f"They were picked by rule, without weighing the reviews."
+        )
+    elif answer.cut_short:
+        said.append("The model's reply was cut short, so others may be worth offering too.")
+    lines = _labelled("Answer:", " ".join(said))
+    for number, item in enumerate(answer.recommendations, start=1):
+        lines += ["", *_render_recommendation(number, item, answer, redact=redact)]
+    return "\n".join(_printable(line) for line in lines)
+
+
+def _render_recommendation(
+    number: int, item: Recommendation, answer: Answer, *, redact: bool
+) -> list[str]:
+    """A listing's name, what code knows about it, and the reason with what backs it."""
+    listing = item.listing.candidate
+    name = REDACTED_NAME if redact else _fit(listing.name, WIDTH - len(_RANK_INDENT))
+    lines = [f"{number:>3}  {name}", *_joined([item.price, *_about(listing)], _RANK_INDENT)]
+    has = [
+        f"{verb} {_join(list(names), word)}"
+        for verb, names, word in (
+            ("lists", item.listed, "and"),
+            ("does not list", item.not_listed, "or"),
+        )
+        if names
+    ]
+    if has:
+        lines += _indented(f"Amenities: {'; '.join(has)}.")
+    if not item.listing.meets_request:
+        lines += _indented("It does not meet every filter in your request.")
+    if item.reason is not None:
+        lines += _indented(REDACTED_REASON if redact else item.reason)
+    elif item.dropped is not None:
+        lines += _indented("No reason: the one written did not pass the checks.")
+    elif answer.no_reasons is None:
+        lines += _indented(
+            "No reason was written. It is first because it is a whole place that meets every "
+            "filter in your request."
+        )
+    if item.quotes and redact:
+        lines += _indented(REDACTED_QUOTE)
+    for quote in () if redact else item.quotes:
+        words = " ".join(f"“{said}”" for said in quote.passages)
+        lines += _indented(f"Guest, {quote.written:%B %Y}: {words}", more="  ")
+    if item.facts:
+        lines += _indented(f"Stored facts: {' '.join(item.facts)}", more="  ")
+    if not item.has_reviews:
+        lines += _indented("It has no guest reviews to quote.")
+    return lines
+
+
+def _about(listing: Candidate) -> list[str]:
+    """What a guest has to know before reading on, a phrase each.
+
+    A minimum stay is always given above one night, because a trip shorter than it
+    cannot be booked, and what kind of place it is comes first.
+    """
+    whole = listing.room_type == ROOM_TYPE_OF_HOME["flat_or_house"]
+    about = [
+        "whole place" if whole else f"{listing.room_type.lower()}, not the whole place",
+        listing.neighbourhood,
+        f"sleeps {listing.accommodates}",
+    ]
+    if listing.bedrooms is not None:
+        # A room's count is often the whole home's, so it is only what the listing states.
+        stated = " stated" if not whole and listing.bedrooms > 1 else ""
+        about.append(_plural(listing.bedrooms, "bedroom") + stated)
+    about.append(_rated(listing))
+    if listing.minimum_nights > 1:
+        about.append(f"minimum stay {listing.minimum_nights} nights")
+    return about
+
+
+def _indented(text: str, *, more: str = "") -> list[str]:
+    return textwrap.wrap(
+        text,
+        width=WIDTH,
+        initial_indent=_RANK_INDENT + more,
+        subsequent_indent=_RANK_INDENT + more,
+        break_on_hyphens=False,
+    )
 
 
 # --- The steps -----------------------------------------------------------------
@@ -607,7 +749,7 @@ def _why_it_stopped(run: RunResult) -> str:
         case "cost_ceiling":
             return "the query had reached the most it may cost"
         case "timeout":
-            return "the time allowed for one query ran out"
+            return "the time allowed for searching ran out"
         case "error":
             return "the agent's last answer could not be used: refused, empty or cut short"
 
@@ -687,30 +829,37 @@ def _render_candidate(rank: int, candidate: Candidate, *, redact: bool) -> list[
     ]
     if candidate.bedrooms is not None:
         details.append(_plural(candidate.bedrooms, "bedroom"))
-    reviews = _plural(candidate.number_of_reviews, "review")
-    if candidate.rating is not None:
-        details.append(f"{candidate.rating:.2f} from {reviews}")
-    elif candidate.number_of_reviews:
-        details.append(f"unrated, {reviews}")
-    else:
-        details.append("no reviews")
-    details += [candidate.room_type, candidate.neighbourhood]
-    # Wrapped between details, never inside one: a no-break space holds
-    # "Richmond upon Thames" together, and goes back to a space once wrapped.
-    wrapped = textwrap.wrap(
-        " · ".join(detail.replace(" ", _NO_BREAK) for detail in details),
-        width=WIDTH,
-        initial_indent=" " * _NAME_COLUMN,
-        subsequent_indent=" " * _NAME_COLUMN,
-    )
+    details += [_rated(candidate), candidate.room_type, candidate.neighbourhood]
     return [
         head + (REDACTED_NAME if redact else _fit(candidate.name, WIDTH - _NAME_COLUMN)),
-        *(line.replace(_NO_BREAK, " ") for line in wrapped),
+        *_joined(details, " " * _NAME_COLUMN),
     ]
 
 
+def _rated(candidate: Candidate) -> str:
+    reviews = _plural(candidate.number_of_reviews, "review")
+    if candidate.rating is not None:
+        return f"{candidate.rating:.2f} from {reviews}"
+    return f"unrated, {reviews}" if candidate.number_of_reviews else "no reviews"
+
+
+def _joined(details: list[str], indent: str) -> list[str]:
+    """``details`` on as few lines as they fit, broken between them and never inside one.
+
+    A no-break space holds "Richmond upon Thames" together, and goes back to a space
+    once wrapped.
+    """
+    wrapped = textwrap.wrap(
+        " · ".join(detail.replace(" ", _NO_BREAK) for detail in details),
+        width=WIDTH,
+        initial_indent=indent,
+        subsequent_indent=indent,
+    )
+    return [line.replace(_NO_BREAK, " ") for line in wrapped]
+
+
 def _render_totals(run: RunResult) -> list[str]:
-    """What the run took and cost, with Parse's share apart from the agent's."""
+    """What the run took and cost, with Parse's share, the agent's and the answer's apart."""
     calls, searches = len(run.tool_calls), len(run.attempts)
     tools_ms = sum(call.latency_ms for call in run.tool_calls)
     took = (
@@ -718,13 +867,17 @@ def _render_totals(run: RunResult) -> list[str]:
         f"{_plural(calls, 'tool call')} {_duration(tools_ms)} "
         f"({searches} of them {'a search' if searches == 1 else 'searches'})"
     )
+    took += f", the answer {_describe_answer_times(run.answer_times)}"
     if run.mode == "agent":
         took += ", and the rest waiting for the agent to choose"
     if run.stop_reason == "timeout":
         took += f"{', or' if run.mode == 'agent' else ', and the rest'} on a call that was cut off"
-    # A call to the model that timed out may have been billed, and never came back
-    # to be priced.
-    at_least = "at least " if run.mode == "agent" and run.stop_reason == "timeout" else ""
+    # A call to the model that timed out or failed may have been billed, and never came
+    # back to be priced.
+    unpriced = run.answer.no_reasons in ("timed_out", "call_failed") or (
+        run.mode == "agent" and run.stop_reason == "timeout"
+    )
+    at_least = "at least " if unpriced else ""
     usage = run.usage.total_usage
     tokens = [f"{usage.input_tokens:,} input"]
     if usage.cache_write_tokens:
@@ -739,9 +892,17 @@ def _render_totals(run: RunResult) -> list[str]:
     ]
 
 
+def _describe_answer_times(times: AnswerTimes) -> str:
+    parts = [f"ranking {_duration(times.rank_ms)}", f"reviews {_duration(times.reviews_ms)}"]
+    if times.write_ms is not None:
+        parts.append(f"the model {_duration(times.write_ms)}")
+    return f"{_duration(times.total_ms)} ({', '.join(parts)})"
+
+
 def _who_called(label: str) -> str:
     """The part of a run behind a label its calls are priced under."""
-    return {"parse": "to parse", "agent": "by the agent"}.get(label, f"for {label}")
+    parts = {"parse": "to parse", "agent": "by the agent", "answer": "for the answer"}
+    return parts.get(label, f"for {label}")
 
 
 def describe_spend(usage: UsageAccumulator) -> str:
@@ -891,6 +1052,7 @@ def run_to_json(run: RunResult, names: LookupNames) -> dict[str, Any]:
         "stop_reason": run.stop_reason,
         "explanation": run.explanation,
         "unmet_filters": list(run.unmet_filters),
+        "answer": _answer_to_json(run),
         "usage": _usage_to_json(run),
         "elapsed_ms": run.elapsed_ms,
     }
@@ -973,6 +1135,40 @@ def _tool_call_to_json(call: ToolCall) -> dict[str, Any]:
         "latency_ms": call.latency_ms,
         "repeated": call.repeated,
         "turn": call.turn,
+    }
+
+
+def _answer_to_json(run: RunResult) -> dict[str, Any]:
+    """The answer, its listings named by their place in ``candidates``, from 1."""
+    answer, times = run.answer, run.answer_times
+    places = {candidate.id: place for place, candidate in enumerate(run.candidates, start=1)}
+    return {
+        "opening": list(answer.opening),
+        "recommendations": [
+            {
+                "candidate": places[item.listing.candidate.id],
+                "meets_request": item.listing.meets_request,
+                "price": item.price,
+                "amenities_listed": list(item.listed),
+                "amenities_not_listed": list(item.not_listed),
+                "reason": item.reason,
+                "quotes": [
+                    {"passages": list(quote.passages), "written": quote.written.isoformat()}
+                    for quote in item.quotes
+                ],
+                "facts": list(item.facts),
+                "reason_dropped": item.dropped,
+                "has_reviews": item.has_reviews,
+            }
+            for item in answer.recommendations
+        ],
+        "no_reasons": answer.no_reasons,
+        "cut_short": answer.cut_short,
+        "reasons_dropped": list(answer.dropped),
+        "evidence_dropped": list(answer.evidence_dropped),
+        "rank_ms": times.rank_ms,
+        "reviews_ms": times.reviews_ms,
+        "write_ms": times.write_ms,
     }
 
 
@@ -1167,6 +1363,32 @@ POSTABLE: Final[Mapping[str, Spec]] = {
     # out: the agent writes it after reading listing titles. The fixed path's is
     # written by code, and goes with it, so that one rule covers both modes.
     "unmet_filters": SCALARS,
+    # What code wrote: which candidate by its place in the list, its price as already
+    # given with the candidate, amenities and stored facts by our names for them,
+    # and the kinds of anything thrown away. Not a reason, which the model writes
+    # after reading reviews, and not a guest's words or the date they were written.
+    "answer": {
+        "opening": SCALARS,
+        "recommendations": Each(
+            {
+                "candidate": SCALAR,
+                "meets_request": SCALAR,
+                "price": SCALAR,
+                "amenities_listed": SCALARS,
+                "amenities_not_listed": SCALARS,
+                "facts": SCALARS,
+                "reason_dropped": SCALAR,
+                "has_reviews": SCALAR,
+            }
+        ),
+        "no_reasons": SCALAR,
+        "cut_short": SCALAR,
+        "reasons_dropped": SCALARS,
+        "evidence_dropped": SCALARS,
+        "rank_ms": SCALAR,
+        "reviews_ms": SCALAR,
+        "write_ms": SCALAR,
+    },
     "usage": {
         "calls": Each(
             {

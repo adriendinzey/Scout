@@ -527,6 +527,305 @@ def columns_for_spelling(raw: str) -> frozenset[str]:
     return frozenset(group.column for group in groups_for_spelling(raw) if group.indexed)
 
 
+#: The amenities an answer's model may be told a listing has, by the name it is told.
+#: First the common ones, commonest first: each is on at least 1% of the London listings of
+#: 2026-06-19. Then rarer ones a guest might ask for. A fixed list, because an amenity can
+#: be any text a host typed, and that must never reach the model.
+ORDINARY_AMENITIES: Final[tuple[str, ...]] = (
+    "Wifi",
+    "Smoke alarm",
+    "Kitchen",
+    "Washer",
+    "Hot water",
+    "Iron",
+    "Hangers",
+    "Carbon monoxide alarm",
+    "Essentials",
+    "Hair dryer",
+    "Bed linens",
+    "Dishes and silverware",
+    "Heating",
+    "TV",
+    "Refrigerator",
+    "Cooking basics",
+    "Shampoo",
+    "Microwave",
+    "Hot water kettle",
+    "Dedicated workspace",
+    "Toaster",
+    "Oven",
+    "Freezer",
+    "Shower gel",
+    "Dining table",
+    "Self check-in",
+    "Cleaning products",
+    "First aid kit",
+    "Wine glasses",
+    "Fire extinguisher",
+    "Long term stays allowed",
+    "Bathtub",
+    "Dishwasher",
+    "Body soap",
+    "Stove",
+    "Drying rack for clothing",
+    "Extra pillows and blankets",
+    "Lockbox",
+    "Coffee",
+    "Room-darkening shades",
+    "Conditioner",
+    "Private entrance",
+    "Clothing storage",
+    "Dryer",
+    "Coffee maker",
+    "Central heating",
+    "Exterior security cameras on property",
+    "Luggage dropoff allowed",
+    "Portable fans",
+    "Free parking on premises",
+    "Elevator",
+    "Host greets you",
+    "Laundromat nearby",
+    "Outdoor dining area",
+    "Books and reading material",
+    "Baking sheet",
+    "Outdoor furniture",
+    "Pets allowed",
+    "Lock on bedroom door",
+    "Blender",
+    "Paid parking on premises",
+    "Private patio or balcony",
+    "Cleaning available during stay",
+    "Free street parking",
+    "Single level home",
+    "Ethernet connection",
+    "Air conditioning",
+    "Patio or balcony",
+    "Crib",
+    "Free dryer - In unit",
+    "Paid parking off premises",
+    "Backyard",
+    "Free washer - In unit",
+    "Mini fridge",
+    "Paid street parking off premises",
+    "Clothing storage: closet",
+    "Board games",
+    "BBQ grill",
+    "Private backyard - Fully fenced",
+    "Pack 'n play/Travel crib",
+    "TV with standard cable",
+    "Indoor fireplace",
+    "Clothing storage: wardrobe",
+    "Coffee maker: Nespresso",
+    "Electric stove",
+    "Safe",
+    "High chair",
+    "Breakfast",
+    "Clothing storage: closet and dresser",
+    "Trash compactor",
+    "Smoking allowed",
+    "Smart lock",
+    "Housekeeping - available at extra cost",
+    "Exercise equipment",
+    "Sound system",
+    "Keypad",
+    "Gas stove",
+    "Garden view",
+    "City skyline view",
+    "Babysitter recommendations",
+    "Building staff",
+    "Pack 'n play/Travel crib - available upon request",
+    "Barbecue utensils",
+    "Children's dinnerware",
+    "Rice maker",
+    "Bidet",
+    "Children's books and toys",
+    "Induction stove",
+    "Radiant heating",
+    "Crib - available upon request",
+    "Coffee maker: espresso machine",
+    "Stainless steel oven",
+    "Private living room",
+    "Gym",
+    "Piano",
+    "Portable heater",
+    "Window guards",
+    "Single oven",
+    "Noise decibel monitors on property",
+    "Hot tub",
+    "Coffee maker: french press",
+    "Free washer - In building",
+    "Clothing storage: wardrobe and dresser",
+    "Fire pit",
+    "Free dryer",
+    "Clothing storage: closet, wardrobe, and dresser",
+    "Free dryer - In building",
+    "HDTV",
+    "Shared patio or balcony",
+    "Portable air conditioning",
+    "Kitchenette",
+    "Paid pack 'n play/travel crib - available upon request",
+    "EV charger",
+    "Private backyard",
+    "Outdoor playground",
+    "Shared backyard - Fully fenced",
+    "Waterfront",
+    "Stainless steel single oven",
+    "Baby safety gates",
+    "Paid parking lot off premises",
+    "Outlet covers",
+    "Courtyard view",
+    "Sun loungers",
+    "Ceiling fan",
+    "Bread maker",
+    "Park view",
+    "Paid crib - available upon request",
+    "Double oven",
+    "Clothing storage: dresser",
+    "Record player",
+    "Pocket wifi",
+    "Central air conditioning",
+    # Rarer, and worth asking for.
+    "Pool",
+    "Shared pool",
+    "Private pool",
+    "Shared indoor pool",
+    "Private indoor pool",
+    "Shared outdoor pool",
+    "Private outdoor pool",
+    "Sauna",
+    "Shared sauna",
+    "Private sauna",
+    "Shared hot tub",
+    "Private hot tub",
+    "Shared gym",
+    "Private gym",
+    "Gym in building",
+    "Shared gym in building",
+    "Private gym in building",
+    "Gym nearby",
+    "Shared gym nearby",
+    "Private gym nearby",
+    "Shared backyard",
+    "Shared backyard - Not fully fenced",
+    "Backyard - Not fully fenced",
+    "Private backyard - Not fully fenced",
+    "Paid washer",
+    "Paid dryer",
+    "Free washer",
+    "Free driveway parking on premises",
+    "Free carport on premises",
+    "Free residential garage on premises",
+    "Free parking garage on premises",
+    "Paid valet parking on premises",
+    "Paid parking lot on premises",
+    "Paid parking garage on premises",
+    "Paid parking garage off premises",
+    "Shared BBQ grill",
+    "Private BBQ grill",
+    "Outdoor kitchen",
+    "Outdoor shower",
+    "Hammock",
+    "Bikes",
+    "Children's bikes",
+    "Children's playroom",
+    "Paid crib",
+    "Paid pack 'n play/travel crib",
+    "Baby bath",
+    "Baby monitor",
+    "Changing table",
+    "Standalone high chair",
+    "Folding or convertible high chair",
+    "Fireplace guards",
+    "Game console",
+    "Arcade games",
+    "Pool table",
+    "Ping pong table",
+    "Movie theater",
+    "Lake access",
+    "Beach access",
+    "Resort access",
+    "River view",
+    "Canal view",
+    "Doorman",
+    "Mosquito net",
+    "Recycling",
+)
+
+_ORDINARY_BY_FOLDED_NAME: Final[Mapping[str, str]] = {
+    **{fold_amenity(name): name for name in ORDINARY_AMENITIES},
+    "ac": "Air conditioning",
+    "air conditioner": "Air conditioning",
+    "portable air conditioner": "Portable air conditioning",
+    "window ac unit": "Air conditioning",
+}
+
+#: The words that may come before an amenity's name, or after it and a dash, a colon or
+#: "with", and leave the name true: a make or a size, and what kind, how many or when. Any
+#: other word and the amenity gets no name. So a wine refrigerator is not a refrigerator, a
+#: broken oven is not an oven, and nobody has to think of every way to say so.
+_MAKES_AND_SIZES: Final = """
+    stainless steel electric gas induction single double inch bluetooth fast bosch siemens samsung
+    smeg aeg miele neff beko hotpoint zanussi lg indesit electrolux whirlpool ikea bose sonos sony
+    other
+"""
+_KINDS_AND_TIMES: Final = """
+    and mbps space spaces in unit building available upon request always at the listing level fully
+    fenced split type ductless system all year open specific hours heated
+    standard premium cable netflix amazon prime video disney+ hbo max hulu apple tv chromecast roku
+    fire dvd player bluetooth aux
+    drip coffee maker machine espresso nespresso french press pour-over keurig
+    yoga mat free weights stationary bike treadmill elliptical rowing workout bench
+    closet walk-in wardrobe dresser charcoal gas electric wood-burning ethanol
+    ps3 ps4 ps5 xbox one series x nintendo switch wii
+"""
+_WORDS_BEFORE: Final = frozenset(_MAKES_AND_SIZES.split())
+_WORDS_AFTER: Final = frozenset(_KINDS_AND_TIMES.split())
+
+
+@lru_cache(maxsize=_SPELLING_CACHE)
+def ordinary_amenity(raw: str) -> str | None:
+    """Our name for one amenity as a listing gives it, or ``None`` if there is none.
+
+    Not the filter's group for it. Those are wide on purpose, so that a search misses
+    nothing, and a guest told of a "Gym" would find a yoga mat.
+    """
+    spelled = fold_amenity(raw)
+    if spelled in _ORDINARY_BY_FOLDED_NAME:
+        return _ORDINARY_BY_FOLDED_NAME[spelled]
+    name, *detail = re.split(r" - |: | with ", spelled, maxsplit=1)
+    for word in re.findall(r"[^\s,]+", "".join(detail)):
+        if not (word in _WORDS_AFTER or word.isdecimal()):
+            return None
+    words = name.split()
+    while words and (words[0] in _WORDS_BEFORE or words[0].isdecimal()):
+        del words[0]
+    return _ORDINARY_BY_FOLDED_NAME.get(" ".join(words))
+
+
+def mentions_amenity(raw: str, name: str) -> bool:
+    """Whether a host's own words have an amenity in them, whatever else they say of it.
+
+    "Tumble dryer" and "No dryer" both mention a dryer. Neither may be told as one, and
+    after neither may a guest be told that the listing does not list one.
+    """
+    spelled = fold_amenity(raw)
+    ours = (given for given, told in _ORDINARY_BY_FOLDED_NAME.items() if told == name)
+    # As whole words, because "ac" is in "space".
+    return any(
+        re.search(rf"\b{re.escape(given)}\b", spelled) for given in (fold_amenity(name), *ours)
+    ) or any(group.regex.search(spelled) for group in groups_for_spelling(name))
+
+
+def ordinary_amenities(listed: Iterable[str]) -> tuple[str, ...]:
+    """The ordinary amenities in a listing's own list, by our names and in our order.
+
+    Of all the amenities London listings give, 99.3% have one. What is missing here may
+    still be in the listing's own words, so nothing may say that it is not listed.
+    """
+    held = {ordinary_amenity(raw) for raw in listed}
+    return tuple(name for name in ORDINARY_AMENITIES if name in held)
+
+
 def columns_for_listing(amenities: Iterable[str]) -> frozenset[str]:
     """Which boolean columns are true for a listing with these amenities."""
     columns: set[str] = set()

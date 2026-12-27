@@ -7,17 +7,28 @@ asked and answers from canned rows -- or fails, which is the case that matters.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import date
+from itertools import zip_longest
 from typing import Any
 
 from scout.config import Settings
 from scout.graph.parse import Grounding
+from scout.graph.state import Answer, AnswerTimes
+from scout.llm.fake_backend import DEFAULT_FAKE_USAGE, FakeTurn, json_turn
+from scout.llm.pricing import Usage
 from scout.retrieval.filters import Filters
-from scout.retrieval.search import Attempt, BranchRun, Candidate, Lookups, SearchResult
+from scout.retrieval.search import (
+    Attempt,
+    BranchRun,
+    Candidate,
+    Lookups,
+    Measurement,
+    SearchResult,
+)
 from scout.tools import ToolContext, ToolOutcome, ToolServices, call_tool
-from scout.tools.detail import _LISTING_COLUMNS
+from scout.tools.detail import _LISTING, _LISTING_COLUMNS, _NEWEST_REVIEWS, _STORED_REVIEWS
 
 # Insertion order deliberately not sorted, so anything that relied on it
 # rather than sorting would render differently from London's real tables.
@@ -115,12 +126,23 @@ class FakeCursor:
 class FakeConnection:
     """Answers each statement with the next canned result, or raises the given error."""
 
-    def __init__(self, results: list[list[tuple[Any, ...]] | Exception]) -> None:
+    def __init__(
+        self, results: list[list[tuple[Any, ...]] | Exception], *, count: int | None = None
+    ) -> None:
         self._results = results
+        self._count = count
         self.statements: list[tuple[object, object]] = []
 
     def execute(self, statement: object, params: object = None) -> FakeCursor:
         self.statements.append((statement, params))
+        if not self._results and statement in (_STORED_REVIEWS, _NEWEST_REVIEWS):
+            # What a test that has not said finds in a listing's reviews: none. The answer
+            # reads them at the end of every run, whatever the run is there to test.
+            return FakeCursor([(0,)] if statement == _STORED_REVIEWS else [])
+        if not self._results and statement == _LISTING:
+            return FakeCursor([stored_listing(amenities=[])])  # Nor any amenities.
+        if not self._results and self._count is not None:
+            return FakeCursor([(self._count,)])
         result = self._results.pop(0)
         if isinstance(result, Exception):
             raise result
@@ -131,7 +153,9 @@ class FakeListings:
     """A `ListingSource` with no database behind it.
 
     ``search`` returns ``search_candidates`` (or raises ``search_error``);
-    each read transaction answers its statements from ``reads`` in order.
+    each read transaction answers its statements from ``reads`` in order, and once they are
+    used up any count with ``count``; and
+    ``measure`` answers from ``measurements``, or that every listing meets the request.
     Everything asked of it is recorded, so a test can prove a refused call
     never reached the database at all.
     """
@@ -142,10 +166,15 @@ class FakeListings:
         search_candidates: Sequence[Candidate] = (),
         search_error: Exception | None = None,
         reads: list[list[tuple[Any, ...]] | Exception] | None = None,
+        measurements: Mapping[int, Measurement] | Exception | None = None,
+        count: int | None = None,
     ) -> None:
         self.search_candidates = tuple(search_candidates)
         self.search_error = search_error
         self.reads = reads if reads is not None else []
+        self.count = count
+        self.measurements = measurements
+        self.measured: list[tuple[list[int], Filters, str]] = []
         self.searches: list[tuple[Filters, str, int | None]] = []
         self.transactions: list[FakeConnection] = []
         self.deadlines: list[Callable[[], float]] = []
@@ -166,9 +195,19 @@ class FakeListings:
 
     @contextmanager
     def read_transaction(self) -> Iterator[FakeConnection]:
-        connection = FakeConnection(self.reads)
+        connection = FakeConnection(self.reads, count=self.count)
         self.transactions.append(connection)
         yield connection
+
+    def measure(
+        self, listing_ids: Sequence[int], filters: Filters, semantic_query: str
+    ) -> Mapping[int, Measurement]:
+        self.measured.append((list(listing_ids), filters, semantic_query))
+        if isinstance(self.measurements, Exception):
+            raise self.measurements
+        if self.measurements is not None:
+            return self.measurements
+        return {listing_id: Measurement(0.1, True) for listing_id in listing_ids}
 
     def with_deadline(self, remaining_s: Callable[[], float]) -> FakeListings:
         """Itself, so a test sees everything one run asked for in one place."""
@@ -178,7 +217,26 @@ class FakeListings:
     @property
     def touched(self) -> bool:
         """Whether anything reached the database side at all."""
-        return bool(self.searches or self.transactions)
+        return bool(self.searches or self.transactions or self.measured)
+
+
+def answer_turn(*listings: int, usage: Usage = DEFAULT_FAKE_USAGE) -> FakeTurn:
+    """The answer's model recommending ``listings``, by number, on a fact each one has."""
+    picked = [
+        {
+            "evidence": [{"document": f"listing {number} facts", "words": "Sleeps 2 guests."}],
+            "reason": "Room for the two of you.",
+            "listing": number,
+        }
+        for number in listings or (1,)
+    ]
+    places = dict(zip_longest(("first", "second", "third"), picked))
+    return json_turn(places, usage=usage)
+
+
+#: An answer with nothing in it, for a run built by hand to test something else.
+NO_ANSWER = Answer(opening=("My search found nothing.",), recommendations=())
+NO_TIME = AnswerTimes(rank_ms=0.0, reviews_ms=0.0, write_ms=None)
 
 
 def context(

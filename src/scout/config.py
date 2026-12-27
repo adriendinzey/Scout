@@ -21,6 +21,10 @@ LlmBackend = Literal["anthropic", "fake"]
 SearchMode = Literal["agent", "fixed"]
 
 
+#: The answer's parts, each at its own limit (`scout.graph.limits`).
+LEAST_ANSWER_S = 8.5
+
+
 class Settings(BaseSettings):
     """Scout's configuration. Reads SCOUT_*, plus ANTHROPIC_API_KEY unprefixed."""
 
@@ -79,6 +83,12 @@ class Settings(BaseSettings):
     max_searches: int = Field(default=4, ge=1)
     max_query_cost_usd: float = Field(default=0.10, gt=0)
     query_timeout_s: float = Field(default=60.0, gt=0)
+    # The most the answer may take, its reads after a late search apart, and what the
+    # searching leaves it: parsing and searching stop this long before the query's time is
+    # up. Room for the longest reply the answer is allowed. The longest of the first twelve
+    # real searches took 18 of the 40 seconds that leaves. The evaluation has to set both
+    # again.
+    answer_timeout_s: float = Field(default=20.0, gt=0)
 
     # --- Fixed mode --------------------------------------------------------
     # The hardcoded baseline the agent is compared against: search, and if fewer
@@ -158,6 +168,35 @@ class Settings(BaseSettings):
                 f"the search limit could never fire. Raise SCOUT_MAX_TOOL_CALLS."
             )
         return searches
+
+    @field_validator("answer_timeout_s")
+    @classmethod
+    def _the_answer_must_leave_time_to_search(cls, answer: float, info: object) -> float:
+        """An answer given all of a query's time would leave none to find anything in.
+
+        Every run would then stop before its first search, and report nothing found. With
+        too little for its own parts, answers could come without reasons and blame the query.
+        """
+        if answer < LEAST_ANSWER_S:
+            raise ValueError(
+                f"answer_timeout_s ({answer:g}) is under {LEAST_ANSWER_S:g}: up to 3 s to rank "
+                f"and read reviews, 0.5 to check the reply, and 5 for the model, which is not "
+                f"asked with less. Raise SCOUT_ANSWER_TIMEOUT_S."
+            )
+        data = getattr(info, "data", {})
+        whole = data.get("query_timeout_s")
+        if isinstance(whole, float) and answer >= whole:
+            raise ValueError(
+                f"answer_timeout_s ({answer:g}) leaves no time to search within "
+                f"query_timeout_s ({whole:g}). Lower SCOUT_ANSWER_TIMEOUT_S or raise "
+                f"SCOUT_QUERY_TIMEOUT_S."
+            )
+        return answer
+
+    @property
+    def search_timeout_s(self) -> float:
+        """How long parsing and searching may take: the query's time less the answer's."""
+        return self.query_timeout_s - self.answer_timeout_s
 
     def require_anthropic_key(self) -> SecretStr:
         """Return the API key, or explain precisely what is missing."""

@@ -26,16 +26,17 @@ curl -LsSf https://astral.sh/uv/install.sh | sh    # uv (Python + venv manager)
 git clone https://github.com/adriendinzey/scout.git ~/code/scout
 cd ~/code/scout
 
-uv sync --all-extras       # --all-extras pulls torch for the embedder (~2 GB)
+uv sync --all-extras       # --all-extras pulls torch for the embedder: 5.8 GB installed
 cp .env.example .env       # then add your ANTHROPIC_API_KEY
 
 docker compose up -d --wait   # first build compiles Brindle; takes a few minutes
 uv run scout doctor           # confirms Postgres + both extensions
 ```
 
-`--all-extras` is needed for `scout data embed`, `scout eval label`, `scout ask` and
-`scripts/measure_index.py`, which all load the embedding model. For everything else
-`uv sync` is enough and much faster — which is why CI does not use it.
+`--all-extras` is needed for `scout data embed`, `scout eval label`, `scout ask`,
+`scripts/measure_index.py`, `scripts/answer_check.py` and `scripts/whole_runs.py`, which
+all load the embedding model. For everything else `uv sync` is enough and much faster — which is why CI does not
+use it.
 
 ## 3. The daily loop
 
@@ -241,7 +242,7 @@ Switch to `anthropic` deliberately, for runs whose output you intend to publish.
 
 `tests/unit/test_parse_regression.py` replays real Claude answers to the queries
 in `tests/fixtures/parse/cases.json` through the Parse node, with the backend
-faked, and checks each against an expectation written by hand before its first
+faked, and checks each against an expectation written before its first
 answer was recorded. Each recording keeps the request it answered, exactly as it
 went out, and the test refuses to replay it against any other. So when you change
 the Parse prompt, the grounding block, the response schema, the effort level,
@@ -269,6 +270,43 @@ fails again once the answer comes out right.
 Never edit a recording by hand, and never re-run the script to get a passing
 answer. Commit the refreshed recordings with the change that made them stale,
 and put the script's output in the PR.
+
+### Checking what the answer model writes
+
+No test can say whether the answer's prompt works on the real model. After changing that
+prompt, the documents it is sent, the effort level or the answer model, ask for a few
+answers and read them:
+
+```bash
+uv run python scripts/answer_check.py data/whole-runs/<time>/03.json
+```
+
+That calls nothing. It runs the searches, writes the exact request each answer would send,
+and says what sending it would cost. With `SCOUT_LLM_BACKEND=anthropic` and `--send` it
+makes one call for each request, up to `--max-calls` (5) and `--max-usd` (0.02), both
+checked before every call. It takes files that `scout ask --json` printed. Nothing is
+parsed again, and their searches are run again. **Never give it a run of an eval query.**
+That set is not for tuning, and four of its queries were used for it once
+([EVALUATION.md](EVALUATION.md) § 2).
+
+It prints how many reasons and pieces of evidence were thrown away, and why. For each
+answer it writes the request, the whole response, the tokens and the cost, and a page with
+the answer beside everything the model read. The files hold listing titles and reviews, so
+they go under `data/`, which git ignores, and the script refuses any other place in the
+repository.
+
+To see whole runs, from the request to the printed answer:
+
+```bash
+uv run python -m scripts.whole_runs
+```
+
+That goes through the ten requests in `scripts/whole_runs.txt` with a stand-in for the
+model, and calls nothing. `--requests` takes another file: write new ones once a batch's
+answers have changed something. With `SCOUT_LLM_BACKEND=anthropic` and `--send`, each is asked
+once, up to `--max-runs` (10) and `--max-usd` (0.08). Both are checked before every run,
+counting the most the next one could cost. It keeps each run as `scout ask` and `scout ask
+--json` print it, with and without `--redact`, under `data/`.
 
 ## 8. Branch protection
 

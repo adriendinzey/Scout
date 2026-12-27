@@ -21,17 +21,20 @@ from __future__ import annotations
 
 import operator
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import date
 from functools import cached_property
 from typing import Annotated, Any, Literal, Required, Self, TypedDict
 
 from scout.config import SearchMode, Settings
+from scout.graph.limits import answer_deadline_s
 from scout.graph.parse import Grounding, ParseResult
 from scout.graph.relaxation import AppliedRelaxation
 from scout.llm.backend import LlmBackend, ToolDefinition
 from scout.llm.usage import UsageAccumulator
 from scout.retrieval.filters import Filters
+from scout.retrieval.ranking import RankedListing
 from scout.retrieval.search import Attempt, Candidate, SearchResult
 from scout.retrieval.vocabulary import LOOKUP_FIELDS, NamedFilters
 from scout.tools import ListingSource, ResultSummary, ToolErrorCode, ToolOutcome, tool_specs
@@ -190,6 +193,121 @@ def _at_least_as_strict(name: str, used: Filters, asked: Filters) -> bool:
     return bool(applied == wanted)
 
 
+#: Why a piece of the model's evidence was thrown away: it names a document that was not
+#: sent, or one about another listing, its words are not in that document, a guest's are
+#: too few to mean anything, a stored fact's are only part of it, the passage holds a link,
+#: an address or a phone number, or it is one piece more than a listing may have.
+EvidenceDropped = Literal[
+    "no_such_document",
+    "another_listing",
+    "not_found",
+    "too_short",
+    "part_of_a_fact",
+    "contact",
+    "too_many",
+]
+
+#: Why a reason was thrown away: it says nothing, it runs on, none of its evidence was
+#: good, it puts words that were not sent in quotation marks, it speaks of more guests than
+#: there are reviews behind it, it names a price, it holds a link, an address or a phone
+#: number, or it is about a listing nobody sent.
+ReasonDropped = Literal[
+    "blank",
+    "too_long",
+    "no_evidence",
+    "misquoted",
+    "miscounted",
+    "price",
+    "contact",
+    "unknown_listing",
+]
+
+#: Why an answer has none of the model's reasons. ``cost_ceiling`` and ``no_time`` are
+#: calls that were not made. The rest are calls that gave nothing that could be used.
+NoReasons = Literal[
+    "cost_ceiling", "no_time", "timed_out", "refused", "cut_short", "unreadable", "call_failed"
+]
+
+
+@dataclass(frozen=True, slots=True)
+class GuestQuote:
+    """What one guest wrote: passages of one review, exactly as the scrubbed review has them.
+
+    Kept together, because two passages of one review printed apart read as two guests.
+    """
+
+    passages: tuple[str, ...]
+    written: date
+
+
+@dataclass(frozen=True, slots=True)
+class Recommendation:
+    """One listing the answer puts forward, and why."""
+
+    listing: RankedListing
+    #: What it costs, in the terms the guest asked in. Written by code.
+    price: str
+    #: What the listing lists of the amenities the request asked for or hinted at, by our
+    #: name for what is there, and those it has nothing of. Said by code, because a reason
+    #: can forget to.
+    listed: tuple[str, ...]
+    not_listed: tuple[str, ...]
+    #: The model's words, checked. ``None`` when it wrote none, or none that could stay.
+    reason: str | None
+    #: What the reason rests on: guests' words, and stored facts as they were sent.
+    quotes: tuple[GuestQuote, ...]
+    facts: tuple[str, ...]
+    #: Why there is no reason, when the model wrote one.
+    dropped: ReasonDropped | None
+    #: Whether there was any review to quote. False is worth saying.
+    has_reviews: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Answer:
+    """What a run tells the guest. Code writes all of it but the reasons.
+
+    Not safe to post: titles, guests' words and the model's are all in it
+    (`docs/DATA.md` § 4).
+    """
+
+    #: Whole sentences from the record: how the budget was read, what kind of places
+    #: were found, or that nothing was.
+    opening: tuple[str, ...]
+    #: Best first. Empty when nothing was found.
+    recommendations: tuple[Recommendation, ...]
+    #: Set when code wrote the whole answer although there were listings.
+    no_reasons: NoReasons | None = None
+    #: Every reason that failed a check, those for listings not recommended included. A
+    #: second one for a listing that has a good one is passed over and not counted.
+    dropped: tuple[ReasonDropped, ...] = ()
+    #: Every piece of evidence thrown away, those behind a reason that was kept included.
+    evidence_dropped: tuple[EvidenceDropped, ...] = ()
+    #: The model ran out of room, and places after what is here were lost. When it had
+    #: finished nothing worth showing, ``no_reasons`` is ``cut_short`` instead.
+    cut_short: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class AnswerTimes:
+    """How long each part of the answer took, in milliseconds.
+
+    What its time limits have to be set from, once enough runs have been measured. The
+    first two include the wait for a connection.
+    """
+
+    #: Measuring and ordering what was found.
+    rank_ms: float
+    #: Reading the reviews and the amenities of the few considered.
+    reviews_ms: float
+    #: The model call. ``None`` when none was made.
+    write_ms: float | None
+
+    @property
+    def total_ms(self) -> float:
+        return self.rank_ms + self.reviews_ms + (self.write_ms or 0.0)
+
+
 class ScoutState(TypedDict, total=False):
     """One run of the graph. Only ``query`` is supplied; the nodes write the rest.
 
@@ -225,6 +343,9 @@ class ScoutState(TypedDict, total=False):
     #: :func:`unmet_filters`. Worked out by code, so it is there however the run
     #: ended and whatever the agent said.
     unmet_filters: tuple[str, ...]
+    #: What the guest is told, written by the last node of either graph.
+    answer: Answer
+    answer_times: AnswerTimes
 
 
 @dataclass(frozen=True)
@@ -274,17 +395,26 @@ class RunContext:
 
     services: Services
     usage: UsageAccumulator
-    #: When the run began, on `time.perf_counter`'s clock. The whole query's time
-    #: limit runs from here, so Parse's share of it counts.
+    #: When the run began, on `time.perf_counter`'s clock. Both the time to search in
+    #: and the whole query's run from here, so Parse's share of them counts.
     started: float = field(default_factory=time.perf_counter)
 
     def elapsed_s(self) -> float:
         """How long the query has been running, Parse included."""
         return time.perf_counter() - self.started
 
-    def remaining_s(self) -> float:
-        """What is left of the query's time limit. Negative once it has passed."""
-        return self.services.settings.query_timeout_s - self.elapsed_s()
+    def search_remaining_s(self) -> float:
+        """What is left for Parse and the searching. Negative once it has passed.
+
+        Never the clock for work on the answer: it is the one that has run out when
+        a search was stopped for time. See :meth:`answer_clock`.
+        """
+        return self.services.settings.search_timeout_s - self.elapsed_s()
+
+    def answer_clock(self) -> Callable[[], float]:
+        """A clock for an answer that starts now: what it has left, whenever it is asked."""
+        deadline_s = answer_deadline_s(self.elapsed_s(), self.services.settings)
+        return lambda: deadline_s - self.elapsed_s()
 
 
 class RunawayGraphError(RuntimeError):
@@ -319,6 +449,9 @@ class RunResult:
     #: See :attr:`ScoutState.explanation`. Not safe to post.
     explanation: str | None
     unmet_filters: tuple[str, ...]
+    #: Not safe to post as it is. See :class:`Answer`.
+    answer: Answer
+    answer_times: AnswerTimes
     #: How few listings counted as thin, as the run was configured. What tells a
     #: fixed run that ``finished`` with enough from one that had to stop short.
     thin_threshold: int

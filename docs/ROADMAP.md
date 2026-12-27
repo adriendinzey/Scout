@@ -31,7 +31,7 @@ vector search with a trace you can read. **In:** the LLM boundary, which holds t
 backend protocol, the Anthropic client with its cacheable prefix, the
 deterministic fake, and usage and cost accounting, together with the
 filter-to-SQL mapping, the Parse node, and the search path both modes use, plus
-the hand-written graph behind `scout ask`, with a readable trace and a documented
+the explicit graph behind `scout ask`, with a readable trace and a documented
 `--json` shape, and an end-to-end test that runs the whole graph on a synthetic database
 with Claude faked, and real Parse answers recorded once and replayed on every
 push. On 2026-12-03 five `scout ask` queries ran on the London index with the
@@ -41,7 +41,7 @@ filter Parse had set. The milestone's review gate was done on 2026-12-25. Every
 quick start step up to the paid query ran from a fresh clone, on one listing in 15,
 except the optional measurement, which needs an idle machine and ran on the full
 index that day. Six queries then ran on the London index with recorded answers from
-the real model, and all 532 listings they returned met conditions written by hand
+the real model, and all 532 listings they returned met conditions written separately
 from the request. On selective filters a search missed some matching listings: 70 of 74
 and 62 of 70 came back. Since 2026-12-26 a search that comes back short checks every
 listing, so this no longer happens to one. The evaluation measures the index by itself.
@@ -71,8 +71,8 @@ ceiling stops a loop.*
 
 ## M4: Answer 🚧
 Ranking, review citations, and transparency about what was relaxed and what could
-not be satisfied. **In:** ranking what a run found and fetching its reviews, which
-nothing calls yet. **Not in:** the Answer node, so there is no written answer.
+not be satisfied. **In:** the Answer node, at the end of both modes. **Not in:** any
+measure of whether its answers are good.
 *Exit: answers cite only fetched listings and reviews, and contain no personal
 names.*
 

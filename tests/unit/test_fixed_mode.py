@@ -49,7 +49,15 @@ from scout.retrieval.search import BranchRun, Candidate, Lookups, RetrievalError
 from scout.tools import counts
 from scout.tools.counts import CountResult
 from scout.tools.search import MAX_SEARCH_LIMIT
-from tests.unit.tool_fakes import LOOKUPS, VOCABULARY, FakeListings, candidate, search_result
+from tests.unit.tool_fakes import (
+    LOOKUPS,
+    NO_ANSWER,
+    NO_TIME,
+    VOCABULARY,
+    FakeListings,
+    candidate,
+    search_result,
+)
 
 NAMES = LookupNames.from_grounding(VOCABULARY)
 SEMANTIC_QUERY = "a quiet place to work"
@@ -83,11 +91,17 @@ def settings(**overrides: Any) -> Settings:
         "ef_search",
         "candidate_pool",
         "query_timeout_s",
+        "answer_timeout_s",
         "thin_result_threshold",
         "max_relaxations",
     )
     defaults = {name: Settings.model_fields[name].default for name in pinned}
     return Settings(_env_file=None, **{**defaults, **overrides})  # type: ignore[call-arg]
+
+
+def time_to_search(seconds: float, **overrides: Any) -> Settings:
+    """Settings that stop the searching ``seconds`` in, with time after it for an answer."""
+    return settings(query_timeout_s=seconds + 20.0, answer_timeout_s=20.0, **overrides)
 
 
 @dataclass
@@ -249,6 +263,8 @@ def recorded(final: FixedState) -> RunResult:
         stop_reason=final["stop_reason"] or "error",
         explanation=final["explanation"],
         unmet_filters=final["unmet_filters"],
+        answer=NO_ANSWER,
+        answer_times=NO_TIME,
         thin_threshold=5,
         usage=UsageAccumulator(),
         parse_ms=final["parse_ms"],
@@ -564,7 +580,7 @@ def test_a_query_out_of_time_stops_counting_and_searches_no_more(
     """Every call takes a second. Counts made before the clock ran out are recorded."""
     corpus = Corpus(nothing, call_s=1.0)
 
-    final = run(IMPOSSIBLE, corpus, settings(query_timeout_s=timeout_s))
+    final = run(IMPOSSIBLE, corpus, time_to_search(timeout_s))
 
     assert len(corpus.searched) == 1
     assert len(corpus.counted) == counted
@@ -573,7 +589,7 @@ def test_a_query_out_of_time_stops_counting_and_searches_no_more(
     assert final["stop_reason"] == "timeout"
     assert final["explanation"] == (
         "Found 0 listings in 1 search. Every filter was held as asked. "
-        "The last search returned only 0, and the time allowed for a query ran out."
+        "The last search returned only 0, and the time allowed for searching ran out."
     )
 
 
@@ -581,7 +597,7 @@ def test_a_relaxation_there_was_no_time_to_search_with_is_not_claimed() -> None:
     """The last count uses up the clock: the move is recorded, the search never runs."""
     corpus = Corpus(listings_up_to([95.0]), call_s=1.0)
 
-    final = run(Filters(max_price=100), corpus, settings(query_timeout_s=3.0))
+    final = run(Filters(max_price=100), corpus, time_to_search(3.0))
 
     assert len(corpus.counted) == 2, "both the counts there were to make"
     assert len(corpus.searched) == 1
@@ -590,7 +606,7 @@ def test_a_relaxation_there_was_no_time_to_search_with_is_not_claimed() -> None:
     assert [c.id for c in final["candidates"]] == [1]
     assert final["explanation"] == (
         "Found 1 listing in 1 search. Every filter was held as asked. "
-        "The last search returned only 1, and the time allowed for a query ran out."
+        "The last search returned only 1, and the time allowed for searching ran out."
     )
     assert final["unmet_filters"] == ()
 
@@ -612,7 +628,7 @@ def test_the_time_parse_took_is_on_the_same_clock(
 ) -> None:
     corpus = Corpus(nothing, call_s=1.0)
 
-    final = run(IMPOSSIBLE, corpus, settings(query_timeout_s=60.0), parse_s=parse_s)
+    final = run(IMPOSSIBLE, corpus, time_to_search(60.0), parse_s=parse_s)
 
     assert len(corpus.searched) == searched
     assert len(corpus.counted) == counted
@@ -620,19 +636,19 @@ def test_the_time_parse_took_is_on_the_same_clock(
 
 
 def test_a_run_with_no_time_to_search_ends_with_nothing_met() -> None:
-    final = run(Filters(max_price=100), Corpus(nothing), parse_s=60.0)
+    final = run(Filters(max_price=100), Corpus(nothing), parse_s=40.0)
 
     assert final["candidates"] == ()
     assert final["attempts"] == []
     assert final["stop_reason"] == "timeout"
     assert final["unmet_filters"] == ("max_price",)
-    assert final["explanation"] == ("Nothing was searched: the time allowed for a query ran out.")
+    assert final["explanation"] == ("Nothing was searched: the time allowed for searching ran out.")
 
 
 def test_every_call_is_held_to_the_time_the_query_has_left() -> None:
     corpus = Corpus(nothing, call_s=1.0)
 
-    run(IMPOSSIBLE, corpus, settings(query_timeout_s=60.0, max_relaxations=1), parse_s=5.0)
+    run(IMPOSSIBLE, corpus, time_to_search(60.0, max_relaxations=1), parse_s=5.0)
 
     assert len(corpus.deadlines) == corpus.calls == len(corpus.searched) + len(corpus.counted)
     assert {deadline() for deadline in corpus.deadlines} == {60.0 - 5.0 - corpus.calls}
@@ -642,7 +658,7 @@ def test_every_call_is_held_to_the_time_the_query_has_left() -> None:
 FIRST_SEARCH, A_COUNT, SECOND_SEARCH = 1, 3, 4
 
 
-@pytest.mark.parametrize("at", [60.2, 58.1], ids=["on time", "early, by a clock jump"])
+@pytest.mark.parametrize("at", [40.2, 38.1], ids=["on time", "early, by a clock jump"])
 @pytest.mark.parametrize(
     ("call", "found", "recorded"), [(FIRST_SEARCH, 0, 0), (A_COUNT, 1, 2), (SECOND_SEARCH, 1, 3)]
 )
@@ -663,7 +679,7 @@ def test_a_call_the_clock_cut_off_ends_the_run_with_what_came_before(
     assert SEMANTIC_QUERY not in caplog.text
 
 
-@pytest.mark.parametrize("at", [0.5, 57.9])
+@pytest.mark.parametrize("at", [0.5, 37.9])
 @pytest.mark.parametrize("call", [FIRST_SEARCH, A_COUNT, SECOND_SEARCH])
 def test_a_statement_cancelled_with_time_to_spare_is_a_failure(call: int, at: float) -> None:
     """An operator cancelled it. Called a timeout, that would hide it."""
@@ -679,7 +695,7 @@ def test_a_database_that_fails_as_time_runs_out_is_still_a_failure() -> None:
     listings = FakeListings(search_error=RetrievalError("the database is down"))
 
     with pytest.raises(RetrievalError, match="the database is down"):
-        run(Filters(max_price=100), listings, parse_s=59.9)
+        run(Filters(max_price=100), listings, parse_s=39.9)
 
 
 def test_no_relax_searches_exactly_once() -> None:

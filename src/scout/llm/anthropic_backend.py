@@ -45,6 +45,7 @@ from anthropic.types.message_create_params import MessageCreateParamsNonStreamin
 from pydantic import SecretStr
 
 from scout.llm.backend import (
+    WORTH_TRYING_S,
     ContentBlock,
     Effort,
     LlmApiError,
@@ -90,11 +91,6 @@ _RETRYABLE_STATUSES: frozenset[int] = frozenset({408, 409, 429})
 # Before the first retry of a call held to a deadline, when the server did not
 # say how long to wait. The SDK's own figure.
 _FIRST_RETRY_WAIT_S = 0.5
-
-# The least time in which a try could plausibly be answered. With less than this
-# left after the wait, a retry would only turn the API's own error into a
-# timeout, and spend the last of the query's time doing it.
-_WORTH_TRYING_S = 5.0
 
 # How far past its timeout a try is allowed for. The timeout is on the socket, so
 # connecting comes on top of it, and a try cut off at the ceiling ends a little
@@ -171,7 +167,8 @@ class AnthropicBackend:
         same timeout, so a healthy answer would have to fit in half the time,
         and between tries they sleep for as long as the server's Retry-After
         asks. So they are off here, and a failed try is made again only if there
-        is time to wait and then to be answered.
+        is time to wait and then to be answered. With less, a retry would only turn
+        the API's own error into a timeout.
 
         A try gets the time that is left, up to the client's own ceiling, which
         is there so that one hung socket cannot use up a whole query. When what
@@ -191,7 +188,7 @@ class AnthropicBackend:
             except (anthropic.APIStatusError, anthropic.APIConnectionError) as exc:
                 wait_s = _retry_wait_s(exc, retry)
                 left_s = give_up_at - time.monotonic()
-                if wait_s is None or left_s < wait_s + _WORTH_TRYING_S:
+                if wait_s is None or left_s < wait_s + WORTH_TRYING_S:
                     raise
                 logger.warning(
                     "retrying an Anthropic call in %.1f s (%s)", wait_s, type(exc).__name__
@@ -202,7 +199,7 @@ class AnthropicBackend:
         )
 
     def _try_timeout_s(self, left_s: float) -> float:
-        if left_s < self._timeout_s + _OVERRUN_S + _FIRST_RETRY_WAIT_S + _WORTH_TRYING_S:
+        if left_s < self._timeout_s + _OVERRUN_S + _FIRST_RETRY_WAIT_S + WORTH_TRYING_S:
             # Never zero or less, which the client refuses rather than timing out.
             return max(_MIN_TRY_S, left_s)
         return self._timeout_s

@@ -42,6 +42,25 @@ the answers follow from the rules. It does not show that real guests ask like th
 and no person has reviewed the whole set. Claude also parses the queries, so the set may
 favour phrasing Claude handles well. Parse accuracy should be read with that in mind.
 
+**Four of the queries were used for tuning, by mistake.** On 2026-12-26 the first real
+answers were asked for, twice, on five requests. Four were queries of this set:
+`hackney-four-nights-total`, `north-london-family`, `lambeth-for-three` and
+`croydon-family-run-on`. Reading those answers changed how answers are written:
+
+- the evidence for a reason comes back in a fixed shape that code checks, in place of the
+  API's own citations, and the model is asked to think less;
+- the prompt asks for a choice of up to three, for claims only the evidence supports, for
+  the request as the guest put it, and for whatever the same guest said to soften a drawback;
+- code prints which of the amenities asked for each listing has.
+
+No search, filter, limit on the agent or Parse prompt was changed because of them, so parse
+accuracy and retrieval are not affected. **A score for the answers themselves would be, on
+those four**, and has to be reported without them or say so. No query was edited.
+`scripts/answer_check.py`, which had offered the set as a source of requests, no longer
+does. The requests now used to look at answers are in `scripts/whole_runs.txt` and
+`whole_runs_2.txt`, written for that and unlike any query here. The first ten have changed
+the prompt in their turn, so each round needs new ones.
+
 `scout eval check` compares the set with the loaded database: every name a filter
 uses must exist, and a query meant to have few matches must have one to four.
 
@@ -267,7 +286,7 @@ variants, repeated whenever something changes. Three things keep that affordable
    prompt. That pays only where a prefix clears the model's minimum cacheable
    length, 512 tokens on `claude-haiku-5-5`. Parse's prefix was 4,934 tokens on London
    on 2026-12-26. It caches: on 2026-12-03, when it was 3,790, the last four of five
-   searches in a row read all of it back. The agent's does too. In both of its real runs, every turn after the
+   searches in a row read all of it back. The agent's does too. In its first two real runs, every turn after the
    first read the whole prefix from the cache, 6,395 tokens in one and 6,661 in the other.
 3. **A recorded run set** — reported figures come from a saved run, so writing up
    results does not mean paying to re-run.

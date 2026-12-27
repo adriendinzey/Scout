@@ -528,7 +528,7 @@ def test_a_model_that_stalls_past_the_time_limit_is_stopped() -> None:
     clock = Clock()
 
     def stall(turn: int) -> FakeTurn:
-        clock.at += 25
+        clock.at += 15
         return tool_use_turn("count_matches", count(max_price=100 + turn))
 
     backend = endless(stall)
@@ -537,7 +537,7 @@ def test_a_model_that_stalls_past_the_time_limit_is_stopped() -> None:
     update = run(backend, listings, clock=clock)
 
     assert update["stop_reason"] == "timeout"
-    # The third turn came back at 75 s, so what it asked for was not run.
+    # The third turn came back at 45 s, so what it asked for was not run.
     assert len(backend.calls) == 3
     assert len(update["tool_calls"]) == len(listings.transactions) == 2
 
@@ -572,10 +572,11 @@ def test_the_clock_is_checked_between_the_calls_of_one_turn() -> None:
     assert len(update["tool_calls"]) == 2
 
 
-def test_a_query_whose_time_went_on_parsing_makes_no_call_at_all() -> None:
+def test_a_query_whose_time_to_search_went_on_parsing_makes_no_call_at_all() -> None:
+    """40 seconds in, with 20 of the query's 60 still to go. Those are the answer's."""
     backend = FakeBackend()
 
-    update = run(backend, clock=Clock(at=60.0))
+    update = run(backend, clock=Clock(at=40.0))
 
     assert update["stop_reason"] == "timeout"
     assert backend.calls == []
@@ -590,14 +591,14 @@ def test_the_model_call_and_the_database_are_given_only_the_time_that_is_left() 
 
     run(backend, listings, clock=clock)
 
-    assert [request.timeout_s for request in backend.calls] == [50.0, 50.0]
+    assert [request.timeout_s for request in backend.calls] == [30.0, 30.0]
     (remaining_s,) = listings.deadlines
-    clock.at = 48.0
-    assert remaining_s() == 12.0
+    clock.at = 33.0
+    assert remaining_s() == 7.0
 
 
-@pytest.mark.parametrize("elapsed_s", [60.0, 58.6], ids=["on time", "a little early"])
-def test_a_model_call_cut_off_by_the_query_s_clock_is_that_limit(elapsed_s: float) -> None:
+@pytest.mark.parametrize("elapsed_s", [40.0, 38.6], ids=["on time", "a little early"])
+def test_a_model_call_cut_off_by_the_search_s_clock_is_that_limit(elapsed_s: float) -> None:
     clock = Clock()
 
     def hang(request: LlmRequest) -> FakeTurn:
@@ -647,7 +648,7 @@ def cancelled_at(elapsed_s: float) -> tuple[FakeBackend, FakeListings, Clock]:
     return backend, SecondIsCancelled(search_candidates=[candidate(1)]), clock
 
 
-@pytest.mark.parametrize("elapsed_s", [60.2, 58.6], ids=["on time", "early, by a clock jump"])
+@pytest.mark.parametrize("elapsed_s", [40.2, 38.6], ids=["on time", "early, by a clock jump"])
 def test_a_search_the_clock_cut_off_ends_the_run_with_what_came_before(elapsed_s: float) -> None:
     """Postgres times a statement on the wall clock, which can jump ahead of ours."""
     backend, listings, clock = cancelled_at(elapsed_s)
@@ -659,7 +660,7 @@ def test_a_search_the_clock_cut_off_ends_the_run_with_what_came_before(elapsed_s
     assert len(update["attempts"]) == 1
 
 
-@pytest.mark.parametrize("elapsed_s", [0.5, 57.0])
+@pytest.mark.parametrize("elapsed_s", [0.5, 37.0])
 def test_a_statement_cancelled_with_time_to_spare_is_a_failure(elapsed_s: float) -> None:
     """An operator cancelled it. Called a timeout, that would hide it."""
     backend, listings, clock = cancelled_at(elapsed_s)
@@ -671,7 +672,7 @@ def test_a_statement_cancelled_with_time_to_spare_is_a_failure(elapsed_s: float)
 def test_the_log_of_a_timeout_names_the_tool_and_nothing_the_agent_wrote(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    backend, listings, clock = cancelled_at(60.0)
+    backend, listings, clock = cancelled_at(40.0)
 
     run(backend, listings, clock=clock)
 
@@ -1048,7 +1049,7 @@ def test_parse_is_held_to_the_same_clock() -> None:
     backend = FakeBackend([json_turn(PARSE_BODY), text_turn(CLOSING)])
     shared = services(backend, FakeListings())
     context = RunContext(services=shared, usage=UsageAccumulator())
-    late = replace(context, started=context.started - 50.0)
+    late = replace(context, started=context.started - 35.0)
 
     as_a_graph().invoke({"query": QUERY}, context=late)
 
@@ -1058,11 +1059,11 @@ def test_parse_is_held_to_the_same_clock() -> None:
 
 
 def test_the_node_s_clock_starts_before_parse() -> None:
-    """The limit is the query's. A run that began a minute ago has no time left."""
+    """The limit is the query's. A run that began 40 seconds ago may not search."""
     backend = FakeBackend([json_turn(PARSE_BODY)])
     shared = services(backend, FakeListings())
     context = RunContext(services=shared, usage=UsageAccumulator())
-    late = replace(context, started=context.started - 60.0)
+    late = replace(context, started=context.started - 40.0)
 
     final = as_a_graph().invoke({"query": QUERY}, context=late)
 

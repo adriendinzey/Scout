@@ -59,17 +59,29 @@ from scout.graph.build import build_graph, run_query
 from scout.graph.evidence import fetch_evidence
 from scout.graph.parse import ParseAttempt, ParseResult, UngroundedValue, UnsupportedConstraint
 from scout.graph.relaxation import AppliedRelaxation, MoveBound
-from scout.graph.state import RunContext, RunResult, Services, ToolCall, ToolRefusal
+from scout.graph.state import (
+    Answer,
+    AnswerTimes,
+    GuestQuote,
+    Recommendation,
+    RunContext,
+    RunResult,
+    Services,
+    ToolCall,
+    ToolRefusal,
+)
 from scout.graph.trace import (
     POSTABLE,
     REDACTED_EXPLANATION,
     REDACTED_NAME,
+    REDACTED_QUOTE,
+    REDACTED_REASON,
     REDACTED_SEARCH,
     Each,
     LookupNames,
     filters_to_json,
     redact_for_posting,
-    render_trace,
+    render_run,
     run_to_json,
 )
 from scout.llm.backend import ToolResultBlock
@@ -81,9 +93,12 @@ from scout.retrieval.ranking import RankedListing
 from scout.retrieval.search import Attempt, BranchRun, Candidate
 from scout.tools import TOOLS, call_tool
 from tests.unit.tool_fakes import (
+    NO_ANSWER,
+    NO_TIME,
     SETTINGS,
     VOCABULARY,
     FakeListings,
+    answer_turn,
     candidate,
     context,
     every_tool_answered,
@@ -661,6 +676,11 @@ class TestRedactionForPostingFailsClosed:
             "attempts[].filters.near.longitude",
             "relaxations[].filters.near.latitude",
             "relaxations[].filters.near.longitude",
+            # Words written after reading reviews, and the reviews' own.
+            "answer.recommendations[].reason",
+            "answer.recommendations[].quotes",
+            "answer.recommendations[].quotes[].passages",
+            "answer.recommendations[].quotes[].written",
             # The agent's own words, written after it has read titles.
             "explanation",
             "attempts[].semantic_query",
@@ -706,7 +726,7 @@ class TestRedactionForPostingFailsClosed:
         assert redacted["parse"]["filters"]["near"] is None
 
     def test_fields_nobody_has_classified_yet_are_left_out(self) -> None:
-        # Shaped like output that does not exist yet: a cited answer, a listing
+        # Shaped like output that does not exist yet: an answer that is one text, a listing
         # description, a tool call's result, per-attempt result ids, a call
         # recorded in an unexpected shape, and a filter value that is not flat.
         future = run_to_json(_hostile_run(), NO_NAMES)
@@ -751,12 +771,20 @@ class TestRedactionForPostingFailsClosed:
             "listing_id",
             "description",
             "explanation",
+            "quotes",
+            "passages",
+            "written",
             "latitude",
             "longitude",
         ):
             assert identifier not in allowed, identifier
         # "name" is allowed in exactly one place: which tool a call was.
         assert _paths_named(POSTABLE, "name") == {"tool_calls[].name"}
+        # And "reason" in two that Parse and code write. Never the answer's.
+        assert _paths_named(POSTABLE, "reason") == {
+            "parse.unsupported_constraints[].reason",
+            "relaxations[].reason",
+        }
 
     def test_a_new_filter_is_not_posted_until_it_is_classified(self) -> None:
         """The filter allowlist is written out, not derived from `Filters`.
@@ -875,6 +903,8 @@ class TestRedactionForPostingFailsClosed:
                 stop_reason=update["stop_reason"],
                 explanation=update["explanation"],
                 unmet_filters=update["unmet_filters"],
+                answer=NO_ANSWER,
+                answer_times=NO_TIME,
                 thin_threshold=5,
                 usage=usage,
                 parse_ms=0.0,
@@ -909,7 +939,7 @@ class TestRedactionForPostingFailsClosed:
         prints any of them without honouring `redact` fails here.
         """
         run = replace(_hostile_run(), mode=mode)
-        text = render_trace(run, NO_NAMES, redact=True)
+        text = render_run(run, NO_NAMES, redact=True)
 
         assert HOST_NAME not in text
         assert str(AIRBNB_ID) not in text
@@ -917,12 +947,13 @@ class TestRedactionForPostingFailsClosed:
         assert "51.5432" not in text  # the attempt's point
         assert "51.6789" not in text  # the tool call's point
         assert "plus near (point removed) within 0.5 km" in " ".join(text.split())
-        for stand_in in (REDACTED_NAME, REDACTED_SEARCH, REDACTED_EXPLANATION):
-            assert stand_in in text
-        # And everything it withheld is in the trace that is not redacted: the title, the
-        # explanation, and the search text both in its step and in the line on searches.
-        assert text.count(REDACTED_SEARCH) == 2
-        assert " ".join(render_trace(run, NO_NAMES).split()).count(HOST_NAME) == 4
+        for stand_in in (REDACTED_EXPLANATION, REDACTED_REASON, REDACTED_QUOTE):
+            assert text.count(stand_in) == 1
+        # And everything it withheld is in the run that is not redacted: the title in the
+        # answer and the results, the reason, the guest's words, the explanation, and the
+        # search text both in its step and in the line on searches.
+        assert text.count(REDACTED_NAME) == text.count(REDACTED_SEARCH) == 2
+        assert " ".join(render_run(run, NO_NAMES).split()).count(HOST_NAME) == 7
 
 
 HOST_NAME = "Sarah"
@@ -1088,6 +1119,25 @@ def _hostile_run() -> RunResult:
         stop_reason="finished",
         explanation=f"{HOST_NAME}'s cosy flat is the best of them.",
         unmet_filters=("max_price",),
+        answer=Answer(
+            opening=("I found 1 listing.",),
+            recommendations=(
+                Recommendation(
+                    listing=RankedListing(candidate=listing, meets_request=False),
+                    price="£120 a night",
+                    listed=("Elevator",),
+                    not_listed=("Crib",),
+                    reason=f"One guest called {HOST_NAME} kind.",
+                    quotes=(GuestQuote((f"{HOST_NAME} was kind.",), date(2026, 5, 1)),),
+                    facts=("Sleeps 2 guests.",),
+                    dropped=None,
+                    has_reviews=True,
+                ),
+            ),
+            dropped=("price",),
+            evidence_dropped=("not_found",),
+        ),
+        answer_times=AnswerTimes(rank_ms=15.0, reviews_ms=11.0, write_ms=4200.0),
         thin_threshold=5,
         usage=usage,
         parse_ms=0.0,
@@ -1150,6 +1200,7 @@ class TestNothingIsUploadedByTheGraphLibrary:
                 tool_use_turn("search_listings", {"semantic_query": "cosy flat"}),
                 text_turn(f"{title} suits."),
             ]
+        turns.append(answer_turn())
         return Services(
             settings=SETTINGS.model_copy(update={"mode": mode}),
             backend=FakeBackend(turns),

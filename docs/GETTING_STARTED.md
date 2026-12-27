@@ -25,7 +25,7 @@ uv run scout data migrate
 
 # 5. Load the snapshot. See "Getting the data" below, because Scout does not
 #    download it for you. SCOUT_SNAPSHOT_DATE is required, since listing ids
-#    are not stable between releases.
+#    are not stable between releases. The two files go in data/london/, inside the clone.
 uv run scout data load
 
 # 6. Derive the indexed amenity booleans, and see how the amenity groups rank.
@@ -53,10 +53,11 @@ uv run python scripts/measure_index.py
 uv run pytest
 ```
 
-Then search. `scout ask` needs the `embed` extra and the real model, so it refuses to run on the default fake backend. **Every query is paid for.** In agent mode it makes one call to Claude to parse the request (two if the first answer fails validation) and up to 11 more as the agent searches, and stops once it has cost $0.10. In fixed mode it makes only the Parse call:
+Then search. `scout ask` needs the `embed` extra and the real model, so it refuses to run on the default fake backend. **Every query is paid for.** In agent mode it makes one call to Claude to parse the request (two if the first answer fails validation) up to 11 more as the agent searches, and one to write the answer. After parsing, no further call is made once it has cost $0.10. In fixed mode it makes only the first and the last:
 
 ```bash
-# 12. Parse the query, let the agent search, and print every step and the listings found.
+# 12. Parse the query, let the agent search, and print an answer, every step and the
+# listings found.
 SCOUT_LLM_BACKEND=anthropic uv run scout ask "quiet place near the water for two, under £200, good for working remotely"
 
 # The same request with hardcoded rules choosing the steps, or with one search and no more.
@@ -67,7 +68,7 @@ SCOUT_LLM_BACKEND=anthropic uv run scout ask "3-bed in Hackney under £60 a nigh
 SCOUT_LLM_BACKEND=anthropic uv run scout ask "somewhere near the water with a workspace" --json
 
 # Before pasting either into a public issue or PR: no listing names or ids, and none of the
-# agent's own words.
+# agent's, the answer's or a guest's own words.
 SCOUT_LLM_BACKEND=anthropic uv run scout ask "somewhere near the water with a workspace" --json --redact
 ```
 
