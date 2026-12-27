@@ -809,11 +809,11 @@ def mentions_amenity(raw: str, name: str) -> bool:
     after neither may a guest be told that the listing does not list one.
     """
     spelled = fold_amenity(raw)
-    # Not "ac", which is in "space".
     ours = (given for given, told in _ORDINARY_BY_FOLDED_NAME.items() if told == name)
-    return any(len(given) > 2 and given in spelled for given in (fold_amenity(name), *ours)) or any(
-        group.regex.search(spelled) for group in groups_for_spelling(name)
-    )
+    # As whole words, because "ac" is in "space".
+    return any(
+        re.search(rf"\b{re.escape(given)}\b", spelled) for given in (fold_amenity(name), *ours)
+    ) or any(group.regex.search(spelled) for group in groups_for_spelling(name))
 
 
 def ordinary_amenities(listed: Iterable[str]) -> tuple[str, ...]:

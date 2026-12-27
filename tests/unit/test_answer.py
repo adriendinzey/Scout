@@ -1189,6 +1189,7 @@ def test_a_control_character_in_a_title_or_a_review_does_not_reach_the_terminal(
         ("Patio or balcony", "Terrace", (), ()),  # In the filter's group, with no name.
         # A host's own words that mention it: not told as one, and not said to be missing.
         ("Air conditioning", "Daikin split air conditioner", (), ()),
+        ("Air conditioning", "Portable AC in the bedroom", (), ()),
         ("Dryer", "Tumble dryer", (), ()),
         ("Dishwasher", "Candy dishwasher", (), ()),
         ("Patio or balcony", "Roof terrace", (), ()),
