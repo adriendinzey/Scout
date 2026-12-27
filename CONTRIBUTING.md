@@ -84,7 +84,7 @@ Scout's value is that its numbers are trustworthy. So:
 
 `BRINDLE_REF` in `docker/Dockerfile` is pinned deliberately, and Dependabot is
 configured not to touch it. Bumping it invalidates every published number, so it
-comes with an eval re-run and a README update in the same PR.
+comes with an eval re-run, and an update of the README and `docs/STATUS.md`, in the same PR.
 
 If Scout needs something Brindle cannot do, **open an issue on
 [Brindle](https://github.com/adriendinzey/Brindle/issues)** describing the gap.

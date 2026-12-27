@@ -35,9 +35,9 @@ column this repo assumes may have been renamed.
 ## 2. License and attribution
 
 Inside Airbnb data is licensed **[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)**.
-Attribution is required, and Scout carries it in three places: the README, the
-`NOTICE` file, and any UI or demo that displays results. If you add a fourth
-surface that shows listings, it needs the attribution too.
+Attribution is required, and Scout carries it in four places: the README, the
+`NOTICE` file, `docs/FIRST_RUNS.md`, and any UI or demo that displays results. If you
+add another surface that shows listings, it needs the attribution too.
 
 Inside Airbnb describes itself as a mission-driven housing-advocacy project.
 Scout is a **guest-side search demo**. It does not build features aimed at hosts
@@ -54,7 +54,7 @@ or at optimizing listings for revenue, and it should not start.
 - relevance labels, which reference listing IDs from one specific snapshot.
 
 Individual listings and short review excerpts **may** appear in answers, the
-README, and the demo recording, with attribution. The line is between
+README, `docs/`, and the demo recording, with attribution. The line is between
 *illustrating* results and *republishing* the corpus.
 
 ## 4. Personal data: dropped at load time
@@ -114,7 +114,8 @@ capitalized word is taken for a name when all of the following hold:
 - it is not part of a place name, either before a place word ("Hyde Park",
   "Stamford bridge", "King's Cross") or after a place prefix ("St Pancras");
 - it sits mid-sentence, or it starts a sentence and is followed by a word people
-  are followed by ("Natasha was", "Maria's", "Maria Lopez").
+  are followed by ("Natasha was", "Maria's", "Maria Lopez") or by another name
+  in a list ("Anna, Ben and Theo").
 
 German capitalizes every noun, so in a German review the word also needs a cue in
 front of it ("Gastgeberin Anna", "mit Anna war"). A name that is also a London
@@ -149,20 +150,39 @@ review text, which is what the scrubber sees on the way to the embedding: the
 template scrubs first and strips markup after, so a `<br/>` still ends a
 sentence, and the display path will see the same thing.
 
+The rule for a list of names was added on 2026-12-26, after a first name that opened
+one ("the kids: Anna, Ben") was seen in a review on its way to the model. The figures in
+the table are from before it. Measured on another 1% sample, 22,544 reviews:
+
+- Recall went from 96.80% to 96.89%, which is eight more of 9,168 mentions. The host is
+  rarely the one who opens a list, so recall says little about it.
+- 24 more words were removed. 19 are the first name of at least five hosts or reviewers in
+  the snapshot, and 4 are the first name of none.
+- No word was put back, there or in one review in five of the whole file (448,271).
+
+"Luckily, Natasha was home" has the same shape as a list. So the rule leaves alone 94
+words that open a sentence that way (`SENTENCE_OPENERS`), some of them read from reviews
+outside that sample.
+
 **What it misses**, which is the part that matters for privacy:
 
-- names written in lower case ("thanks maria");
+- names written in lower case ("thanks maria") or all in capitals ("MARIA"), which
+  read as acronyms;
 - names that are also months, places or everyday words at the start of a
   sentence ("June was a great host", "Victoria" after "to");
 - names in scripts without capital letters: Chinese, Korean, Arabic, Thai;
 - a host's name that starts a sentence with nothing person-shaped after it
   ("Paul. Great flat."), unless it is the last word of the review, where it
-  reads as a sign-off and is removed.
+  reads as a sign-off and is removed;
+- the first name of a list that opens a sentence, when a word, a dash or a line
+  break stands between it and the next name ("Anna Smith, Ben Jones", "Anna,
+  June and Theo", "Anna - Ben").
 
 **What it removes that it should not:** sentence-initial nouns followed by "is" or
 "and" ("Patio was", "Bedding and towels"), words in short German reviews too
-brief to be recognised as German, and businesses and places the vocabulary has
-not heard of ("Folklore", "Tooting Bec"). Each costs a word of signal in the
+brief to be recognised as German, businesses and places the vocabulary has
+not heard of ("Folklore", "Tooting Bec"), and an unfamiliar word that opens a
+sentence before a comma and a name ("Croissants, Natasha made them"). Each costs a word of signal in the
 embedding, not a privacy leak. Where the rule could favour one side, it favours
 removal. An experiment that would have cut about 110 false positives also cost
 1.4 points of recall, and it was dropped.
@@ -220,7 +240,7 @@ tries to pass it on. **The agent's closing explanation is its own words too**, a
 nothing checks them, so `--redact` leaves it out of the JSON and of the trace. It
 does the same in fixed mode, where code writes the explanation and it could not
 quote a listing, so that there is one rule to remember and to test. **One quotation is
-published on purpose:** the README has the closing words of one real run (owner's
+published on purpose:** `docs/FIRST_RUNS.md` has the closing words of one real run (owner's
 decision, 2026-12-26), checked first to name no listing
 or host, with the details of a single listing cut. That is not a rule for others: each
 would need the same. The plain trace

@@ -340,7 +340,7 @@ Notable changes to Scout. Format loosely follows
   shape for both search modes: validated arguments, results as numbers, and the
   kind of any mistake, never its text. It is tested with a scripted model, and
   has run twice on the real one. Its closing summary was partly wrong the first time
-  (README, "The first real runs").
+  (`docs/FIRST_RUNS.md`).
 - The hardcoded baseline the agent will be measured against. It searches, and while a search returns fewer than
   `SCOUT_THIN_RESULT_THRESHOLD` listings it counts what each permitted
   relaxation would match, applies the one that opens up the most, and searches
@@ -371,7 +371,7 @@ Notable changes to Scout. Format loosely follows
   project, it would have sent listing titles, ids, coordinates and the agent's words
   there unscrubbed.
 - `scout graph --mermaid`, which prints either mode's diagram from the compiled
-  graph. The README carries both, and a test fails when they go stale.
+  graph. `docs/ARCHITECTURE.md` carries both, and a test fails when they go stale.
 
 - `scripts/measure_index.py`, which measures what the Brindle index costs to search
   on the real data: cold and warm latency reported apart, the private memory each
@@ -396,6 +396,9 @@ Notable changes to Scout. Format loosely follows
 
 ### Changed
 
+- The README is short, and its details moved into `docs/STATUS.md` (what is built, and
+  the test or run behind it), `docs/FIRST_RUNS.md`, `docs/COSTS.md` and
+  `docs/GETTING_STARTED.md`.
 - "Flat", "apartment" and "house" now mean an entire place, and a room in one means a
   private room. Parse labels the kind of home a request names, and code sets the room
   type where the model left it out. Stating the rule in the prompt alone was tried
@@ -466,6 +469,11 @@ Notable changes to Scout. Format loosely follows
 
 ### Fixed
 
+- The name scrubber kept the first name of a list that opens a sentence ("Anna, Ben and
+  Theo were lovely", "the kids: Anna, Ben"). Reviews that are shown or quoted change at
+  once. Documents embedded before this change only when `scout data docs` and `scout data
+  embed` run again. Those rewrite only the listings whose text changed, and a search cannot
+  find those in between.
 - The agent's closing words contradicted its own run: it said it had loosened no
   filter when it had, and that Scout has no filter for a workspace when it does. Each
   search result now names the request's filters that search let go, the agent is told
@@ -595,6 +603,5 @@ Notable changes to Scout. Format loosely follows
 
 ### Notes
 
-Nothing is claimed as working beyond what the tests above assert. The evaluation
-section of the README is deliberately empty until it can be filled from a single
-real run.
+Nothing is claimed as working beyond what the tests above assert. The README
+says how good the results are only once a single real run can fill it in.

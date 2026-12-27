@@ -57,7 +57,7 @@ measured against. **In:** the tools, the loop and its limits, the baseline, and 
 behind `scout ask` with a trace that shows every step. On 2026-12-25 an
 over-constrained query ran once in each mode on the London index with the real model,
 and the agent denied changing a filter that it had changed. On 2026-12-26 it ran again
-and did what the exit below asks for (README, "The first real runs").
+and did what the exit below asks for (`docs/FIRST_RUNS.md`).
 *Exit: an over-constrained query shows the agent checking counts, changing its
 filters for a stated reason, and ending with results. `--mode fixed` still runs.*
 

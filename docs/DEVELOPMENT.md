@@ -70,7 +70,7 @@ docker compose exec db cat /etc/brindle-commit.txt
 
 `BRINDLE_REF` is a deliberate decision, not a chore — Dependabot is configured
 not to touch it. Changing it invalidates every published number, so it comes with
-an eval re-run and a README update. If Scout needs something Brindle cannot do,
+an eval re-run and an update of the README and `docs/STATUS.md`. If Scout needs something Brindle cannot do,
 **open an issue on Brindle** rather than working around it here; this repo never
 modifies Brindle.
 
