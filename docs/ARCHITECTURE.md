@@ -282,7 +282,7 @@ before every tool call:
 | Guest count | — | A filter set that lowers `min_accommodates` below the parsed value is **rejected** with a structured error. A place that cannot fit the group is useless however well it scores |
 | Repeated calls | — | An identical call with identical arguments is not executed twice: the cached result is returned and the repeat is noted in the trace |
 | Cost | $0.10/query | Priced from real token counts as the loop runs, not estimated |
-| Wall clock | 60 s, the last 15 of them kept for the answer | Counted from before Parse. Parsing and searching stop at 45 s, so that a search that ran out of time can still end in an answer |
+| Wall clock | 60 s, the last 20 of them kept for the answer | Counted from before Parse. Parsing and searching stop at 40 s, so that a search that ran out of time can still end in an answer |
 
 How each is counted:
 
@@ -327,8 +327,9 @@ How each is counted:
   reply in, and with under 5 seconds for it the call is not made. Settings that would
   give the answer the whole query, or under the 8.5 seconds its parts can need, are refused
   at startup. **These numbers are guesses.**
-  They come from the first twelve real runs, whose searches took 5 to 18 seconds and
-  whose answers took 5 to 12, and the evaluation has to reset them from the slowest it sees.
+  They come from the first twelve real runs, whose searches took 5 to 18 seconds, and from
+  nine answers of the kind written now, which took 7 to 11. The evaluation has to reset them
+  from the slowest it sees.
 
 What the clock does not bound:
 
@@ -513,7 +514,7 @@ and a reason with none left goes with it.
 The API has a citations feature that does the looking up itself, and it was tried first.
 In five real answers, four of twelve reasons came back citing nothing, and three had the
 cited sentences pasted onto the end. It also cannot be combined with a response schema.
-With one, evidence is a field the model has to fill, and in 13 real answers since then every
+With one, evidence is a field the model has to fill, and in 22 real answers since then every
 passage was found. **What neither can show is that the evidence supports the
 reason.** Five of the 24 reasons in the first ten whole runs held a false statement, with
 real evidence under every one. It is printed so that the reader can judge.
@@ -525,10 +526,22 @@ of the four also said that nothing mentions a kitchen, which all three listings 
 filter has kitchens, so nothing had told the model. The common amenities a listing lists are
 now among its facts, by names from a fixed list, because an amenity can be any text a host
 typed. The list names 99.7% of what London listings give. For the rest nothing is said, so
-the model is told to write that nothing mentions a thing, not that it is not there. That adds about 1,300 tokens, by estimate, to a prompt of about 5,000. The last counted one guest as
+the model is told to write that nothing mentions a thing, not that it is not there. With the longer
+instructions, that took the prompt from about 5,000 tokens to about 8,000. The last counted one guest as
 two, so a reason in which "another guest" or several are said to have written something, with too
-few reviews behind it, is dropped. A count worded some other way gets through. **None of
-this has been tried on the real model yet.**
+few reviews behind it, is dropped. A count worded some other way gets through.
+
+Asked for the same ten answers again, the model gave 27 reasons, and Claude found none false
+when it checked each against the documents. **That shows the fixes work on the requests they
+were made for, and nothing about others** ([the results side by
+side](STATUS.md#what-the-answers-have-been-like)). Two reasons still said more than their
+evidence did.
+
+**The model thinks before it writes, at `low` effort**, and may use 3,000 tokens for both.
+Turned off on the same ten, it answered in 2 to 4 seconds in place of 7 to 11 and for half
+the money. But two passages were not in the reviews, one reason was dropped for miscounting
+guests, one recommendation did not come, and one reason offered a room in somebody's home as
+the guest's own kitchen. With thinking on, none of that happened.
 
 **Everything is in English**, whatever the request is in. The prompt says so. Reviews are
 quoted in the language they were written in, and are not translated.

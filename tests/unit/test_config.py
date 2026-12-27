@@ -92,5 +92,5 @@ def test_an_answer_that_would_use_the_whole_query_is_refused(chosen: dict[str, f
 
 
 def test_the_time_to_search_is_the_query_s_less_the_answer_s() -> None:
-    settings = Settings(_env_file=None, query_timeout_s=60.0, answer_timeout_s=15.0)
-    assert settings.search_timeout_s == 45.0
+    settings = Settings(_env_file=None, query_timeout_s=60.0, answer_timeout_s=20.0)
+    assert settings.search_timeout_s == 40.0

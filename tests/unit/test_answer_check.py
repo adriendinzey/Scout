@@ -16,7 +16,6 @@ from pydantic import SecretStr
 from scripts import answer_check
 from scripts.answer_check import (
     ROOT,
-    WAYS,
     Ask,
     CheckError,
     Purse,
@@ -31,10 +30,10 @@ from scripts.answer_check import (
     paid_sender,
 )
 
-from scout.graph.answer import WRITING, build_request
+from scout.graph.answer import build_request
 from scout.graph.parse import ParseResult
 from scout.graph.state import Services
-from scout.llm.anthropic_backend import AnthropicBackend, to_create_params
+from scout.llm.anthropic_backend import AnthropicBackend
 from scout.llm.fake_backend import FakeBackend
 from scout.llm.pricing import Usage, cost_usd
 from scout.retrieval.filters import Filters
@@ -191,42 +190,14 @@ def test_a_reply_cut_short_is_kept_with_the_answer_the_guest_would_get(
     assert "1 reasons kept, thrown away: none. 1 pieces of evidence" in printed
 
 
-@pytest.mark.parametrize(
-    ("way", "sent"),
-    [
-        ("off", {"thinking": {"type": "disabled"}, "max_tokens": 1_600}),
-        ("low", {"max_tokens": 3_000}),
-        (None, {"max_tokens": WRITING.max_tokens}),
-    ],
-)
-def test_a_batch_can_be_written_another_way(
-    way: str | None, sent: dict[str, Any], tmp_path: Path
-) -> None:
-    """The same documents and question each time. Only the thinking and its room differ."""
-    client = StubClient(answered(QUIET))
-    paid = sender(client, Purse(max_calls=1, max_usd=1.0))
-
-    assert check([ASK], services(), tmp_path, paid, WAYS.get(way or "", WRITING))
-
-    (params,) = client.sent
-    assert {name: params.get(name) for name in sent} == sent
-    assert ("thinking" in params) is ("thinking" in sent)
-    assert params["output_config"]["effort"] == "low"
-    usual = to_create_params(build_request_for_the_ask())
-    for same in ("model", "messages", "system"):
-        assert params[same] == usual[same]
-
-
 def test_the_limits_hold_over_a_batch_of_twenty(tmp_path: Path) -> None:
     """Each call is checked against what all those before it cost."""
-    way = WAYS["low"]
-    brief = answer_check.brief_for(ASK, services())
-    worst = most_it_could_cost(build_request(brief, model=SETTINGS.model_answer, writing=way))
+    worst = most_it_could_cost(build_request_for_the_ask())
 
     def made(calls: int, usd: float) -> int:
         client, out = StubClient(answered(QUIET)), tmp_path / f"{calls} {usd}"
         out.mkdir()
-        check([ASK] * 25, services(25), out, sender(client, Purse(calls, usd)), way)
+        check([ASK] * 25, services(25), out, sender(client, Purse(calls, usd)))
         return len(client.sent)
 
     assert made(20, 1.0) == 20

@@ -285,8 +285,7 @@ That calls nothing. It runs the searches, writes the exact request each answer w
 and says what sending it would cost. With `SCOUT_LLM_BACKEND=anthropic` and `--send` it
 makes one call for each request, up to `--max-calls` (5) and `--max-usd` (0.02), both
 checked before every call. It takes files that `scout ask --json` printed. Nothing is
-parsed again, and their searches are run again. `--thinking off` and `--thinking low` write a
-batch's answers another way, to compare on the same runs. **Never give it a run of an eval query.**
+parsed again, and their searches are run again. **Never give it a run of an eval query.**
 That set is not for tuning, and four of its queries were used for it once
 ([EVALUATION.md](EVALUATION.md) § 2).
 

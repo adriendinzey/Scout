@@ -5,7 +5,6 @@ from __future__ import annotations
 import pytest
 
 from scout.llm.backend import (
-    Effort,
     LlmApiError,
     LlmBackend,
     LlmEmptyResponseError,
@@ -350,24 +349,6 @@ def test_an_effort_level_for_a_model_not_listed_is_refused_as_the_real_backend_d
     assert backend.pending == 1
     # Unsent, as the real backend leaves it, so call counts agree between the two.
     assert backend.calls == []
-
-
-@pytest.mark.parametrize("effort", ["xhigh", "max"])
-def test_thinking_cannot_be_off_at_an_effort_the_api_refuses_it_at(effort: Effort) -> None:
-    def ask(level: Effort) -> LlmRequest:
-        return LlmRequest(
-            model="claude-haiku-5-5",
-            system="s",
-            messages=(Message.user("q"),),
-            effort=level,
-            thinking=False,
-        )
-
-    backend = FakeBackend([text_turn("yes")])
-    with pytest.raises(LlmApiError, match="thinking cannot be off") as caught:
-        backend.complete(ask(effort))
-    assert not caught.value.retryable
-    assert backend.complete(ask("high")).text == "yes"
 
 
 def test_an_effort_level_for_a_model_that_takes_one_is_answered() -> None:

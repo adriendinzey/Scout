@@ -110,26 +110,16 @@ WHOLE_PLACES_CONSIDERED: Final = 3
 #: The room type of a place the guest has to themselves, as the source data spells it.
 WHOLE_PLACE: Final = ROOM_TYPE_OF_HOME["flat_or_house"]
 
+#: Tried against thinking turned off, on the same ten runs. Without it answers came three
+#: times as fast at half the cost, and only then were evidence and a reason thrown away.
+#: `low` does not hold the thinking down much: it is most of the reply.
+ANSWER_EFFORT: Final[Effort] = "low"
 
-@dataclass(frozen=True, slots=True)
-class Writing:
-    """How much the model may think before it replies, and the room for both."""
-
-    thinking: bool
-    effort: Effort
-    #: The ceiling on the reply, thinking included.
-    max_tokens: int
-
-
-#: How the answer is written: one way, for every query. The room is about the most there is
-#: time for. The slowest real answers came at 190 tokens a second, and the call may have as
-#: little as 11.5 seconds (`scout.graph.limits`). A larger ceiling could be cut off by the
-#: clock, which also loses what the reply cost.
-#:
-#: Too little for `low`, which does not hold the thinking down as was hoped: of nine real
-#: answers one was cut off at 2,200 tokens and another used 2,179. Turning thinking off, or
-#: giving it more time and room, is to be decided by trying both.
-WRITING: Final = Writing(thinking=True, effort="low", max_tokens=2150)
+#: The ceiling on the reply, thinking included. Nine real answers used 1,555 to 2,713, where
+#: 2,200 had cut one off. The slowest yet came at 190 tokens a second, so a full one takes
+#: 15.8 of the 16.5 seconds the call is sure to have (`scout.graph.limits`). A larger ceiling
+#: could be cut off by the clock, which also loses what the reply cost.
+ANSWER_MAX_TOKENS: Final = 3000
 
 
 # --- Which listings are considered, and which may come first -----------------------
@@ -313,12 +303,8 @@ def _count(number: float, noun: str) -> str:
     return f"{number:g} {noun}{'' if number == 1 else 's'}"
 
 
-def build_request(brief: Brief, *, model: str, writing: Writing = WRITING) -> LlmRequest:
-    """The one call an answer makes. Everything about the query is in the user turn.
-
-    ``writing`` is for trying another way on the same request, as
-    `scripts/answer_check.py` does. A run has one.
-    """
+def build_request(brief: Brief, *, model: str) -> LlmRequest:
+    """The one call an answer makes. Everything about the query is in the user turn."""
     listings = brief.listings
     meeting = [n for n, listing in enumerate(listings, start=1) if listing.meets_request]
     question = request_message(
@@ -336,9 +322,8 @@ def build_request(brief: Brief, *, model: str, writing: Writing = WRITING) -> Ll
         system=SYSTEM_PROMPT,
         messages=(Message.user("\n\n".join([*documents, question])),),
         response_schema=response_schema(),
-        max_tokens=writing.max_tokens,
-        effort=writing.effort if takes_effort(model) else None,
-        thinking=writing.thinking,
+        max_tokens=ANSWER_MAX_TOKENS,
+        effort=ANSWER_EFFORT if takes_effort(model) else None,
     )
 
 

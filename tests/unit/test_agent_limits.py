@@ -104,27 +104,27 @@ def test_only_a_statement_cancelled_at_the_end_is_the_clock(
 
 # --- The answer's own clock ----------------------------------------------------------
 
-#: A minute for the query and the last fifteen seconds of it for the answer.
+#: A minute for the query and the last twenty seconds of it for the answer.
 SHIPPED = Settings(  # type: ignore[call-arg]
-    _env_file=None, query_timeout_s=60.0, answer_timeout_s=15.0
+    _env_file=None, query_timeout_s=60.0, answer_timeout_s=20.0
 )
 
 
 @pytest.mark.parametrize(
     ("elapsed_s", "deadline_s"),
-    [(9.7, 24.7), (45.0, 60.0), (46.4, 60.0), (61.0, 60.0)],
+    [(9.7, 29.7), (40.0, 60.0), (41.4, 60.0), (61.0, 60.0)],
     ids=["a quick search", "one that used its time", "one that ran a little over", "far over"],
 )
-def test_an_answer_has_fifteen_seconds_or_what_is_left_of_the_query(
+def test_an_answer_has_twenty_seconds_or_what_is_left_of_the_query(
     elapsed_s: float, deadline_s: float
 ) -> None:
-    """Fifteen even when more is left, so a call that hangs does not take the rest."""
+    """Twenty even when more is left, so a call that hangs does not take the rest."""
     assert answer_deadline_s(elapsed_s, SHIPPED) == pytest.approx(deadline_s)
 
 
 @pytest.mark.parametrize(
     ("remaining_s", "allowed_s"),
-    [(15.0, 14.5), (12.0, 11.5), (5.5, 5.0), (5.4, None), (0.0, None), (-3.0, None)],
+    [(20.0, 19.5), (17.0, 16.5), (5.5, 5.0), (5.4, None), (0.0, None), (-3.0, None)],
 )
 def test_the_model_is_given_what_is_left_or_not_asked(
     remaining_s: float, allowed_s: float | None
@@ -135,7 +135,7 @@ def test_the_model_is_given_what_is_left_or_not_asked(
 
 def test_the_answer_s_worst_case_leaves_its_model_call_time_to_be_answered() -> None:
     left_s = SHIPPED.answer_timeout_s - ANSWER_READS_S
-    assert answer_call_s(left_s) == 11.5
+    assert answer_call_s(left_s) == 16.5
 
 
 def test_a_setting_that_could_never_leave_the_model_time_is_refused() -> None:
@@ -157,16 +157,16 @@ class FrozenContext(RunContext):
 
 
 def test_a_run_s_two_clocks_are_told_apart(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The search's has run out at 45 seconds. The answer's starts there, and has 15."""
+    """The search's has run out at 40 seconds. The answer's starts there, and has 20."""
     services = Services(
         settings=SHIPPED, backend=FakeBackend(), grounding=VOCABULARY, retriever=FakeListings()
     )
     context = FrozenContext(services=services, usage=UsageAccumulator())
-    monkeypatch.setattr(FrozenContext, "now_s", 45.0)
+    monkeypatch.setattr(FrozenContext, "now_s", 40.0)
     assert context.search_remaining_s() == 0.0
 
     left = context.answer_clock()
-    assert left() == 15.0
+    assert left() == 20.0
     monkeypatch.setattr(FrozenContext, "now_s", 52.0)
     assert left() == 8.0, "it counts down from when it was started"
 

@@ -215,7 +215,7 @@ def test_a_call_that_never_came_back_is_counted_as_the_most_it_could_cost(
     """The run itself still ended, so the next one is asked."""
     asked = batch(tmp_path, failing(on, failure))
     if on == "agent":
-        asked = replace(asked, settings=SEND.model_copy(update={"query_timeout_s": 15.5}))
+        asked = replace(asked, settings=SEND.model_copy(update={"query_timeout_s": 20.5}))
     assert ask_each(asked, QUERIES[:2])
     assert asked.purse.spent_usd == pytest.approx(2 * (cost_of(tmp_path) + WORST_CALL))
     assert " at most" in capsys.readouterr().out
@@ -226,7 +226,7 @@ def test_a_run_that_lost_the_agent_s_call_and_the_answer_s_counts_both(tmp_path:
 
     asked = replace(
         batch(tmp_path, searched_then(lost)),
-        settings=SEND.model_copy(update={"query_timeout_s": 15.5}),
+        settings=SEND.model_copy(update={"query_timeout_s": 20.5}),
     )
     assert ask_each(asked, QUERIES[:1])
     assert asked.purse.spent_usd == pytest.approx(cost_of(tmp_path) + 2 * WORST_CALL)

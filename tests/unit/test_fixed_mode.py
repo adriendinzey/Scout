@@ -101,7 +101,7 @@ def settings(**overrides: Any) -> Settings:
 
 def time_to_search(seconds: float, **overrides: Any) -> Settings:
     """Settings that stop the searching ``seconds`` in, with time after it for an answer."""
-    return settings(query_timeout_s=seconds + 15.0, answer_timeout_s=15.0, **overrides)
+    return settings(query_timeout_s=seconds + 20.0, answer_timeout_s=20.0, **overrides)
 
 
 @dataclass
@@ -636,7 +636,7 @@ def test_the_time_parse_took_is_on_the_same_clock(
 
 
 def test_a_run_with_no_time_to_search_ends_with_nothing_met() -> None:
-    final = run(Filters(max_price=100), Corpus(nothing), parse_s=45.0)
+    final = run(Filters(max_price=100), Corpus(nothing), parse_s=40.0)
 
     assert final["candidates"] == ()
     assert final["attempts"] == []
@@ -658,7 +658,7 @@ def test_every_call_is_held_to_the_time_the_query_has_left() -> None:
 FIRST_SEARCH, A_COUNT, SECOND_SEARCH = 1, 3, 4
 
 
-@pytest.mark.parametrize("at", [45.2, 43.1], ids=["on time", "early, by a clock jump"])
+@pytest.mark.parametrize("at", [40.2, 38.1], ids=["on time", "early, by a clock jump"])
 @pytest.mark.parametrize(
     ("call", "found", "recorded"), [(FIRST_SEARCH, 0, 0), (A_COUNT, 1, 2), (SECOND_SEARCH, 1, 3)]
 )
@@ -679,7 +679,7 @@ def test_a_call_the_clock_cut_off_ends_the_run_with_what_came_before(
     assert SEMANTIC_QUERY not in caplog.text
 
 
-@pytest.mark.parametrize("at", [0.5, 42.9])
+@pytest.mark.parametrize("at", [0.5, 37.9])
 @pytest.mark.parametrize("call", [FIRST_SEARCH, A_COUNT, SECOND_SEARCH])
 def test_a_statement_cancelled_with_time_to_spare_is_a_failure(call: int, at: float) -> None:
     """An operator cancelled it. Called a timeout, that would hide it."""
@@ -695,7 +695,7 @@ def test_a_database_that_fails_as_time_runs_out_is_still_a_failure() -> None:
     listings = FakeListings(search_error=RetrievalError("the database is down"))
 
     with pytest.raises(RetrievalError, match="the database is down"):
-        run(Filters(max_price=100), listings, parse_s=44.9)
+        run(Filters(max_price=100), listings, parse_s=39.9)
 
 
 def test_no_relax_searches_exactly_once() -> None:

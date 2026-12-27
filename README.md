@@ -10,11 +10,11 @@ Scout turns a request into filters, then lets Claude choose its own next step ov
 
 Python 3.12 · LangGraph · Claude · PostgreSQL · vector search with [Brindle](https://github.com/adriendinzey/Brindle) and pgvector
 
-> **Where it stands, 26 December 2026.** The agent runs end to end on real data and finishes with a written answer. **How good its results and answers are has not been measured:** in ten runs on the real model, 5 of 24 reasons held a false statement, and the fixes are untried. Built with AI assistance (Claude Code). [Everything that works, and the test or run behind it](docs/STATUS.md).
+> **Where it stands, 26 December 2026.** The agent runs end to end on real data and finishes with a written answer. **How good its results and answers are has not been measured:** 5 of its first 24 real reasons held a false statement. After fixes, the same ten requests gave 27 with none Claude could find; new requests are untried. Built with AI assistance (Claude Code). [Everything that works, and the test or run behind it](docs/STATUS.md).
 
 ## What a run looks like
 
-A real run from before the answer was added, shortened. Among the lines cut are the notes on each search, the agent's closing words, the 6.5 s of startup and the listings. This repository holds no listing data.
+A real run from before answers were added, shortened: the search notes, the agent's closing words, the 6.5 s of startup and the listings are among what is cut. This repository holds no listing data.
 
 ```
 Query:       3-bed in Hackney under £60 a night, 5-star, good for working remotely
@@ -66,7 +66,7 @@ A limit that lives only in the prompt is a suggestion. Each of these has a test 
 |---|---|
 | 10 tool calls and 4 searches | The first call past either one ends the search |
 | $0.10 a query | Priced from the tokens the API reports, and checked before every model turn and tool call. The turn that crosses it is still paid for |
-| 60 seconds | 45 to search and 15 to answer. No step starts after its time, though one under way can finish late |
+| 60 seconds | 40 to search and 20 to answer. A step already under way can finish late |
 | Group size | A search for fewer guests than you asked for is refused |
 | Repeats | The same call twice returns the first result |
 
@@ -91,9 +91,10 @@ All but the last row are recorded runs on one machine, on the London snapshot of
 |---|---|
 | Loaded and searchable | 92,633 listings, with 291,004 reviews to read |
 | Index search, connection already warm | 4.3 ms median, 10.6 ms p95 (200 searches) |
-| Index search, first on a connection | 156 ms median, 210 ms p95 (40 searches). This is the index alone: in the first three real runs the first search took 317 to 869 ms in all |
-| One agent query, answer included | $0.0027 on average, $0.0041 at most, in 10 to 26 s (ten runs) |
-| One `--mode fixed` search, without an answer | $0.0002 in 2 s (one run, with its prompt already cached) |
+| Index search, first on a connection | 156 ms median, 210 ms p95 (40 searches). The index alone: in three real runs the first search took 317 to 869 ms in all |
+| One agent query | $0.0027 on average, in 10 to 26 s (the first ten runs) |
+| The answer alone, since | $0.0017 on average, in 7 to 11 s (nine calls) |
+| One `--mode fixed` search, without an answer | $0.0002 in 2 s (one run, prompt cached) |
 | Startup before any query | 5 to 7 s, to load the embedding model |
 | Turning requests into filters | Every filter right on all 21 recorded requests, in the fifth recording. The prompt was not corrected on 8 of them. Two miss on the words to rank by. They use a small made-up vocabulary, not London's |
 
@@ -119,7 +120,7 @@ uv run scout data index          # About 6 minutes
 SCOUT_LLM_BACKEND=anthropic uv run scout ask "quiet place near the water for two, under £200, good for working remotely"
 ```
 
-Add `--mode fixed` for the hardcoded rules, `--json` for output a program can read, or `--redact` before posting a run in public.
+Add `--mode fixed` for the hardcoded rules, `--json` for output programs can read, or `--redact` before posting a run.
 
 [Every step explained](docs/GETTING_STARTED.md) · [What it costs, in detail](docs/COSTS.md) · [Developing Scout](docs/DEVELOPMENT.md)
 
@@ -130,9 +131,9 @@ Add `--mode fixed` for the hardcoded rules, `--json` for output a program can re
 - **Search inside reviews.** A few recent review excerpts shape how a listing ranks, but the search is over listings. Something only one guest mentioned may be missed.
 - **Include listings with gaps.** A new listing with no rating is left out when you ask for a rating. The run says when a filter did this.
 - **Remove every name.** Names in lower case, and in scripts without capital letters, get through. A host's name in their own listing title is shown as written.
-- **Speak for other cities.** It has one city and one snapshot. Another snapshot will give different numbers.
+- **Speak for other cities.** It has one city and one snapshot, and another would give different numbers.
 
-[All the known limits, in more detail](docs/STATUS.md#limitations).
+[All the known limits](docs/STATUS.md#limitations).
 
 ## Why it exists
 

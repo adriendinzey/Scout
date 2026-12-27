@@ -13,11 +13,6 @@ would send, writes it down, and says what sending it would cost.
 A request comes from a run that `scout ask --json` saved. It is not parsed again and its
 searches are run again, so each costs one call, and what is found is the same every time.
 
-**`--thinking` tries another way of writing the answer** for the whole batch, `low` or
-`off`, each with room of its own (`WAYS`). Without it the answer is written as a run writes
-it. Give two batches the same runs to compare them. A run itself has one way, `WRITING` in
-`src/scout/graph/answer.py`, and once one of these is chosen it goes there.
-
 **It takes nothing from the eval set**, which is not for tuning, and this is a tool for
 tuning: what it shows is what the prompt gets changed for. docs/EVALUATION.md § 2 says
 what happened when it did.
@@ -53,11 +48,9 @@ import psycopg
 
 from scout.config import Settings, get_settings
 from scout.graph.answer import (
-    WRITING,
     Brief,
     Passage,
     Reply,
-    Writing,
     answer_from,
     build_request,
     check_evidence,
@@ -96,16 +89,8 @@ FEWEST_BYTES_PER_TOKEN = 2
 #: figure, only that it raises the input "slightly".
 MOST_ADDED_TOKENS = 2_000
 
-#: The ways to try. The room is for the longest reply each could need, and not for the time
-#: a run has now: 981 to 2,200 tokens were used at `low`, one reply being cut off, and what
-#: is shown of three recommendations is 400 to 700 of them.
-WAYS = {
-    "low": Writing(thinking=True, effort="low", max_tokens=3_000),
-    "off": Writing(thinking=False, effort="low", max_tokens=1_600),
-}
-
-#: The mean of nine real answers at `low`, and a guess at a full reply without thinking.
-LIKELY_OUTPUT_TOKENS = {True: 1_800, False: 700}
+#: The mean of nine real answers, thinking included.
+LIKELY_OUTPUT_TOKENS = 2_050
 
 
 class CheckError(RuntimeError):
@@ -201,8 +186,7 @@ def prompt_bytes(request: LlmRequest) -> int:
 
 def likely_cost(request: LlmRequest) -> float:
     prompt = prompt_bytes(request) // LIKELY_BYTES_PER_TOKEN
-    likely = Usage(input_tokens=prompt, output_tokens=LIKELY_OUTPUT_TOKENS[request.thinking])
-    return cost_usd(request.model, likely)
+    return cost_usd(request.model, Usage(input_tokens=prompt, output_tokens=LIKELY_OUTPUT_TOKENS))
 
 
 def most_it_could_cost(request: LlmRequest) -> float:
@@ -267,13 +251,7 @@ class Sender:
     recorder: Recorder | None = None
 
 
-def check(
-    asks: Iterable[Ask],
-    services: Services,
-    out: Path,
-    sender: Sender | None,
-    writing: Writing = WRITING,
-) -> bool:
+def check(asks: Iterable[Ask], services: Services, out: Path, sender: Sender | None) -> bool:
     """Ask each request once, or with no ``sender`` only write down what would be sent.
 
     Returns whether every request was dealt with. ``False`` means a limit or a failed
@@ -284,7 +262,7 @@ def check(
         if not brief.considered:
             say(f"{number} {ask.name}: nothing was found, so an answer would make no call")
             continue
-        request = build_request(brief, model=services.settings.model_answer, writing=writing)
+        request = build_request(brief, model=services.settings.model_answer)
         reviews = sum(len(evidence.reviews) for evidence in brief.considered)
         say(
             f"{number} {ask.name}: {len(brief.considered)} listings of {len(brief.found)} found, "
@@ -450,9 +428,6 @@ def paid_sender(settings: Settings, purse: Purse) -> Sender:
 def main(arguments: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("runs", nargs="+", type=Path, help="runs `scout ask --json` printed")
-    parser.add_argument(
-        "--thinking", choices=sorted(WAYS), help="how to write the answers (as a run does)"
-    )
     parser.add_argument("--send", action="store_true", help="make the calls. This spends money")
     parser.add_argument("--max-calls", type=int, default=5, help="the most calls to make (5)")
     parser.add_argument("--max-usd", type=float, default=0.02, help="the most to spend (0.02)")
@@ -466,15 +441,10 @@ def main(arguments: Sequence[str] | None = None) -> int:
         rate_for(settings.model_answer)
         sender = paid_sender(settings, purse) if chosen.send else None
         out = folder_for(chosen.out)
-        writing = WAYS.get(chosen.thinking, WRITING)
         say(f"writing to {out}")
-        say(
-            f"thinking {f'at {writing.effort}' if writing.thinking else 'off'}, "
-            f"room for {writing.max_tokens:,} tokens"
-        )
         with open_services(settings, FakeBackend()) as services:
             asks = [from_saved_run(path, services.grounding) for path in chosen.runs]
-            done = check(asks, services, out, sender, writing)
+            done = check(asks, services, out, sender)
     except (RuntimeError, UnknownModelError, psycopg.Error, OSError) as exc:
         # Each error Scout raises for a database, an index or a model that is not there
         # is one of these. Anything else is a bug, and shows its traceback.

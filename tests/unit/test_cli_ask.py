@@ -453,7 +453,7 @@ def test_a_limit_under_a_cent_is_not_shown_as_nothing(monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(cli, "_check_database", lambda settings: True)
     assert (
-        "4 searches, $0.004, 60s, the last 15s of it kept"
+        "4 searches, $0.004, 60s, the last 20s of it kept"
         in runner.invoke(cli.app, ["doctor"]).stdout
     )
 

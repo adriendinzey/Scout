@@ -84,9 +84,10 @@ class Settings(BaseSettings):
     max_query_cost_usd: float = Field(default=0.10, gt=0)
     query_timeout_s: float = Field(default=60.0, gt=0)
     # The most the answer may take, and what the searching leaves it: parsing and
-    # searching stop this long before the query's time is up. A guess until the
-    # evaluation has measured real answers.
-    answer_timeout_s: float = Field(default=15.0, gt=0)
+    # searching stop this long before the query's time is up. Room for the longest
+    # reply the answer is allowed. The longest of the first twelve real searches took 18
+    # of the 40 seconds that leaves. The evaluation has to set both again.
+    answer_timeout_s: float = Field(default=20.0, gt=0)
 
     # --- Fixed mode --------------------------------------------------------
     # The hardcoded baseline the agent is compared against: search, and if fewer

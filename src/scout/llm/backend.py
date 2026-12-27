@@ -337,9 +337,6 @@ class LlmRequest:
     # `None` sends no effort at all, so the model runs at its own default and a
     # model without effort levels is not sent a field it would reject.
     effort: Effort | None = None
-    # `False` turns thinking off, on a model that would think by itself. Sent only
-    # then. An effort level above `high` cannot go with it.
-    thinking: bool = True
     # About the longest the whole call may take, retries and the waits between
     # them included; `None` leaves it to the client's own ceiling. Not part of
     # what the model is sent, so it may change from one turn to the next without
@@ -442,9 +439,7 @@ class LlmBackend(Protocol):
 
 
 def check_effort(request: LlmRequest) -> None:
-    """Refuse, before the call, an effort level the API would answer with a 400.
-
-    One for a model not listed as taking any, or one too high for thinking to be off.
+    """Refuse, before the call, an effort level for a model not listed as taking one.
 
     Shared by both backends, so the boundary enforces :data:`EFFORT_MODELS`
     rather than trusting each node to have asked :func:`takes_effort`. The API
@@ -455,11 +450,6 @@ def check_effort(request: LlmRequest) -> None:
         raise LlmApiError(
             f"{request.model} is not listed as taking an effort level, and the request "
             f"set {request.effort!r}; send none, or add the model to EFFORT_MODELS",
-            retryable=False,
-        )
-    if not request.thinking and request.effort in ("xhigh", "max"):
-        raise LlmApiError(
-            f"thinking cannot be off at effort {request.effort!r}; the API refuses it above 'high'",
             retryable=False,
         )
 

@@ -184,13 +184,13 @@ def test_nothing_found_asks_nobody_and_reads_nothing(clock: Clock) -> None:
 
 @pytest.mark.parametrize(
     ("elapsed_s", "given_s"),
-    [(10.0, 14.5), (45.0, 14.5), (47.0, 12.5), (54.5, 5.0)],
+    [(10.0, 19.5), (40.0, 19.5), (42.0, 17.5), (54.5, 5.0)],
     ids=["a quick search", "one that used all its time", "one that ran over", "barely time"],
 )
 def test_the_model_is_given_what_is_left_of_the_answer_s_time(
     clock: Clock, elapsed_s: float, given_s: float
 ) -> None:
-    """The search's clock has run out by 45 seconds. The answer's starts there."""
+    """The search's clock has run out by 40 seconds. The answer's starts there."""
     backend = FakeBackend([answer_turn()])
 
     update = answer(clock, backend, elapsed_s=elapsed_s)
@@ -202,7 +202,7 @@ def test_the_model_is_given_what_is_left_of_the_answer_s_time(
 def test_the_reads_come_out_of_the_time_the_model_gets(clock: Clock) -> None:
     backend = FakeBackend([answer_turn()])
     answer(clock, backend, Slow(clock, rank_s=0.9, read_s=0.25))
-    assert [request.timeout_s for request in backend.calls] == [pytest.approx(11.6)]
+    assert [request.timeout_s for request in backend.calls] == [pytest.approx(16.6)]
 
 
 def test_the_model_is_not_asked_with_too_little_time_for_a_reply(clock: Clock) -> None:
@@ -217,7 +217,7 @@ def test_the_model_is_not_asked_with_too_little_time_for_a_reply(clock: Clock) -
 
 
 @pytest.mark.parametrize(
-    ("elapsed_s", "left_s"), [(45.0, 3.0), (58.0, 2.0)], ids=["three seconds", "all that is left"]
+    ("elapsed_s", "left_s"), [(40.0, 3.0), (58.0, 2.0)], ids=["three seconds", "all that is left"]
 )
 def test_ranking_and_the_reviews_share_one_short_limit(
     clock: Clock, elapsed_s: float, left_s: float

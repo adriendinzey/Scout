@@ -16,13 +16,13 @@ from typing import Any
 
 import pytest
 
+from scout.config import Settings
 from scout.data.amenities import ordinary_amenity
 from scout.graph.answer import (
+    ANSWER_MAX_TOKENS,
     CONSIDERED,
     RECOMMENDED,
-    WRITING,
     Brief,
-    Writing,
     answer_from,
     answer_without_reasons,
     budget_figures,
@@ -376,25 +376,16 @@ def test_everything_about_the_query_is_after_the_cached_prefix() -> None:
 
     assert one.system == other.system == SYSTEM_PROMPT
     assert one.response_schema == other.response_schema == response_schema()
-    assert (one.thinking, one.effort, one.max_tokens) == (True, "low", WRITING.max_tokens)
+    assert (one.effort, one.max_tokens) == ("low", ANSWER_MAX_TOKENS)
     assert build_request(THREE, model="claude-haiku-4-5").effort is None
-
-
-def test_another_way_of_writing_changes_that_and_nothing_else() -> None:
-    tried = build_request(
-        THREE, model=MODEL, writing=Writing(thinking=False, effort="medium", max_tokens=900)
-    )
-    assert (tried.thinking, tried.effort, tried.max_tokens) == (False, "medium", 900)
-    as_usual = replace(tried, thinking=True, effort="low", max_tokens=WRITING.max_tokens)
-    assert as_usual == build_request(THREE, model=MODEL)
 
 
 def test_a_reply_that_uses_all_its_room_still_fits_the_time_it_may_have() -> None:
     """At the slowest speed seen. Cut off by the clock, a reply is lost and so is its cost."""
     slowest_tokens_a_second = 190
-    least_s = answer_call_s(15.0 - ANSWER_READS_S)
+    least_s = answer_call_s(Settings.model_fields["answer_timeout_s"].default - ANSWER_READS_S)
     assert least_s is not None
-    assert WRITING.max_tokens / slowest_tokens_a_second <= least_s
+    assert ANSWER_MAX_TOKENS / slowest_tokens_a_second <= least_s
 
 
 # --- What the model is asked to return ----------------------------------------------------

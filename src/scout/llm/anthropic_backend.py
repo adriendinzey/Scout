@@ -250,8 +250,6 @@ def to_create_params(request: LlmRequest) -> MessageCreateParamsNonStreaming:
     output_config = to_output_config(request.response_schema, effort=request.effort)
     if output_config is not None:
         params["output_config"] = output_config
-    if not request.thinking:
-        params["thinking"] = {"type": "disabled"}
     return params
 
 

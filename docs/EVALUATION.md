@@ -286,7 +286,7 @@ variants, repeated whenever something changes. Three things keep that affordable
    prompt. That pays only where a prefix clears the model's minimum cacheable
    length, 512 tokens on `claude-haiku-5-5`. Parse's prefix was 4,934 tokens on London
    on 2026-12-26. It caches: on 2026-12-03, when it was 3,790, the last four of five
-   searches in a row read all of it back. The agent's does too. In both of its real runs, every turn after the
+   searches in a row read all of it back. The agent's does too. In its first two real runs, every turn after the
    first read the whole prefix from the cache, 6,395 tokens in one and 6,661 in the other.
 3. **A recorded run set** — reported figures come from a saved run, so writing up
    results does not mean paying to re-run.

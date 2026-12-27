@@ -62,9 +62,8 @@ from scout.llm.usage import UsageAccumulator
 
 REQUESTS = Path(__file__).with_suffix(".txt")
 
-#: The mean of the first ten was $0.0027 and the dearest $0.0041. The answer has been sent
-#: more since.
-LIKELY_RUN_USD = 0.003
+#: The first ten came to $0.0016 on average before their answers, and an answer now to $0.0017.
+LIKELY_RUN_USD = 0.0033
 
 #: Nearly twice the longest prompt of the first twelve real runs, which was 10,674 tokens.
 LONGEST_PROMPT_TOKENS = 20_000
