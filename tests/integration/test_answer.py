@@ -7,6 +7,7 @@ for a few of them here, because it has none.
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Iterator
 from datetime import date
 from pathlib import Path
@@ -20,17 +21,20 @@ from scout.graph.answer import CONSIDERED, WHOLE_PLACE, build_request
 from scout.graph.build import open_services, run_query
 from scout.graph.state import RunResult, Services
 from scout.graph.trace import LookupNames, run_to_json
-from scout.llm.backend import TextBlock
-from scout.llm.fake_backend import FakeBackend, json_turn
+from scout.llm.backend import LlmRequest, TextBlock
+from scout.llm.fake_backend import FakeBackend, FakeTurn, json_turn, tool_use_turn
 from tests.integration.graph_corpus import (
     WORKSPACE,
     Connection,
+    asks_for_an_answer,
     corpus,
     graph_settings,
     in_schema,
     lookup_ids,
     outbound_connections,
     stand_in_encoder,
+    the_answer,
+    the_model,
 )
 
 #: Fixtures, named here because pytest finds them by name rather than by use.
@@ -67,7 +71,7 @@ def reviewed(corpus: Connection) -> Connection:
 @pytest.fixture
 def services(reviewed: Connection) -> Iterator[Services]:
     settings = graph_settings(mode="fixed", max_relaxations=0)
-    with open_services(settings, FakeBackend([json_turn(ASKED)])) as opened:
+    with open_services(settings, FakeBackend(router=the_model(ASKED))) as opened:
         yield opened
 
 
@@ -129,3 +133,51 @@ def test_a_dry_run_of_the_check_sends_nothing(
 
     (page,) = tmp_path.glob("01-*.txt")
     assert "Not sent: a dry run." in page.read_text(encoding="utf-8")
+
+
+def test_a_run_ends_in_an_answer_from_what_it_found(run: RunResult) -> None:
+    answer, times = run.answer, run.answer_times
+
+    assert answer.no_reasons is None
+    assert answer.evidence_dropped == answer.dropped == ()
+    assert len(answer.recommendations) == 2
+    found = {candidate.id for candidate in run.candidates}
+    for item in answer.recommendations:
+        listing = item.listing.candidate
+        assert listing.id in found
+        assert item.listing.meets_request
+        assert listing.price_gbp is not None and listing.price_gbp <= 90
+        assert item.has_reviews
+        # What the listing's own row says, whether or not the reason mentions it.
+        assert (WORKSPACE in item.listed) is (listing.id % 12 == 1)
+        assert (WORKSPACE in item.not_listed) is not (WORKSPACE in item.listed)
+    assert answer.opening[0] == "I searched up to £90 a night."
+    assert times.write_ms is not None
+    assert 0 < times.rank_ms + times.reviews_ms < 3000
+
+
+def test_a_search_that_ran_out_of_time_still_ends_in_an_answer(reviewed: Connection) -> None:
+    """The search has one second, and the agent's second turn takes longer than that.
+
+    Held to the search's clock, ranking would have a millisecond and the run would fail.
+    """
+
+    def slow_agent(request: LlmRequest) -> FakeTurn:
+        if asks_for_an_answer(request):
+            return the_answer(request)
+        if request.response_schema is not None:
+            return json_turn(ASKED)
+        if len(request.messages) > 1:
+            time.sleep(1.2)
+        search = {"neighbourhoods": ["Northside"], "semantic_query": "desk"}
+        return tool_use_turn("search_listings", {**search, "limit": len(request.messages)})
+
+    settings = graph_settings(query_timeout_s=16.0, answer_timeout_s=15.0)
+    with open_services(settings, FakeBackend(router=slow_agent)) as opened:
+        result = run_query("somewhere in Northside to work from, under £90 a night", opened)
+
+    assert result.stop_reason == "timeout"
+    assert result.candidates
+    assert result.answer.no_reasons is None
+    assert result.answer.recommendations
+    assert result.usage.calls[-1].label == "answer"

@@ -17,9 +17,11 @@ to every test of a module that imports them.
 from __future__ import annotations
 
 import math
+import re
 import socket
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import date
+from itertools import zip_longest
 from typing import Any, NoReturn
 
 import psycopg
@@ -34,6 +36,9 @@ from scout.data.index import build_indexes
 from scout.data.migrate import apply_migrations
 from scout.graph import build
 from scout.graph.parse import grounding_for
+from scout.graph.prompts.answer import SYSTEM_PROMPT
+from scout.llm.backend import LlmRequest, TextBlock
+from scout.llm.fake_backend import FakeTurn, json_turn
 
 Connection = psycopg.Connection[TupleRow]
 
@@ -279,6 +284,37 @@ def not_matching(
 # ------------------------------------------------------------- what stands in --
 
 
+def asks_for_an_answer(request: LlmRequest) -> bool:
+    """Whether this is the answer's call. Parse sends a response schema too."""
+    return request.system == SYSTEM_PROMPT
+
+
+def the_answer(request: LlmRequest) -> FakeTurn:
+    """The answer's model recommending the first two listings it was sent.
+
+    On the first line of each one's facts, read from the request, so the evidence is
+    there to be found whatever this run came back with.
+    """
+    (message,) = request.messages
+    (block,) = message.content
+    assert isinstance(block, TextBlock)
+    first_facts = re.findall(r'<document id="listing (\d) facts">\n(.*)\n', block.text)
+    picked = [
+        {
+            "evidence": [{"document": f"listing {number} facts", "words": fact}],
+            "reason": "It suits what you asked for.",
+            "listing": int(number),
+        }
+        for number, fact in first_facts[:2]
+    ]
+    return json_turn(dict(zip_longest(("first", "second", "third"), picked)))
+
+
+def the_model(body: Mapping[str, Any]) -> Callable[[LlmRequest], FakeTurn]:
+    """A model for a fixed run: ``body`` to parse, and then an answer."""
+    return lambda request: the_answer(request) if asks_for_an_answer(request) else json_turn(body)
+
+
 def graph_settings(**chosen: Any) -> Settings:
     """Settings for a run on the corpus, whatever the shell exports.
 
@@ -293,6 +329,7 @@ def graph_settings(**chosen: Any) -> Settings:
             "mode",
             "model_parse",
             "model_agent",
+            "model_answer",
             "embedding_model",
             "embedding_batch_size",
             "disjunction_fanout_cap",

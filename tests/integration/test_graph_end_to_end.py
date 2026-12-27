@@ -57,8 +57,8 @@ from scout.graph.fixed import without_relaxing
 from scout.graph.parse import Grounding, UngroundedValue
 from scout.graph.state import RunResult
 from scout.graph.trace import LookupNames, redact_for_posting, render_trace, run_to_json
-from scout.llm.backend import Message
-from scout.llm.fake_backend import FakeBackend, json_turn
+from scout.llm.backend import LlmRequest, Message, TextBlock
+from scout.llm.fake_backend import FakeBackend, FakeTurn
 from scout.retrieval.filters import Filters
 from scout.retrieval.search import Candidate
 from scout.tools.search import MAX_SEARCH_LIMIT
@@ -75,6 +75,7 @@ from tests.integration.graph_corpus import (
     WORKSPACE_COLUMN,
     Connection,
     TextEncoder,
+    asks_for_an_answer,
     corpus,
     count_where,
     graph_settings,
@@ -83,6 +84,7 @@ from tests.integration.graph_corpus import (
     not_matching,
     outbound_connections,
     stand_in_encoder,
+    the_model,
 )
 
 #: Fixtures, named here because pytest finds them by name rather than by use.
@@ -178,10 +180,9 @@ def run(settings: Settings, query: str, body: Mapping[str, Any]) -> Run:
     A pool of its own makes each test independent of the others' order: its
     first search is the first on its connection, whatever ran before it.
     """
-    backend = FakeBackend([json_turn(body)])
+    backend = FakeBackend(router=the_model(body))
     with open_services(settings, backend) as services:
         result = run_query(query, services)
-    assert backend.pending == 0, "the run made fewer model calls than were scripted"
     return Run(result=result, backend=backend, grounding=services.grounding)
 
 
@@ -269,9 +270,10 @@ def test_the_attempt_records_what_was_searched_what_came_back_and_how_long_it_to
     assert result.parse_ms >= 0
     assert result.elapsed_ms >= result.parse_ms + attempt.latency_ms
 
-    # One parse call, priced, and nothing else billed.
+    # One call to parse and one to answer, priced, and nothing else billed.
     assert [(call.label, call.model) for call in result.usage.calls] == [
-        ("parse", settings.model_parse)
+        ("parse", settings.model_parse),
+        ("answer", settings.model_answer),
     ]
     assert result.usage.total_cost_usd > 0
     # One search through the tool, and nothing decided after it.
@@ -288,7 +290,8 @@ def test_parse_is_asked_once_with_the_vocabulary_this_database_holds(settings: S
     tables, read by `open_services` -- not from a vocabulary built by hand."""
     backend = run(settings, MAIN_QUERY, MAIN_BODY).backend
 
-    (request,) = backend.calls
+    request, for_the_answer = backend.calls
+    assert asks_for_an_answer(for_the_answer)
     assert request.model == settings.model_parse
     assert request.messages == (Message.user(MAIN_QUERY),)
     assert request.response_schema is not None
@@ -484,7 +487,7 @@ def test_the_json_of_a_real_run_has_the_documented_shape(settings: Settings) -> 
     # than an address and have no place in a pasted report.
     omitted = {"latitude", "longitude"}
     assert set(candidates[0]) == set(Candidate.__dataclass_fields__) - omitted
-    assert [call["label"] for call in document["usage"]["calls"]] == ["parse"]
+    assert [call["label"] for call in document["usage"]["calls"]] == ["parse", "answer"]
     assert document["usage"]["cost_usd"] > 0
     assert document["redacted"] is False
 
@@ -497,8 +500,8 @@ def test_the_redacted_json_of_a_real_run_loses_names_ids_and_search_text_and_not
     The redaction is an allowlist that fails closed, so a real value of a type
     it did not expect -- a price psycopg handed back as a Decimal, say -- would
     be dropped as quietly as a name is. On a real run, exactly the listing
-    names, both ids, the search text and the closing explanation go, and
-    everything else stays as it was.
+    names, both ids, the search text, the closing explanation, the reasons and
+    what guests wrote go, and everything else stays as it was.
     """
     outcome = run(settings, DOCUMENTED_QUERY, DOCUMENTED_BODY)
     document = run_to_json(outcome.result, outcome.names)
@@ -507,7 +510,15 @@ def test_the_redacted_json_of_a_real_run_loses_names_ids_and_search_text_and_not
     assert redacted["redacted"] is True
     assert set(document) - set(redacted) == {"explanation"}
     changed = {key for key in redacted if redacted[key] != document[key]}
-    assert changed == {"redacted", "attempts", "candidates", "tool_calls"}
+    assert changed == {"redacted", "attempts", "candidates", "tool_calls", "answer"}
+    answer = document["answer"]
+    assert answer["recommendations"], "nothing to redact"
+    assert redacted["answer"] == answer | {
+        "recommendations": [
+            {k: v for k, v in item.items() if k not in {"reason", "quotes"}}
+            for item in answer["recommendations"]
+        ]
+    }
     # Parse never saw a listing, so its semantic query stays. The search text an
     # attempt or a call records goes, because in agent mode it is written after the
     # agent has read the titles.
@@ -542,19 +553,27 @@ def test_one_graph_and_one_set_of_services_serve_query_after_query(settings: Set
     vocabulary, so a vocabulary rendered unsorted is caught by the test of the
     request itself, not here.)
     """
-    backend = FakeBackend([json_turn(MAIN_BODY), json_turn(NOTHING_MATCHES_BODY)])
+    bodies = {MAIN_QUERY: MAIN_BODY, NOTHING_MATCHES_QUERY: NOTHING_MATCHES_BODY}
+
+    def model(request: LlmRequest) -> FakeTurn:
+        (block,) = request.messages[0].content
+        assert isinstance(block, TextBlock)
+        return the_model(bodies.get(block.text, {}))(request)
+
+    backend = FakeBackend(router=model)
     with open_services(settings, backend) as services:
         first = run_query(MAIN_QUERY, services)
         second = run_query(NOTHING_MATCHES_QUERY, services)
-    assert backend.pending == 0
 
     assert first.candidates and second.candidates == ()
     assert len(first.attempts) == len(second.attempts) == 1
     assert first.usage is not second.usage
-    assert first.usage.call_count == second.usage.call_count == 1
+    # Nothing was found the second time, so there was nothing to ask the model about.
+    assert [call.label for call in first.usage.calls] == ["parse", "answer"]
+    assert [call.label for call in second.usage.calls] == ["parse"]
     assert [first.attempts[0].cold, second.attempts[0].cold] == [True, False]
 
-    one, two = backend.calls
+    one, _, two = backend.calls
     assert one.system == two.system
     # As bytes, as the schema is sent: dict equality would ignore key order.
     assert json.dumps(one.response_schema) == json.dumps(two.response_schema)
