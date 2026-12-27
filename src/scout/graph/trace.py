@@ -37,7 +37,6 @@ from scout import __version__
 from scout.config import SearchMode
 from scout.graph.parse import ROOM_TYPE_OF_HOME, Grounding
 from scout.graph.state import (
-    RECOMMENDED,
     Answer,
     AnswerTimes,
     NoReasons,
@@ -286,7 +285,7 @@ def render_answer(answer: Answer, *, redact: bool = False) -> str:
             f"I could not write reasons for these, because {_NO_REASONS[answer.no_reasons]}. "
             f"They were picked by rule, without weighing the reviews."
         )
-    elif answer.cut_short and len(answer.recommendations) < RECOMMENDED:
+    elif answer.cut_short:
         said.append("The model's reply was cut short, so others may be worth offering too.")
     lines = _labelled("Answer:", " ".join(said))
     for number, item in enumerate(answer.recommendations, start=1):

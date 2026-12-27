@@ -650,13 +650,11 @@ def test_a_listing_with_no_reviews_can_be_recommended_and_says_so() -> None:
         ("A “sauna” too.", "misquoted"),
         ("One guest called it 'the best in London'.", "misquoted"),
         ("One guest found it quiet, and another said the bed was good.", "miscounted"),
-        ("The host is kind. Another guest, in winter, found it quiet.", "miscounted"),
         ("One guest found it quiet. Another also found it dark.", "miscounted"),
-        ("One guest found it quiet, a different guest said dark.", "miscounted"),
+        ("One guest found it quiet. A second said it was dark.", "miscounted"),
+        ("One guest found it quiet. The other guest had a cold.", "miscounted"),
         ("Two guests found it quiet.", "miscounted"),
-        ("Both recent guests mention how quiet it is.", "miscounted"),
-        ("One guest found it quiet. Another guest in June did not.", "miscounted"),
-        ("Several guests praised how quiet it is.", "miscounted"),
+        ("Other guests praised how quiet it is.", "miscounted"),
     ],
 )
 def test_a_reason_that_may_not_be_shown_is_dropped_and_its_listing_kept(
@@ -699,6 +697,8 @@ def test_a_link_or_a_number_in_a_review_is_not_passed_on_as_a_quotation(passage:
         "One guest found it quiet, with another bedroom and another shared bathroom.",
         "It sleeps three, so there is room for another guest, and one bed is a double and "
         "another was a sofa. You would share the bath with another guest. It suits two guests.",
+        "One guest found it quiet. It has a second guest bathroom, two guests can share it, and "
+        "it is good for another stay.",
         "One guest stayed 12-15/08/2024, another 12/08-15/08/2024 and 1/2/24-3/2/24 2 nights.",
         "One stayed 05/12/2023 - 05/14/2023, one 12-05-2023 - 14-05-2023 100 m away.",
         "Fast WiFi.Shop around the corner, great living room.TV works. GREAT FLAT.ME TOO.",
@@ -714,6 +714,7 @@ def test_a_link_or_a_number_in_a_review_is_not_passed_on_as_a_quotation(passage:
         "decades",
         "another of something else",
         "another guest to come",
+        "a bathroom for guests",
         "a range of dates",
         "month first",
         "missing spaces and capitals",
@@ -789,6 +790,8 @@ def test_as_many_guests_may_be_spoken_of_as_there_are_reviews_behind_the_reason(
     assert reply(pick(1, both, quiet, wifi), to=asked).dropped == ("miscounted",)
     three = pick(1, "Three guests found it quiet.", quiet, host)
     assert reply(three, to=asked).dropped == ("miscounted",)
+    pair = "Two guests called it quiet: one loved the bed, and the other guest loved the wifi."
+    assert reply(pick(1, pair, quiet, host), to=asked).dropped == ()
     third = f"{both} Another found the wifi fast."
     assert reply(pick(1, third, quiet, host, wifi), to=asked).dropped == ("miscounted",)
 
@@ -919,6 +922,7 @@ def test_what_a_reply_had_finished_when_it_was_cut_short_is_kept() -> None:
     """Wherever it broke off: only a recommendation that was whole is used."""
     whole = json.dumps(places(QUIET, DESK))
     second, third = whole.index('"second"'), whole.index('"third"')
+    last = whole.index("null") + 4
     for end in range(1, len(whole)):
         answer = answer_from(THREE, cut_off(whole[:end]))
         reasons = [item.reason for item in answer.recommendations]
@@ -928,7 +932,8 @@ def test_what_a_reply_had_finished_when_it_was_cut_short_is_kept() -> None:
             assert reasons == [QUIET["reason"]]
         else:
             assert reasons == [QUIET["reason"], DESK["reason"]]
-        assert answer.cut_short is (answer.no_reasons is None)
+        # Once the third place is filled there is nothing left to be missing.
+        assert answer.cut_short is (second - 2 <= end < last)
 
 
 def test_the_finished_part_is_held_to_the_same_checks_and_says_it_was_cut_short() -> None:
@@ -950,8 +955,8 @@ def test_the_finished_part_is_held_to_the_same_checks_and_says_it_was_cut_short(
     # All three were finished, so nothing is missing and the model's own picks stand.
     whole = json.dumps(places(made_up, {**made_up, "listing": 2}, {**made_up, "listing": 3}))
     unbacked = answer_from(THREE, cut_off(whole[:-1]))
-    assert (unbacked.cut_short, unbacked.no_reasons) == (True, None)
-    assert "cut short" not in render_answer(unbacked)
+    assert (unbacked.cut_short, unbacked.no_reasons) == (False, None)
+    assert unbacked.dropped == ("no_evidence",) * 3
 
     unsent = answer_from(THREE, cut_off(json.dumps(places({**QUIET, "listing": 9}))[:-20]))
     assert unsent == answer_without_reasons(THREE, "cut_short")
@@ -1215,6 +1220,12 @@ def test_nothing_a_host_typed_as_an_amenity_reaches_the_model() -> None:
         ("Free driveway parking on premises \u2013 20 spaces", "Free driveway parking on premises"),
         ("Coffee maker: drip coffee maker", "Coffee maker"),
         ("Portable air conditioner", "Air conditioning"),
+        ("Daikin split air conditioner", "Air conditioning"),
+        ("Aveda conditioner", "Conditioner"),
+        ("Shared hot tub - available all year, open specific hours", "Shared hot tub"),
+        ("N/A refrigerator", None),
+        ("Air fryer stainless steel oven", None),
+        ("Wood-burning stove", None),
         ("Shared pool - available seasonally", None),
         ("Kitchen: no oven", None),
         ("Toaster oven", None),

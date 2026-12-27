@@ -526,8 +526,8 @@ filter has kitchens, so nothing had told the model. The common amenities a listi
 now among its facts, by names from a fixed list, because an amenity can be any text a host
 typed. The list names 99.7% of what London listings give. For the rest nothing is said, so
 the model is told to write that nothing mentions a thing, not that it is not there. That adds about 1,300 tokens, by estimate, to a prompt of about 5,000. The last counted one guest as
-two, so a reason that speaks of "another guest", or of several, with too few reviews behind
-it is dropped. A count worded some other way gets through. **None of
+two, so a reason in which "another guest" or several are said to have written something, with too
+few reviews behind it, is dropped. A count worded some other way gets through. **None of
 this has been tried on the real model yet.**
 
 **Everything is in English**, whatever the request is in. The prompt says so. Reviews are
@@ -1496,7 +1496,7 @@ if the agent finishes without calling a tool or a limit ends the run first.
 | `answer.recommendations[].quotes`, `facts` | What the reason rests on: sentences from the scrubbed reviews, one entry for each guest, and stored facts. `quotes` is left out by `--redact` |
 | `answer.recommendations[].reason_dropped` | Why the reason was thrown away, if one was: `blank`, `too_long`, `no_evidence`, `misquoted`, `miscounted` (it speaks of more guests than there are reviews behind it), `price` or `contact` |
 | `answer.no_reasons` | Why code wrote the whole answer, or `null`: `cost_ceiling`, `no_time`, `timed_out`, `refused`, `cut_short`, `unreadable` or `call_failed` |
-| `answer.cut_short` | `true` when the model ran out of room and this is what it had finished, which can be all three |
+| `answer.cut_short` | `true` when the model ran out of room and the recommendations after these were lost |
 | `answer.reasons_dropped`, `evidence_dropped` | Every reason and every piece of evidence thrown away, by kind, those for listings not recommended included. A reason about a listing that was not sent is an `unknown_listing`. Evidence is dropped as `no_such_document`, `another_listing`, `not_found`, `too_short`, `part_of_a_fact`, `contact` or `too_many` |
 | `answer.rank_ms`, `reviews_ms`, `write_ms` | How long the answer's three parts took. `write_ms` is `null` when the model was not asked |
 | `redacted` | `false` here. With `--redact`, `true`, and the document is built from the allowlist `POSTABLE` in `src/scout/graph/trace.py`. Each candidate keeps only its rank (its position), distance and the fields a filter tests. Each tool call keeps its tool name, the arguments named in the filter vocabulary with their values as they ran, the numbers that came back, and the kind of any mistake. Coordinates, `explanation`, each reason, what guests wrote, and every attempt's and tool call's search text are left out (Parse's is kept as `parse.semantic_query`), as is any key, at any depth, that the allowlist does not name. A list item it cannot keep stays as `null`, so positions hold. It keeps the same `schema_version` and is that shape *minus* what was left out, so a consumer checks `redacted` before relying on a field |

@@ -755,7 +755,8 @@ _ORDINARY_BY_FOLDED_NAME: Final[Mapping[str, str]] = {
 _HARMLESS_DETAIL: Final = re.compile(
     r"(?: - (?:\d+ mbps|\d+ spaces?|in (?:unit|building)|(?:not )?fully fenced|level \d"
     r"|available upon request|always at the listing|split type ductless system"
-    r"|available all year(?:, open \d+ hours)?(?:, heated)?)"
+    r"|available all year(?:, open (?:\d+|specific) hours)?(?:, heated)?(?:, lap pool)?"
+    r"|open (?:\d+|specific) hours)"
     r"|(?<=coffee maker): .+|(?<=exercise equipment): .+|(?<=clothing storage): .+"
     r"|(?<=game console): .+|(?<=bbq grill): .+|(?<=indoor fireplace): .+)$"
 )
@@ -764,21 +765,23 @@ _HARMLESS_DETAIL: Final = re.compile(
 #: none that takes it back: a host may have typed that the oven is broken.
 _MAKE: Final = r"(?:\S+ ){1,5}"
 _TAKEN_BACK: Final = re.compile(
-    r"\b(?:no|not|non|none|never|without|unavailable|cannot|only|broken|except)\b|n't\b"
+    r"\b(?:no|not|non|none|never|without|unavailable|cannot|only|broken|except|n/a)\b|n't\b"
 )
+#: Not what a guest means by an oven or a stove.
+_NOT_A_COOKER: Final = r"(?!.*(?:microwave|toaster|fryer|halogen|pizza|wood|log.burn))"
 _THE_THING_ITSELF: Final[tuple[tuple[re.Pattern[str], str], ...]] = tuple(
     (re.compile(pattern), name)
     for pattern, name in (
-        (rf"{_MAKE}(?<!microwave )(?<!toaster )(?<!fryer )(?<!halogen )(?<!pizza )oven", "Oven"),
-        (rf"{_MAKE}stove", "Stove"),
+        (rf"{_NOT_A_COOKER}{_MAKE}oven", "Oven"),
+        (rf"{_NOT_A_COOKER}{_MAKE}stove", "Stove"),
         (rf"{_MAKE}refrigerator", "Refrigerator"),
         (rf"(?:{_MAKE})?sound system(?: with .+)?", "Sound system"),
         (r"(?:\d+ inch )?(?:hd)?tv(?: with .+)?", "TV"),
         (r"fast wifi", "Wifi"),
-        (r"ac|window ac unit|(?:portable |window )?air conditioner", "Air conditioning"),
+        (rf"ac|window ac unit|(?:{_MAKE})?air conditioner", "Air conditioning"),
         (rf"{_MAKE}body soap", "Body soap"),
         (rf"{_MAKE}shampoo", "Shampoo"),
-        (rf"{_MAKE}(?<!air )(?<!fabric )conditioner", "Conditioner"),
+        (rf"{_MAKE}(?<!fabric )conditioner", "Conditioner"),
     )
 )
 
@@ -796,7 +799,7 @@ def ordinary_amenity(raw: str) -> str | None:
     for given in (spelled, name):
         if given in _ORDINARY_BY_FOLDED_NAME:
             return _ORDINARY_BY_FOLDED_NAME[given]
-    if _TAKEN_BACK.search(name):
+    if _TAKEN_BACK.search(spelled):
         return None
     return next((ours for thing, ours in _THE_THING_ITSELF if thing.fullmatch(name)), None)
 

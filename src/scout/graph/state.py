@@ -25,7 +25,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from functools import cached_property
-from typing import Annotated, Any, Final, Literal, Required, Self, TypedDict
+from typing import Annotated, Any, Literal, Required, Self, TypedDict
 
 from scout.config import SearchMode, Settings
 from scout.graph.limits import answer_deadline_s
@@ -262,10 +262,6 @@ class Recommendation:
     has_reviews: bool
 
 
-#: The most listings an answer puts forward.
-RECOMMENDED: Final = 3
-
-
 @dataclass(frozen=True, slots=True)
 class Answer:
     """What a run tells the guest. Code writes all of it but the reasons.
@@ -285,8 +281,8 @@ class Answer:
     dropped: tuple[ReasonDropped, ...] = ()
     #: Every piece of evidence thrown away, those behind a reason that was kept included.
     evidence_dropped: tuple[EvidenceDropped, ...] = ()
-    #: The model ran out of room, and what is here is the part it had finished. When it
-    #: had finished nothing worth showing, ``no_reasons`` is ``cut_short`` instead.
+    #: The model ran out of room, and places after what is here were lost. When it had
+    #: finished nothing worth showing, ``no_reasons`` is ``cut_short`` instead.
     cut_short: bool = False
 
 

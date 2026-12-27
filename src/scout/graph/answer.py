@@ -60,7 +60,6 @@ from scout.graph.passages import (
 )
 from scout.graph.prompts.answer import SYSTEM_PROMPT, document, request_message
 from scout.graph.state import (
-    RECOMMENDED,
     Answer,
     AnswerTimes,
     EvidenceDropped,
@@ -99,6 +98,9 @@ USAGE_LABEL: Final = "answer"
 #: The most listings the model may choose from. Eight with three reviews each is a few
 #: thousand tokens, which costs under a tenth of a cent.
 CONSIDERED: Final = 8
+
+#: The most it may recommend.
+RECOMMENDED: Final = 3
 
 #: Of those considered, how many are whole places that meet the request, when that many
 #: were found and the guest named no kind of place. A search by distance can fill the
@@ -486,24 +488,23 @@ _TYPED_QUOTE: Final = re.compile(
     r"|(?<!\w)['\u2018](?!\d|n\b)(.+?)['\u2019](?!\w)"
 )
 
-# A guest after the first, and several at once. "Another" by itself is one only when it is
-# said to have written something, because it can be a bedroom or a bed. "Another guest" is
-# not one when it is somebody to share with, or to have room for.
-_WROTE: Final = (
-    r"(?:also |even |only )?(?:sa(?:y|ys|id)|f(?:i|ou)nds?|fe(?:el|els|lt)|think|thinks|thought"
-    r"|not(?:e|es|ed)|mention(?:s|ed)?|call(?:s|ed)?|describe[sd]?|warn(?:s|ed)?|love[sd]?"
-    r"|like[sd]?|praise[sd]?|complain(?:s|ed)?|report(?:s|ed)?|wr(?:ite|ites|ote)"
-    r"|enjoy(?:s|ed)?|stay(?:s|ed)?|slept|heard|agree[sd]?)\b"
+# Guests after the first who are said to have written something, and several who are. Each
+# has to come straight before what it said, because "another" can be a bedroom, "another
+# guest" can be somebody to share with, and "a second guest" can go on to be a bathroom. What
+# is worded some other way gets through. That is the better mistake: this is one check on a
+# reason whose evidence is printed under it, and the other one throws a true reason away.
+_SAID: Final = (
+    r"(?:said|says|found|finds|felt|thought|thinks|noted|notes|mentioned|mentions|called|calls"
+    r"|described|describes|warned|warns|loved|liked|praised|praises|complained|complains"
+    r"|reported|reports|wrote|writes|enjoyed|stayed|slept|heard|agreed)\b"
 )
-_GUEST: Final = r"(?:guest|visitor|travell?er)"
 _ANOTHER_GUEST: Final = re.compile(
-    rf"\banother {_WROTE}"
-    rf"|(?<!for )(?<!with )(?<!from )(?<!by )\b(?:another|a (?:second|third|different)|the other)"
-    rf" {_GUEST}\b(?! to\b)",
+    rf"\b(?:another|a second|a third|the other)(?: guest (?:had|was|could|did)\b"
+    rf"|(?: guest)? (?:also )?{_SAID})",
     re.IGNORECASE,
 )
 _SEVERAL_GUESTS: Final = re.compile(
-    rf"\b(?:(two|both)|three|several|many)(?: \w+)? {_GUEST}s {_WROTE}", re.IGNORECASE
+    rf"\b(?:(three)|two|both|several|many|other) guests (?:also )?{_SAID}", re.IGNORECASE
 )
 
 
@@ -623,10 +624,10 @@ def check_reason(
 
 
 def _guests_spoken_of(text: str) -> int:
-    """The fewest guests ``text`` can mean. It misses what is worded in some other way."""
+    """The fewest guests ``text`` can mean, as far as :data:`_ANOTHER_GUEST` can tell."""
     several = _SEVERAL_GUESTS.search(text)
-    first = 1 if several is None else 2 if several[1] else 3
-    return first + sum(1 for _ in _ANOTHER_GUEST.finditer(text))
+    at_once = 1 if several is None else 3 if several[1] else 2
+    return max(at_once, 1 + sum(1 for _ in _ANOTHER_GUEST.finditer(text)))
 
 
 def _guests_behind(evidence: Sequence[Passage]) -> int:
@@ -808,7 +809,7 @@ def answer_from(brief: Brief, came_back: LlmResponse | LlmError) -> Answer:
         # One listing with nothing said for it is worse than the best three.
         whole = answer_without_reasons(brief, why)
         return replace(whole, dropped=answer.dropped, evidence_dropped=answer.evidence_dropped)
-    return replace(answer, cut_short=True)
+    return replace(answer, cut_short=lost_some)
 
 
 def read_reply(came_back: LlmResponse | LlmError) -> Reply | None:
