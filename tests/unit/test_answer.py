@@ -598,7 +598,7 @@ def test_a_listing_with_no_reviews_can_be_recommended_and_says_so() -> None:
         ("Quiet. See EXAMPLE.COM for more.", "contact"),
         ("Quiet. See example.de for more.", "contact"),
         ("Quiet. Ring 06.12.09.00.12 first.", "contact"),
-        ("Quiet. See example.page/pay", "contact"),
+        ("Quiet. See example.zone/pay", "contact"),
         ("Quiet. Message @bookdirect", "contact"),
         ("Quiet. Book at sarahsflat.me and save.", "contact"),
         ("Quiet. See myflat.london for a better price.", "contact"),

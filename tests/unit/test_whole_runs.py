@@ -170,9 +170,10 @@ def test_the_limits_it_starts_with_leave_room_for_ten_likely_runs() -> None:
 def test_a_run_has_the_agent_and_a_lower_ceiling_and_is_otherwise_scout_ask_s(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(whole_runs, "get_settings", lambda: SETTINGS)
+    fixed = SETTINGS.model_copy(update={"mode": "fixed"})
+    monkeypatch.setattr(whole_runs, "get_settings", lambda: fixed)
     changed = {"mode": "agent", "max_query_cost_usd": 0.015}
-    assert settings_for(0.015) == SETTINGS.model_copy(update=changed)
+    assert settings_for(0.015) == fixed.model_copy(update=changed)
 
     unpriced = SETTINGS.model_copy(update={"model_answer": "claude-mystery-9"})
     monkeypatch.setattr(whole_runs, "get_settings", lambda: unpriced)
