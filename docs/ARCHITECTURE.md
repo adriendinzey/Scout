@@ -526,8 +526,8 @@ length of a string, so the most passages and the shortest one are held to in cod
 a listing has each amenity the request asked for or hinted at is printed by code as well,
 because a reason can forget to say.
 
-**A run always ends in an answer, unless the database fails.** What the model does not
-write, code does:
+**Once the search has ended, there is always an answer, unless the database fails.** What
+the model does not write, code does:
 
 | What happened | What the answer is |
 |---|---|
@@ -537,8 +537,8 @@ write, code does:
 | A reason could not be kept | Its listing is still recommended, without it |
 | Ranking or the reviews could not be read, or took over 3 seconds | An error. An order nobody measured would look like any other |
 
-What the answer says of prices, amenities, how many were found and which filters a listing
-breaks is always written by code from what is stored.
+What the answer says of prices, amenities, how many were found and whether a listing meets
+every filter is always written by code from what is stored.
 
 Every model setting defaults to Claude Haiku 5.5, which thinks before it answers unless
 told not to. Both kinds of thinking block the API returns, `thinking` and
