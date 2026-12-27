@@ -750,24 +750,35 @@ _ORDINARY_BY_FOLDED_NAME: Final[Mapping[str, str]] = {
 }
 
 
-#: What Airbnb writes after an amenity's name: how many, how fast, whose, or when.
-_AFTER_THE_NAME: Final = re.compile(r" - |: ")
+#: What Airbnb writes after an amenity's name, where leaving it off leaves the name true.
+#: A pool "available seasonally" is not one of them: told as a pool, it may be shut.
+_HARMLESS_DETAIL: Final = re.compile(
+    r"(?: - (?:\d+ mbps|\d+ spaces?|in (?:unit|building)|(?:not )?fully fenced|level \d"
+    r"|available upon request|always at the listing|split type ductless system"
+    r"|available all year(?:, open \d+ hours)?(?:, heated)?)"
+    r"|(?<=coffee maker): .+|(?<=exercise equipment): .+|(?<=clothing storage): .+"
+    r"|(?<=game console): .+|(?<=bbq grill): .+|(?<=indoor fireplace): .+)$"
+)
 
-#: A thing given with its make or its size, by what it is. A host may have typed the rest,
-#: and may have written that there is none.
+#: A thing given with its make or its size, by what it is. A few words of it at most, and
+#: none that takes it back: a host may have typed that the oven is broken.
+_MAKE: Final = r"(?:\S+ ){1,5}"
+_TAKEN_BACK: Final = re.compile(
+    r"\b(?:no|not|non|none|never|without|unavailable|cannot|only|broken|except)\b|n't\b"
+)
 _THE_THING_ITSELF: Final[tuple[tuple[re.Pattern[str], str], ...]] = tuple(
-    (re.compile(rf"(?!.*\b(?:no|not|without)\b){pattern}"), name)
+    (re.compile(pattern), name)
     for pattern, name in (
-        (r".+ oven", "Oven"),
-        (r".+ stove", "Stove"),
-        (r".+ refrigerator", "Refrigerator"),
-        (r"(?:.+ )?sound system(?: with .+)?", "Sound system"),
+        (rf"{_MAKE}(?<!microwave )(?<!toaster )(?<!fryer )(?<!halogen )(?<!pizza )oven", "Oven"),
+        (rf"{_MAKE}stove", "Stove"),
+        (rf"{_MAKE}refrigerator", "Refrigerator"),
+        (rf"(?:{_MAKE})?sound system(?: with .+)?", "Sound system"),
         (r"(?:\d+ inch )?(?:hd)?tv(?: with .+)?", "TV"),
         (r"fast wifi", "Wifi"),
-        (r"ac|window ac unit", "Air conditioning"),
-        (r".+ body soap", "Body soap"),
-        (r".+ shampoo", "Shampoo"),
-        (r".+ conditioner", "Conditioner"),
+        (r"ac|window ac unit|(?:portable |window )?air conditioner", "Air conditioning"),
+        (rf"{_MAKE}body soap", "Body soap"),
+        (rf"{_MAKE}shampoo", "Shampoo"),
+        (rf"{_MAKE}(?<!air )(?<!fabric )conditioner", "Conditioner"),
     )
 )
 
@@ -777,12 +788,16 @@ def ordinary_amenity(raw: str) -> str | None:
     """Our name for one amenity as a listing gives it, or ``None`` if there is none.
 
     Not the filter's group for it. Those are wide on purpose, so that a search misses
-    nothing, and a guest told of a "Gym" would find a yoga mat.
+    nothing, and a guest told of a "Gym" would find a yoga mat. When in doubt there is no
+    name, because one that is wrong would be shown to a guest as a stored fact.
     """
-    name = _AFTER_THE_NAME.split(fold_amenity(raw))[0]
-    for spelled in (fold_amenity(raw), name):
-        if spelled in _ORDINARY_BY_FOLDED_NAME:
-            return _ORDINARY_BY_FOLDED_NAME[spelled]
+    spelled = fold_amenity(raw)
+    name = _HARMLESS_DETAIL.sub("", spelled)
+    for given in (spelled, name):
+        if given in _ORDINARY_BY_FOLDED_NAME:
+            return _ORDINARY_BY_FOLDED_NAME[given]
+    if _TAKEN_BACK.search(name):
+        return None
     return next((ours for thing, ours in _THE_THING_ITSELF if thing.fullmatch(name)), None)
 
 

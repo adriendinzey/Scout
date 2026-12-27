@@ -60,6 +60,7 @@ from scout.graph.passages import (
 )
 from scout.graph.prompts.answer import SYSTEM_PROMPT, document, request_message
 from scout.graph.state import (
+    RECOMMENDED,
     Answer,
     AnswerTimes,
     EvidenceDropped,
@@ -95,10 +96,9 @@ logger = logging.getLogger(__name__)
 #: The label this node's call is priced under.
 USAGE_LABEL: Final = "answer"
 
-#: The most listings the model may choose from, and the most it may recommend. Eight
-#: with three reviews each is a few thousand tokens, which costs under a tenth of a cent.
+#: The most listings the model may choose from. Eight with three reviews each is a few
+#: thousand tokens, which costs under a tenth of a cent.
 CONSIDERED: Final = 8
-RECOMMENDED: Final = 3
 
 #: Of those considered, how many are whole places that meet the request, when that many
 #: were found and the guest named no kind of place. A search by distance can fill the
@@ -486,20 +486,24 @@ _TYPED_QUOTE: Final = re.compile(
     r"|(?<!\w)['\u2018](?!\d|n\b)(.+?)['\u2019](?!\w)"
 )
 
-# Another guest who is said to have written something. "Another" of anything else, a bedroom
-# or ten minutes, is no guest, and nor is one there is room for.
+# A guest after the first, and several at once. "Another" by itself is one only when it is
+# said to have written something, because it can be a bedroom or a bed. "Another guest" is
+# not one when it is somebody to share with, or to have room for.
 _WROTE: Final = (
-    r"(?:also |even |only )?(?:said|says|found|finds|felt|thought|noted|notes|mentioned|mentions"
-    r"|called|calls|described|describes|warned|warns|loved|liked|praised|complained|reported"
-    r"|wrote|writes|enjoyed|stayed|slept|heard)\b"
+    r"(?:also |even |only )?(?:sa(?:y|ys|id)|f(?:i|ou)nds?|fe(?:el|els|lt)|think|thinks|thought"
+    r"|not(?:e|es|ed)|mention(?:s|ed)?|call(?:s|ed)?|describe[sd]?|warn(?:s|ed)?|love[sd]?"
+    r"|like[sd]?|praise[sd]?|complain(?:s|ed)?|report(?:s|ed)?|wr(?:ite|ites|ote)"
+    r"|enjoy(?:s|ed)?|stay(?:s|ed)?|slept|heard|agree[sd]?)\b"
 )
+_GUEST: Final = r"(?:guest|visitor|travell?er)"
 _ANOTHER_GUEST: Final = re.compile(
-    rf"\b(?:another|a (?:second|third|different)|the other)(?: guest)? {_WROTE}"
-    r"|(?<!for )\banother guest\b(?! (?:to|in)\b)",
+    rf"\banother {_WROTE}"
+    rf"|(?<!for )(?<!with )(?<!from )(?<!by )\b(?:another|a (?:second|third|different)|the other)"
+    rf" {_GUEST}\b(?! to\b)",
     re.IGNORECASE,
 )
 _SEVERAL_GUESTS: Final = re.compile(
-    rf"\b(?:two|three|both|several|many|other) guests {_WROTE}", re.IGNORECASE
+    rf"\b(?:(two|both)|three|several|many)(?: \w+)? {_GUEST}s {_WROTE}", re.IGNORECASE
 )
 
 
@@ -620,7 +624,9 @@ def check_reason(
 
 def _guests_spoken_of(text: str) -> int:
     """The fewest guests ``text`` can mean. It misses what is worded in some other way."""
-    return max(1 + len(_ANOTHER_GUEST.findall(text)), 2 if _SEVERAL_GUESTS.search(text) else 1)
+    several = _SEVERAL_GUESTS.search(text)
+    first = 1 if several is None else 2 if several[1] else 3
+    return first + sum(1 for _ in _ANOTHER_GUEST.finditer(text))
 
 
 def _guests_behind(evidence: Sequence[Passage]) -> int:
@@ -797,11 +803,12 @@ def answer_from(brief: Brief, came_back: LlmResponse | LlmError) -> Answer:
     answer = _checked(brief, reply, otherwise=why)
     if why != "cut_short" or answer.no_reasons is not None:
         return answer
-    if not any(item.reason for item in answer.recommendations):
+    lost_some = "third" not in reply.model_fields_set
+    if lost_some and not any(item.reason for item in answer.recommendations):
         # One listing with nothing said for it is worse than the best three.
         whole = answer_without_reasons(brief, why)
         return replace(whole, dropped=answer.dropped, evidence_dropped=answer.evidence_dropped)
-    return replace(answer, cut_short="third" not in reply.model_fields_set)
+    return replace(answer, cut_short=True)
 
 
 def read_reply(came_back: LlmResponse | LlmError) -> Reply | None:

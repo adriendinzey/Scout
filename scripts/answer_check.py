@@ -373,7 +373,8 @@ def send(
         f"  {f'{type(came_back).__name__}, ' if failed else ''}{seconds:.1f} s{late}. "
         f"{unwritten}{kept} reasons kept, thrown away: {', '.join(answer.dropped) or 'none'}. "
         f"{len(evidence)} pieces of evidence, thrown away: "
-        f"{', '.join(piece['dropped'] for piece in bad) or 'none'}. {spent}, ${cost:.5f}"
+        f"{', '.join(piece['dropped'] for piece in bad) or 'none'}. {spent}, "
+        f"{'counted as at most ' if usage is None else ''}${cost:.5f}"
     )
     # A reply that could not be used is a finding, and the next may be fine. A call that
     # failed would most likely fail again, and may be billed again.
