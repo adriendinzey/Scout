@@ -16,7 +16,8 @@ ceiling on what a run may spend (`--run-usd`).
 
 **No request is asked twice**, whatever its answer is like. Two limits are checked before
 each run, and the first one reached ends the batch: `--max-runs`, and `--max-usd`, which the
-money already spent and the most the next run could cost must fit in together. A call that
+money already spent and the most the next run could cost, calls made again apart, must fit
+in together. A call that
 never came back, or was made again, may have been billed without saying so. Each counts as
 the most a call could cost, and so does whatever ended a run that failed.
 
@@ -75,7 +76,8 @@ def most_a_call_could_cost(settings: Settings) -> float:
 def most_a_run_could_cost(settings: Settings) -> float:
     """The ceiling, and two calls that never came back, which it cannot count.
 
-    The agent's last, and then the answer's. A call made again is counted once it has been.
+    The agent's last, and then the answer's. A call made again is not in it, because there
+    is no knowing how many there will be. It is counted once it has been.
     """
     return settings.max_query_cost_usd + 2 * most_a_call_could_cost(settings)
 
@@ -249,8 +251,8 @@ def main(arguments: Sequence[str] | None = None) -> int:
         say(f"{'PAID' if chosen.send else 'a dry run, with no model'}, writing to {out}")
         say(
             f"a run costs about ${LIKELY_RUN_USD}, and at most "
-            f"${most_a_run_could_cost(settings):.4f}. The batch stops before one that could "
-            f"take it past ${purse.max_usd}"
+            f"${most_a_run_could_cost(settings):.4f} unless a call is made again. The batch "
+            f"stops before one that could take it past ${purse.max_usd}"
         )
         batch = Batch(settings, backend, purse, out, paid=chosen.send)
         done = ask_each(batch, queries, first=chosen.start)

@@ -537,7 +537,7 @@ def test_a_fact_that_begins_another_is_found_as_the_fact_it_is() -> None:
     ("review", "shown"),
     [
         ("I would not say the flat was quiet. The flat was quiet.", "The flat was quiet."),
-        ("The flat was quiet, see x.com. Lovely. So the flat was quiet.", "So the flat was quiet."),
+        ("The flat was quiet, see x.com. Lovely. The flat was quiet!", "The flat was quiet!"),
     ],
     ids=["said whole later", "first beside a link"],
 )
@@ -547,6 +547,13 @@ def test_words_a_review_says_twice_are_quoted_where_they_were_meant(
     asked = brief(Evidence(ranked(41), reviews(review)))
     answer = reply(pick(1, "Quiet.", ("review 1", "The flat was quiet.")), to=asked)
     assert answer.recommendations[0].quotes[0].passages == (shown,)
+
+
+def test_a_sentence_with_a_link_is_not_swapped_for_one_that_says_the_opposite() -> None:
+    said = reviews("The flat was quiet, see x.com. I would not say the flat was quiet.")
+    asked = brief(Evidence(ranked(41), said))
+    answer = reply(pick(1, "Quiet.", ("review 1", "The flat was quiet")), to=asked)
+    assert answer.evidence_dropped == ("contact",)
 
 
 def test_the_name_of_a_document_may_differ_in_its_capitals() -> None:
@@ -599,6 +606,9 @@ def test_a_listing_with_no_reviews_can_be_recommended_and_says_so() -> None:
         ("Quiet. See SARAHSFLAT.ONLINE for more.", "contact"),
         ("Quiet. Ring 020 7/10 9460 018 first.", "contact"),
         ("Quiet. Ring 070 1-23/12/1234 first.", "contact"),
+        ("Quiet. Ring 06-12-09-12-10 to book direct.", "contact"),
+        ("Quiet. Ring +33 6-12-10-12-10 first.", "contact"),
+        ("Quiet. Book direct at cheapstays.holiday for less.", "contact"),
         ("quiet " * 61, "too_long"),
         ("\u9759" * 122, "too_long"),
         ('"Best in London".', "misquoted"),
@@ -644,6 +654,8 @@ def test_a_link_or_a_number_in_a_review_is_not_passed_on_as_a_quotation(passage:
         "One guest stayed 12/05/2023 - 14/05/2023 and arrived @10pm.",
         "Done in '90s style, and the guests' lounge is quiet.",
         "One guest stayed 12-15/08/2024, another 12/08-15/08/2024 and 1/2/24-3/2/24 2 nights.",
+        "One stayed 05/12/2023 - 05/14/2023, one 12-05-2023 - 14-05-2023 100 m away.",
+        "Fast WiFi.Shop around the corner, great living room.TV works. GREAT FLAT.ME TOO.",
         "One guest gave it 10/10 10/10 10/10 and a 9/10, or 4.5/5 4.8/5 4.9/5 5.0/5.",
     ],
     ids=[
@@ -655,6 +667,8 @@ def test_a_link_or_a_number_in_a_review_is_not_passed_on_as_a_quotation(passage:
         "dates",
         "decades",
         "a range of dates",
+        "month first",
+        "missing spaces and capitals",
         "scores",
     ],
 )

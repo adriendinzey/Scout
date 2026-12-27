@@ -431,33 +431,38 @@ _NUMBER: Final = re.compile(r"\d+(?:\.\d+)?")
 # could have passed on that would do a reader harm, whether in the model's words or in the
 # review's own, and nothing an answer has to say needs one.
 #
-# The second list of endings is of ones that are also words, or parts of them. "Clean.Es"
-# is a missing space, so they count only in small letters, in capitals, or after a name
-# with a capital inside it. That still takes "great.me and my wife" for an address, which
-# costs a quotation. No list can be complete.
+# Some endings of names are also words, or parts of them, and "Clean.Es" or "room.TV" is a
+# missing space. So those count in small letters, or in any after a name that no sentence
+# ends with: one with a capital inside it, or a long one all in capitals. "great.me and my
+# wife" is still taken for an address. That costs a quotation, and the other mistake would
+# print an address. No list of endings can be complete.
 _ENDINGS: Final = (
-    "info|app|link|site|shop|store|online|website|london|rentals|apartments|properties"
-    "|villas|me|ly|tv|cc|eu|de|fr|es|nl|ch|ru|ie|ca|au|nz|pl|pt|se|dk|cz|cn|jp"
+    "info|app|link|site|shop|store|online|page|website|live|club|pro|travel|holiday|london"
+    "|rent|rentals|homes|apartments|properties|villas|me|ly|tv|cc|eu|de|fr|es|nl|ch|ru|ie|ca"
+    "|au|nz|pl|pt|se|dk|cz|cn|jp"
 )
 _CONTACT: Final = re.compile(
     r"https?:|www\.|\S@\S|(?<!\w)@[a-z]|\w\.(?-i:[a-z]{2,6})/\w"
     r"|\w\.(?:com|net|org|co|uk|io|xyz|biz)\b"
-    rf"|\w\.(?-i:{_ENDINGS}|{_ENDINGS.upper()})\b|(?-i:[a-z][A-Z])\w*\.(?:{_ENDINGS})\b",
+    rf"|\w\.(?-i:{_ENDINGS})\b"
+    rf"|\b(?!wifi\b)(?-i:\w*[a-z][A-Z]\w*|[A-Z\d-]{{6,}})\.(?:{_ENDINGS})\b",
     re.IGNORECASE,
 )
 # Ten digits or more with nothing longer than a bracket and a space between them. Dates and
-# scores beside each other are that too, so a phone number is one that has digits to spare
-# once those are taken out.
+# scores beside each other are that too, so they are taken out first, and what is left is a
+# phone number if there is enough of it to ring. A date is a day and a month in either
+# order and a year this century or last. Two may be joined by a dash, but not where dashes
+# are also inside them, because 06-12-09-12-10 is a phone number.
 _DIGITS: Final = re.compile(r"(?:\d[\s().\-/\u2013]{0,3}){10,}")
 _DAY: Final = r"(?:0?[1-9]|[12]\d|3[01])"
-_MONTH: Final = r"(?:0?[1-9]|1[0-2])"
-_YEAR: Final = r"(?:\d{4}|\d{2})"
+_YEAR: Final = r"(?:(?:19|20)\d\d|\d\d)"
 _DATE_OR_SCORE: Final = re.compile(
-    rf"(?<![\d./-])(?:{_DAY}(?:[./-]{_MONTH}(?:[./-]{_YEAR})?)?\s?[-\u2013]\s?)?"
-    rf"{_DAY}[./-]{_MONTH}[./-]{_YEAR}(?![./-]?\d)"
+    rf"(?<![\d./-])(?:{_DAY}(?:[./]{_DAY}(?:[./]{_YEAR})?)?\s?[-\u2013]\s?)?"
+    rf"{_DAY}[./]{_DAY}[./]{_YEAR}(?![./-]?\d)"
+    rf"|(?<![\d./-]){_DAY}-{_DAY}-{_YEAR}(?![./-]?\d)"
     r"|(?<![\d./-])(?:10|\d(?:\.\d\d?)?)/(?:10|5)(?![./-]?\d)"
 )
-_SPARE_DIGITS: Final = 3
+_ENOUGH_TO_RING: Final = 7
 
 # Words in quotation marks. A single straight mark opens only where no word runs into it,
 # which leaves apostrophes alone, and not before the '90s or rock 'n' roll.
@@ -500,11 +505,13 @@ def check_piece(
     if not spans:
         return "not_found"
     # The same words can be in two sentences, and the words of one fact can begin another:
-    # "Pool", and "Pool table". The one copied whole is the one that was meant.
+    # "Pool", and "Pool table". One copied whole is the one that was meant. Otherwise it is
+    # the first, and never a later one because of what is wrong with that: "I would not say
+    # the flat was quiet" has the words "the flat was quiet" too.
     whole = [span for span in spans if loosened(source.text[slice(*span)]) == copied]
     if a_fact and not whole:
         return "part_of_a_fact"
-    for span in whole if a_fact else (*whole, *spans):
+    for span in whole or spans[:1]:
         if not _holds_a_contact(source.text[slice(*span)]):
             return Passage(source, span)
     return "contact"
@@ -534,7 +541,7 @@ def _holds_a_contact(text: str) -> bool:
     if _CONTACT.search(text):
         return True
     runs = (_DATE_OR_SCORE.sub("", run[0]) for run in _DIGITS.finditer(text))
-    return any(sum(char.isdigit() for char in left) >= _SPARE_DIGITS for left in runs)
+    return any(sum(char.isdigit() for char in left) >= _ENOUGH_TO_RING for left in runs)
 
 
 @dataclass(frozen=True, slots=True)
