@@ -1,6 +1,6 @@
 # Scout — What it costs to run
 
-By default one `scout ask` query can make up to 13 calls to Claude: one to parse the request, up to 11 as the agent chooses its steps, one for each of its 10 tool calls and one to finish, and one to write the answer. A rejected parse is retried once, which makes 14. No further call is made once the query has cost $0.10. `--mode fixed` makes only the first and the last. When nothing was found, or too little time is left, the answer is written by code and costs nothing. The only code that can reach the API is the boundary in `src/scout/llm/`. You supply your own `ANTHROPIC_API_KEY`, which is read from the environment and never committed, so running Scout costs whoever runs it rather than the author.
+By default one `scout ask` query can make up to 13 calls to Claude: one to parse the request, up to 11 as the agent chooses its steps, one for each of its 10 tool calls and one to finish, and one to write the answer. A rejected parse is retried once, which makes 14. After parsing, no further call is made once the query has cost $0.10. `--mode fixed` makes only the first and the last. When nothing was found, or too little time is left, the answer is written by code and costs nothing. The only code that can reach the API is the boundary in `src/scout/llm/`. You supply your own `ANTHROPIC_API_KEY`, which is read from the environment and never committed, so running Scout costs whoever runs it rather than the author.
 
 Four measures keep that cost down, and three of them are already implemented:
 
@@ -22,6 +22,8 @@ What a whole agent query has cost and taken, answer included, on the London inde
 | `abf55b9`, the first with an answer | 10, one of which found nothing | $0.0027 on average, $0.0014 to $0.0041 | 10 to 26 s | $0.0012 on average, 5 to 12 s |
 | `14ba6bb`, after the fixes | 5 | $0.0038 on average, $0.0031 to $0.0053 | 19 to 23 s | $0.0018 on average, 8 to 11 s |
 
-The versions are commits of the pull request that added the answer.
+The versions are commits of the pull request that added the answer. The code has changed since `14ba6bb`, and no run has been paid for with it.
+
+**An average hides the cache.** The runs of a round were made one after another, so all but the first read prompts the one before had cached. In the last round the first cost $0.0053, with nothing cached, and the four after it $0.0031 to $0.0040. A query by itself costs about what the first did.
 
 Scout needs Claude API credits.

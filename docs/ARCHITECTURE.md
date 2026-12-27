@@ -323,7 +323,8 @@ How each is counted:
 - **The answer has a clock of its own**, because the search's is the one that has run
   out after a timeout. It has `SCOUT_ANSWER_TIMEOUT_S` from when it starts, or what is
   left of the query if that is less. Ranking what was found and reading its reviews
-  share 3 seconds of it. The model call gets the rest, less half a second to check the
+  share 3 seconds, and get them however late the search ended, so that what it found is
+  not lost. The model call gets the rest, less half a second to check the
   reply in, and with under 5 seconds for it the call is not made. Settings that would
   give the answer the whole query, or under the 8.5 seconds its parts can need, are refused
   at startup. **These numbers are guesses.**
@@ -507,16 +508,17 @@ in that document as one unbroken run, allowing only for what a careful copy may 
 capitals, spacing, curly or straight quotation marks, kinds of dash, and punctuation at
 either end. A review passage must have at least 12 characters, so that "great" is
 evidence of nothing. What is printed is the document's own words, out to the ends of the
-sentence, so that "quiet at all" cannot be lifted from "not quiet at all". A stored fact has
+sentence, so that "quiet at all" cannot be lifted from "not quiet at all". No sentence ends
+before a small letter, because the rest of "NOT (!) quiet" is still to come. A stored fact has
 to be copied whole, for the same reason. A passage that fails is thrown away and counted,
 and a reason with none left goes with it.
 
 The API has a citations feature that does the looking up itself, and it was tried first.
 In five real answers, four of twelve reasons came back citing nothing, and three had the
 cited sentences pasted onto the end. It also cannot be combined with a response schema.
-With one, evidence is a field the model has to fill, and in 27 real answers since then every
-passage was found. **What neither can show is that the evidence supports the
-reason.** Five of the 24 reasons in the first ten whole runs held a false statement, with
+With one, evidence is a field the model has to fill. In 27 real answers since then every
+passage was found, and in nine more with the model's thinking turned off, all but two were. **What neither can show is that the evidence supports the
+reason.** At least five of the 24 reasons in the first ten whole runs said something false, with
 real evidence under every one. It is printed so that the reader can judge.
 
 **What went wrong in those five is now ruled out where code can do it.** Four told the guest
@@ -525,24 +527,36 @@ pick had to be one. The note now says only which listings the first place is kep
 of the four also said that nothing mentions a kitchen, which all three listings list. No
 filter has kitchens, so nothing had told the model. The common amenities a listing lists are
 now among its facts, by names from a fixed list, because an amenity can be any text a host
-typed. The list names 99.7% of what London listings give. For the rest nothing is said, so
-the model is told to write that nothing mentions a thing, not that it is not there. With the longer
+typed. One gets a name only when every other word in it is a known make, size or kind, so a
+wine refrigerator is not told as a refrigerator, nor a broken oven as an oven. That names 99.3%
+of what London listings give. For the rest nothing is said, so
+the model is told to write that nothing mentions a thing, not that it is not there. What was
+asked for is told as what is there: a filter finds a yoga mat for "gym", and the guest is told
+of exercise equipment. With the longer
 instructions, that took the prompt from about 5,000 tokens to about 8,000. The last counted one guest as
 two, so a reason in which "another guest" or several are said to have written something, with too
 few reviews behind it, is dropped. A count worded some other way gets through.
 
-Asked for the same ten answers again, the model gave 27 reasons, and Claude found none false
-when it checked each against the documents. That shows the fixes work on the requests they
-were made for. **On five new requests, 1 of 15 reasons was false**: a guest's slip in the middle
-of praise was passed on as a drawback, over a real quotation. Others left out something that
+Asked for the same ten answers again, the model gave 27 reasons, and 2 said something false.
+That shows the fixes work on the requests they were made for. **On five new requests, 2 of 15
+did**: a guest's slip in the middle of praise was passed on as a drawback, and a quiet
+neighbourhood became a quiet home, both over real quotations. Others left out something that
 mattered, or gave one side of a review. Code cannot see any of that ([all three rounds side by
 side](STATUS.md#what-the-answers-have-been-like)).
+
+**A contact is looked for by two simple rules that take too much.** A dot with small letters
+straight after it is an address, and seven digits in a row are a phone number. They replaced a
+list of endings and a pattern for dates, which grew with every review and still let some
+through. A missing space or a date can now cost a listing its quotation. The naming of amenities, these
+rules and the end of a sentence were all changed after the last real run, and have not met the
+real model.
 
 **The model thinks before it writes, at `low` effort**, and may use 3,000 tokens for both.
 Turned off on the same ten, it answered in 2 to 4 seconds in place of 7 to 11 and for half
 the money. But two passages were not in the reviews, one reason was dropped for miscounting
 guests, one recommendation did not come, and one reason offered a room in somebody's home as
-the guest's own kitchen. With thinking on, none of that happened.
+the guest's own kitchen. With thinking on, none of that happened, though 2 of its 27 reasons
+said something false.
 
 **Everything is in English**, whatever the request is in. The prompt says so. Reviews are
 quoted in the language they were written in, and are not translated.
@@ -563,13 +577,14 @@ the model does not write, code does:
 |---|---|
 | Nothing was found | That none meets the filters, if every listing was checked, or else that the search found nothing, and the budget searched. No call is made |
 | The reply was cut short after at least one whole recommendation whose reason can be kept | What it had finished, held to the same checks, and that there may be others |
-| The model timed out, refused, had finished nothing or replied in another shape, or the API failed | The best three by rank, with their facts and no reasons, and why there are none |
+| The model timed out, refused, had finished nothing or replied in another shape, or the API failed | The best three by rank, with what code prints of each and no reasons, and why there are none |
 | The query had reached its cost ceiling, or under 5 seconds were left | The same, and no call is made |
 | A reason could not be kept | Its listing is still recommended, without it |
 | Ranking or the reviews could not be read, or took over 3 seconds | An error. An order nobody measured would look like any other |
 
-What the answer says of prices, amenities, how many were found and whether a listing meets
-every filter is always written by code from what is stored.
+Each listing's price, which of the amenities asked for it lists, how many were found and whether
+a listing meets every filter are always written by code from what is stored. A reason that names
+a price is dropped. A guest's quoted words can name one.
 
 Every model setting defaults to Claude Haiku 5.5, which thinks before it answers unless
 told not to. Both kinds of thinking block the API returns, `thinking` and
@@ -1505,13 +1520,13 @@ if the agent finishes without calling a tool or a limit ends the run first.
 | `answer.recommendations[].candidate` | Which listing: its place in `candidates`, from 1 |
 | `answer.recommendations[].meets_request` | Whether it meets every filter Parse set. `true` is not "everything asked for": see `parse.unsupported_constraints` |
 | `answer.recommendations[].price` | Written by code in the terms the guest asked in, with the total first when a length of stay was given |
-| `answer.recommendations[].amenities_listed`, `amenities_not_listed` | Every amenity the request asked for or hinted at, by whether the listing's own list has it |
+| `answer.recommendations[].amenities_listed`, `amenities_not_listed` | What the listing lists of the amenities the request asked for or hinted at, by our name for what is there, and those it has nothing of. One it has under no name of ours is in neither |
 | `answer.recommendations[].reason` | The model's words, checked. `null` when it wrote none, or none that could stay. Left out by `--redact` |
 | `answer.recommendations[].quotes`, `facts` | What the reason rests on: sentences from the scrubbed reviews, one entry for each guest, and stored facts. `quotes` is left out by `--redact` |
 | `answer.recommendations[].reason_dropped` | Why the reason was thrown away, if one was: `blank`, `too_long`, `no_evidence`, `misquoted`, `miscounted` (it speaks of more guests than there are reviews behind it), `price` or `contact` |
 | `answer.no_reasons` | Why code wrote the whole answer, or `null`: `cost_ceiling`, `no_time`, `timed_out`, `refused`, `cut_short`, `unreadable` or `call_failed` |
 | `answer.cut_short` | `true` when the model ran out of room and the recommendations after these were lost |
-| `answer.reasons_dropped`, `evidence_dropped` | Every reason and every piece of evidence thrown away, by kind, those for listings not recommended included. A reason about a listing that was not sent is an `unknown_listing`. Evidence is dropped as `no_such_document`, `another_listing`, `not_found`, `too_short`, `part_of_a_fact`, `contact` or `too_many` |
+| `answer.reasons_dropped`, `evidence_dropped` | Every reason and every piece of evidence thrown away, by kind, those for listings not recommended included. A second reason for a listing that has a good one is passed over and not counted. A reason about a listing that was not sent is an `unknown_listing`. Evidence is dropped as `no_such_document`, `another_listing`, `not_found`, `too_short`, `part_of_a_fact`, `contact` or `too_many` |
 | `answer.rank_ms`, `reviews_ms`, `write_ms` | How long the answer's three parts took. `write_ms` is `null` when the model was not asked |
 | `redacted` | `false` here. With `--redact`, `true`, and the document is built from the allowlist `POSTABLE` in `src/scout/graph/trace.py`. Each candidate keeps only its rank (its position), distance and the fields a filter tests. Each tool call keeps its tool name, the arguments named in the filter vocabulary with their values as they ran, the numbers that came back, and the kind of any mistake. Coordinates, `explanation`, each reason, what guests wrote, and every attempt's and tool call's search text are left out (Parse's is kept as `parse.semantic_query`), as is any key, at any depth, that the allowlist does not name. A list item it cannot keep stays as `null`, so positions hold. It keeps the same `schema_version` and is that shape *minus* what was left out, so a consumer checks `redacted` before relying on a field |
 | `usage` | Every priced call, then the totals. All counts come from the API response, never from an estimate, and `output_tokens` includes any thinking. A call's `model` is the one the API says served it. For an alias such as `claude-haiku-4-5` that is the dated snapshot. `claude-haiku-5-5` has no dated snapshot. The figures in the example show the shape of a call that read Parse's prefix from the cache, priced at Haiku 5.5's rates. They are not a recorded run. Costs are printed as Python floats, so small ones appear in exponent form |

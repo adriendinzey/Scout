@@ -423,7 +423,7 @@ def test_the_fake_backend_is_refused_before_the_encoder_loads(
     [
         (
             (),
-            "up to 11 more as the agent searches, and one to write the answer. No call is made",
+            "up to 11 more as the agent searches, and one to write the answer. After parsing, none",
             "",
         ),
         (

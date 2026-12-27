@@ -12,8 +12,8 @@ Notable changes to Scout. Format loosely follows
   returns words copied from the listing's reviews or stored facts. Code finds them in the
   document they were said to come from, prints that document's own words under the reason,
   and drops a reason with nothing real behind it. Whether they support the reason is left
-  to the reader. Prices, amenities, counts and whether a listing meets every filter are
-  written by code. The last
+  to the reader. Each listing's price, its amenities, the counts and whether it meets every
+  filter are written by code. The last
   20 of a query's 60 seconds are kept for it (`SCOUT_ANSWER_TIMEOUT_S`), and when the model
   gives nothing usable, code writes the answer without reasons and says why. `--json` has
   it under `answer`, and `--redact` leaves out the reasons and the guests' words.

@@ -26,7 +26,7 @@ curl -LsSf https://astral.sh/uv/install.sh | sh    # uv (Python + venv manager)
 git clone https://github.com/adriendinzey/scout.git ~/code/scout
 cd ~/code/scout
 
-uv sync --all-extras       # --all-extras pulls torch for the embedder (~2 GB)
+uv sync --all-extras       # --all-extras pulls torch for the embedder: 5.8 GB installed
 cp .env.example .env       # then add your ANTHROPIC_API_KEY
 
 docker compose up -d --wait   # first build compiles Brindle; takes a few minutes
