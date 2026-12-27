@@ -274,7 +274,9 @@ def test_the_most_a_call_could_cost_is_well_above_what_it_likely_will() -> None:
     assert 0 < likely_cost(asked) < 0.8 * most_it_could_cost(asked)
 
 
-def test_a_call_that_timed_out_is_counted_as_the_most_it_could_have_cost(tmp_path: Path) -> None:
+def test_a_call_that_timed_out_is_counted_as_the_most_it_could_have_cost(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     """It may have been billed. It is not tried again, and nothing after it is asked."""
     client = StubClient(anthropic.APITimeoutError(request=cast(Any, None)))
     purse = Purse(max_calls=5, max_usd=1.0)
@@ -286,6 +288,7 @@ def test_a_call_that_timed_out_is_counted_as_the_most_it_could_have_cost(tmp_pat
     kept = record(tmp_path)
     assert kept["cost_is_a_ceiling"] is True
     assert "LlmTimeoutError" in kept["error"]
+    assert f"counted as at most ${purse.spent_usd:.5f}" in capsys.readouterr().out
 
 
 def test_a_reply_scout_cannot_read_is_priced_and_kept_and_the_next_is_asked(

@@ -62,11 +62,11 @@ from scout.llm.usage import UsageAccumulator
 
 REQUESTS = Path(__file__).with_suffix(".txt")
 
-#: Two real runs came to $0.0030 and $0.0033 up to the end of their search, and five real
-#: answers to $0.0008 each.
-LIKELY_RUN_USD = 0.004
+#: The mean of the first ten was $0.0027 and the dearest $0.0041. The answer has been sent
+#: more since.
+LIKELY_RUN_USD = 0.003
 
-#: Twice the longest prompt of those two runs, which was 9,157 tokens.
+#: Nearly twice the longest prompt of the first twelve real runs, which was 10,674 tokens.
 LONGEST_PROMPT_TOKENS = 20_000
 
 

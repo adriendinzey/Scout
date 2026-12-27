@@ -15,10 +15,10 @@ from typing import Any
 
 import pytest
 from psycopg import sql
-from scripts import whole_runs
+from scripts import answer_check, whole_runs
 from scripts.answer_check import brief_for, check, from_saved_run
 
-from scout.graph.answer import CONSIDERED, WHOLE_PLACE, build_request
+from scout.graph.answer import CONSIDERED, WHOLE_PLACE, WRITING, build_request
 from scout.graph.build import open_services, run_query
 from scout.graph.state import RunResult, Services
 from scout.graph.trace import LookupNames, run_to_json
@@ -135,6 +135,27 @@ def test_a_dry_run_of_the_check_sends_nothing(
 
     (page,) = tmp_path.glob("01-*.txt")
     assert "Not sent: a dry run." in page.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("way", ["off", "low", None])
+def test_the_way_to_write_is_chosen_for_a_batch_from_the_command(
+    way: str | None,
+    run: RunResult,
+    services: Services,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(answer_check, "get_settings", graph_settings)
+    chosen = [] if way is None else ["--thinking", way]
+    out = tmp_path / "out"
+
+    assert answer_check.main([str(saved(run, services, tmp_path)), "--out", str(out), *chosen]) == 0
+
+    (record,) = out.glob("01-*.json")
+    request = json.loads(record.read_text(encoding="utf-8"))["request"]
+    writing = answer_check.WAYS.get(way or "", WRITING)
+    assert request["max_tokens"] == writing.max_tokens
+    assert ("thinking" in request) is (way == "off")
 
 
 def test_a_run_ends_in_an_answer_from_what_it_found(run: RunResult) -> None:
