@@ -460,7 +460,8 @@ def test_a_limit_under_a_cent_is_not_shown_as_nothing(monkeypatch: pytest.Monkey
 
 def test_the_help_states_the_limits_the_settings_default_to() -> None:
     """The help is written by hand, so nothing but this ties its numbers to the code."""
-    told = " ".join(ask("--help").stdout.split())
+    # In CI it comes in colour, with the codes between its lines.
+    told = " ".join(re.sub(r"\x1b\[[\d;]*m", "", ask("--help").stdout).split())
     default = {name: field.default for name, field in Settings.model_fields.items()}
 
     assert f"makes up to {default['max_tool_calls'] + 1} more" in told
