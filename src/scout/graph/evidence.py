@@ -16,7 +16,12 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final, Protocol
 
-from scout.data.amenities import columns_for_spelling, ordinary_amenities, ordinary_amenity
+from scout.data.amenities import (
+    columns_for_spelling,
+    mentions_amenity,
+    ordinary_amenities,
+    ordinary_amenity,
+)
 from scout.graph.parse import ParseResult
 from scout.retrieval.filters import Filters
 from scout.retrieval.ranking import RankedListing, rank_listings
@@ -53,7 +58,7 @@ class Evidence:
     #: is there and not by the name asked: a yoga mat meets a filter for a gym, and is not
     #: a gym. Never the host's spelling, which can be free text.
     amenities: tuple[str, ...] = ()
-    #: Those asked about that its list has nothing of.
+    #: Those asked about that its list does not so much as mention.
     missing: tuple[str, ...] = ()
     #: The rest of its list, as far as :func:`~scout.data.amenities.ordinary_amenities`
     #: has a name for it. What an answer can be told about an ask no filter expresses.
@@ -122,7 +127,8 @@ def _asked_about(
     """What a listing's own list has of ``wanted``, by our names for it, and what it lacks.
 
     Found the way an amenity filter finds it, by the wide group a spelling is in. One that
-    was found and has no name of ours is neither: nothing can be said of it.
+    was found and has no name of ours is neither: nothing can be said of it. Nor can it of
+    one that a host's own words only mention, such as "Tumble dryer".
     """
     there: dict[str, None] = {}
     missing: list[str] = []
@@ -136,7 +142,8 @@ def _asked_about(
             or group & (columns_for_spelling(raw) | columns_for_spelling(ours or ""))
         ]
         there |= dict.fromkeys(ours for ours in found if ours)
-        missing += [] if found else [name]
+        unsure = any(ours is None and mentions_amenity(raw, name) for raw, ours in names.items())
+        missing += [] if found or unsure else [name]
     return tuple(there), tuple(missing)
 
 
