@@ -173,7 +173,7 @@ def short_result_note(search: SearchResult) -> str | None:
     if attempt.found_all:
         return "Every searchable listing was checked: no others match these filters."
     if attempt.post_filtered:
-        arguments = filter_arguments(attempt.post_filter_columns, attempt.filters)
+        arguments = filter_arguments(attempt.weakened_by, attempt.filters)
         many = len(arguments) > 1
         reason = (
             f"the filter{'s' if many else ''} on {' and '.join(arguments)} could not be "
@@ -213,7 +213,7 @@ class SearchListingsResult:
                 listing_row(candidate, attempt.filters) for candidate in self.search.candidates
             ],
         }
-        post_filtered = filter_arguments(attempt.post_filter_columns, attempt.filters)
+        post_filtered = filter_arguments(attempt.weakened_by, attempt.filters)
         if post_filtered and not attempt.exact:
             body["post_filtered"] = post_filtered
         excludes_unknown = filter_arguments(attempt.null_excluding_columns, attempt.filters)

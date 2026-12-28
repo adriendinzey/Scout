@@ -162,6 +162,17 @@ class TestShortResults:
         assert "the filter on neighbourhoods could not be applied" in note
         assert "it was checked on only" in note
 
+    def test_a_length_of_stay_does_not_make_a_result_look_weaker_than_it_is(self) -> None:
+        """It is checked after the scan on every search that has one, and most listings pass."""
+        asked = Filters(max_minimum_nights=14, stay_nights=14)
+        after_the_scan = ("maximum_nights",)
+        full = search_result(asked, [candidate(1)], limit=1, post_filter_columns=after_the_scan)
+        assert set(SearchListingsResult(full).to_json()) == {"returned", "limit", "listings"}
+        # Short, and never checked against every listing: true of any search, so said as for any.
+        short = search_result(asked, [], limit=10, post_filter_columns=after_the_scan)
+        note = short_result_note(short)
+        assert note is not None and "the index can miss most of them" in note
+
     def test_a_short_pushed_down_search_still_points_at_the_exact_count(self) -> None:
         note = short_result_note(search_result(Filters(min_rating=4.9), [], limit=10))
         assert note is not None

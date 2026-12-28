@@ -69,6 +69,7 @@ RAW_LISTING: dict[str, str | None] = {
     "amenities": '["Wifi", "Carbon monoxide alarm", "Coffee maker"]',
     "price": "$234.50",
     "minimum_nights": "1",
+    "maximum_nights": "28",
     "number_of_reviews": "196",
     "review_scores_rating": "4.55",
     "review_scores_location": "4.54",
@@ -215,6 +216,7 @@ class TestValuesNoColumnCanHold:
             ("beds", "-40000"),
             ("accommodates", "40000"),
             ("minimum_nights", "99999999999"),
+            ("maximum_nights", "99999999999"),
             ("number_of_reviews", "99999999999"),
             ("id", "99999999999999999999999"),
         ],
@@ -372,12 +374,17 @@ class TestParseListingRow:
         assert listing.price_gbp == pytest.approx(234.50)
         assert listing.accommodates == 5
         assert listing.bathrooms == pytest.approx(1.0)
+        assert (listing.minimum_nights, listing.maximum_nights) == (1, 28)
         assert listing.rating == pytest.approx(4.55)
         assert listing.host_is_superhost is True
         assert listing.amenities == ("Wifi", "Carbon monoxide alarm", "Coffee maker")
 
     def test_an_empty_instant_bookable_is_unknown(self) -> None:
         assert parse_listing_row(RAW_LISTING).instant_bookable is None
+
+    def test_an_empty_longest_stay_is_unknown_and_the_listing_is_kept(self) -> None:
+        """Unlike the shortest one, which no listing can be stored without."""
+        assert parse_listing_row({**RAW_LISTING, "maximum_nights": ""}).maximum_nights is None
 
     def test_a_missing_description_is_none(self) -> None:
         listing = parse_listing_row({**RAW_LISTING, "description": ""})
@@ -508,6 +515,7 @@ def test_a_listing_row_names_exactly_the_columns_the_loader_writes() -> None:
         "beds",
         "bathrooms",
         "minimum_nights",
+        "maximum_nights",
         "rating",
         "location_score",
         "cleanliness_score",

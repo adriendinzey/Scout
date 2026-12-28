@@ -55,6 +55,7 @@ from scout.retrieval.filters import Filters
 from scout.retrieval.pool import Connection, Pool
 from scout.retrieval.query import (
     DEFAULT_SELECT_COLUMNS,
+    LONGEST_STAY,
     QueryPlan,
     RetrievalQuery,
     exact_query,
@@ -183,8 +184,18 @@ class Attempt:
     latency_ms: float
 
     @property
+    def weakened_by(self) -> tuple[str, ...]:
+        """The `post_filter_columns` that can leave a search short of what matches.
+
+        Not the longest stay. Most listings take the stay a guest names, and those left
+        keep their order, so a search that filled its limit lost nothing to it. One that
+        did not is checked, or says that it was not.
+        """
+        return tuple(column for column in self.post_filter_columns if column != LONGEST_STAY)
+
+    @property
     def post_filtered(self) -> bool:
-        return bool(self.post_filter_columns)
+        return bool(self.weakened_by)
 
     @property
     def found_all(self) -> bool:

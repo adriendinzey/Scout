@@ -8,8 +8,8 @@ only chooses among what is offered here, and is never asked what a listing gives
 - **A backup** gives one thing up. It comes after the main picks, under a heading that names
   it: "If you could go £12 over your £90 a night". When there is no main pick and nothing
   gives up so little, those that give up the fewest things are offered, and all are named.
-- **Never offered:** a place too small for the group. Nor, while there is another, one that
-  guests rate terribly or one far over the budget.
+- **Never offered:** a place too small for the group, or that does not take a stay that long.
+  Nor, while there is another, one that guests rate terribly or one far over the budget.
 """
 
 from __future__ import annotations
@@ -68,8 +68,11 @@ DOES_WITHOUT: Final[Mapping[str, str]] = {
     "host_is_superhost": "a superhost",
 }
 
+#: The filters a listing may not break and still be offered, whatever else there is.
+NEVER_GIVEN_UP: Final = frozenset({"min_accommodates", "stay_nights"})
+
 #: For each filter on what a listing states, the field of `Candidate` it is held against and
-#: what that is called. Group size is not here, because it is never given up.
+#: what that is called. Those never given up are not here.
 STATED: Final[Mapping[str, tuple[str, str]]] = {
     "min_price": ("price_gbp", "price"),
     "max_price": ("price_gbp", "price"),
@@ -95,7 +98,7 @@ class Offer(NamedTuple):
 
 def offers(ranked: Sequence[RankedListing], asked: Filters) -> tuple[Offer, ...]:
     """Every listing that may be recommended, in rank order. See the module docstring."""
-    fit = [item for item in ranked if "min_accommodates" not in item.missed]
+    fit = [item for item in ranked if NEVER_GIVEN_UP.isdisjoint(item.missed)]
     fit = [item for item in fit if not _rated_terribly(item.candidate)] or fit
     own_place = not names_a_kind(asked) and any(
         item.meets_request and is_whole(item.candidate) for item in fit

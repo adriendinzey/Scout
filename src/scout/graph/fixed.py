@@ -276,7 +276,7 @@ def _call[ResultT](
             the call. A refusal goes back to the agent, which can correct itself.
             Here nothing would, and carrying on would search for something else.
     """
-    context = runtime.context
+    context, asked = runtime.context, state["parsed"].filters
     if out_of_time(context.search_remaining_s()):
         return None
     tools = ToolContext(
@@ -285,7 +285,8 @@ def _call[ResultT](
             vocabulary=context.services.grounding,
             settings=context.services.settings,
         ),
-        guest_floor=state["parsed"].filters.min_accommodates,
+        guest_floor=asked.min_accommodates,
+        stay_nights=asked.stay_nights,
     )
     try:
         outcome = call_tool(tool, arguments, tools)

@@ -89,6 +89,7 @@ _LISTING_COLUMNS = (
     "beds",
     "bathrooms",
     "minimum_nights",
+    "maximum_nights",
     "rating",
     "location_score",
     "cleanliness_score",
@@ -119,6 +120,7 @@ CREATE TEMP TABLE listings_staging (
     beds              int2,
     bathrooms         float4,
     minimum_nights    int4   NOT NULL,
+    maximum_nights    int4,
     rating            float4,
     location_score    float4,
     cleanliness_score float4,
@@ -152,13 +154,13 @@ _UPSERT_LISTINGS = """
 INSERT INTO listings (
     source_listing_id, name, description, neighbourhood_id, room_type_id,
     property_type_id, latitude, longitude, price_gbp, accommodates, bedrooms, beds,
-    bathrooms, minimum_nights, rating, location_score, cleanliness_score,
+    bathrooms, minimum_nights, maximum_nights, rating, location_score, cleanliness_score,
     number_of_reviews, instant_bookable, host_is_superhost, amenities
 )
 SELECT DISTINCT ON (source_listing_id)
     source_listing_id, name, description, neighbourhood_id, room_type_id,
     property_type_id, latitude, longitude, price_gbp, accommodates, bedrooms, beds,
-    bathrooms, minimum_nights, rating, location_score, cleanliness_score,
+    bathrooms, minimum_nights, maximum_nights, rating, location_score, cleanliness_score,
     number_of_reviews, instant_bookable, host_is_superhost, amenities
 FROM listings_staging
 ORDER BY source_listing_id, ctid
@@ -176,6 +178,7 @@ ON CONFLICT (source_listing_id) DO UPDATE SET
     beds              = EXCLUDED.beds,
     bathrooms         = EXCLUDED.bathrooms,
     minimum_nights    = EXCLUDED.minimum_nights,
+    maximum_nights    = EXCLUDED.maximum_nights,
     rating            = EXCLUDED.rating,
     location_score    = EXCLUDED.location_score,
     cleanliness_score = EXCLUDED.cleanliness_score,
@@ -583,6 +586,7 @@ def _copy_listings(
                     listing.beds,
                     listing.bathrooms,
                     listing.minimum_nights,
+                    listing.maximum_nights,
                     listing.rating,
                     listing.location_score,
                     listing.cleanliness_score,

@@ -259,6 +259,7 @@ class _Run:
                 settings=services.settings,
             ),
             guest_floor=asked.min_accommodates,
+            stay_nights=asked.stay_nights,
         )
         self._calls: list[ToolCall] = []
         self._searches: list[SearchResult] = []

@@ -187,7 +187,7 @@ EXPECTED: Final[dict[str, Expected]] = {
     # total unless the user says it is nightly. That was decided by the project's
     # owner after two recordings; until then this expected £200 a night.
     "dates_and_landmark": Expected(
-        Filters(max_price=100, max_minimum_nights=2),
+        Filters(max_price=100, max_minimum_nights=2, stay_nights=2),
         semantic_mentions=("quiet", "British Museum"),
         unsupported_mentions=("British Museum", "June"),
     ),
@@ -279,12 +279,13 @@ EXPECTED: Final[dict[str, Expected]] = {
             max_price=130,
             min_accommodates=2,
             max_minimum_nights=5,
+            stay_nights=5,
         ),
     ),
     # A week is seven nights, a couple is two people, and a park without a name
     # is a setting.
     "budget_for_a_week": Expected(
-        Filters(max_price=140, min_accommodates=2, max_minimum_nights=7),
+        Filters(max_price=140, min_accommodates=2, max_minimum_nights=7, stay_nights=7),
         semantic_mentions=("peaceful", "park"),
     ),
     # --- What a kind of home asks for, decided by the owner: a flat, an apartment

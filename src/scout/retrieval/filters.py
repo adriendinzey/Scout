@@ -93,6 +93,11 @@ class Filters(BaseModel):
     # A stay is impossible if the listing demands more nights than the guest
     # wants, so the guest's trip length is an upper bound on `minimum_nights`.
     max_minimum_nights: int | None = Field(default=None, ge=1)
+    # The same number, held against the longest stay a listing takes. A filter of its
+    # own so that loosening the one above never brings back a place that does not take
+    # the stay, and so that a listing breaking one end is not taken for breaking the
+    # other. Nobody writes it: `resolve_names` sets it, and nothing loosens it.
+    stay_nights: int | None = None
 
     # --- quality -------------------------------------------------------------
     min_rating: float | None = Field(default=None, ge=0.0, le=MAX_RATING)

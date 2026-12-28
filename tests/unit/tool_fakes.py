@@ -243,6 +243,7 @@ def context(
     listings: FakeListings | None = None,
     *,
     guest_floor: int | None = None,
+    stay_nights: int | None = None,
     settings: Settings = SETTINGS,
 ) -> ToolContext:
     return ToolContext(
@@ -252,6 +253,7 @@ def context(
             settings=settings,
         ),
         guest_floor=guest_floor,
+        stay_nights=stay_nights,
     )
 
 

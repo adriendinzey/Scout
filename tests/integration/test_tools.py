@@ -268,11 +268,16 @@ def retriever(pool: Pool) -> Retriever:
 
 
 def _context(
-    listings: Any, vocabulary: Grounding, *, guest_floor: int | None = None
+    listings: Any,
+    vocabulary: Grounding,
+    *,
+    guest_floor: int | None = None,
+    stay_nights: int | None = None,
 ) -> ToolContext:
     return ToolContext(
         services=ToolServices(listings=listings, vocabulary=vocabulary, settings=SETTINGS),
         guest_floor=guest_floor,
+        stay_nights=stay_nights,
     )
 
 

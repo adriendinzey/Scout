@@ -121,18 +121,19 @@ class TestRejectedRowsAreCounted:
         header = (
             "id,name,description,neighbourhood_cleansed,room_type,property_type,latitude,"
             "longitude,price,accommodates,bedrooms,beds,bathrooms,bathrooms_text,"
-            "minimum_nights,number_of_reviews,review_scores_rating,review_scores_location,"
+            "minimum_nights,maximum_nights,number_of_reviews,"
+            "review_scores_rating,review_scores_location,"
             "review_scores_cleanliness,instant_bookable,host_is_superhost,amenities\n"
         )
         good = (
             "1,Canal studio,Quiet,Hackney,Entire home/apt,Entire rental unit,51.54,-0.05,"
-            '$150.00,2,1,1,1.0,1 bath,2,12,4.8,4.7,4.9,,t,"[""Wifi""]"\n'
+            '$150.00,2,1,1,1.0,1 bath,2,90,12,4.8,4.7,4.9,,t,"[""Wifi""]"\n'
         )
         # No minimum_nights: five London listings are like this, and the column
         # is NOT NULL because a listing without one cannot be booked or cited.
         missing_minimum_nights = (
             "2,Park room,Bright,Islington,Private room,Private room in home,51.55,-0.10,"
-            '$90.00,1,1,1,1.0,1 shared bath,,4,4.5,4.4,4.6,,f,"[""Wifi""]"\n'
+            '$90.00,1,1,1,1.0,1 shared bath,,90,4,4.5,4.4,4.6,,f,"[""Wifi""]"\n'
         )
         path.write_text(header + good + missing_minimum_nights, encoding="utf-8")
 

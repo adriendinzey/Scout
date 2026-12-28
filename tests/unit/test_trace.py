@@ -727,6 +727,27 @@ def test_a_search_that_filled_its_limit_is_not_warned_about_being_short() -> Non
     assert "checked after the scan: neighbourhoods, so a closer match may be missing" in text
 
 
+def test_a_length_of_stay_adds_no_caveat_and_is_shown_once() -> None:
+    asked = Filters(max_minimum_nights=14, stay_nights=14)
+    found = attempt(
+        filters=asked,
+        branches=(),
+        null_excluding_columns=(),
+        rows=100,
+        index_rows=100,
+        post_filter_columns=("maximum_nights",),
+    )
+    result = run(parsed=parsed(filters=asked), attempts=(found,))
+    text = render_trace(result, NAMES)
+
+    assert len(steps(result)) == 1, "a note under the search"
+    assert "max_minimum_nights=14" in text and "stay_nights" not in text
+    # The record keeps what the trace has no need to say.
+    (recorded,) = run_to_json(result, NAMES)["attempts"]
+    assert recorded["post_filter_columns"] == ["maximum_nights"]
+    assert "stay_nights" not in recorded["filters"]
+
+
 def test_a_short_search_that_was_not_checked_says_more_may_match() -> None:
     """With the check turned off, or with no time left for it."""
     short = attempt(null_excluding_columns=(), branches=(), rows=4, index_rows=4)
@@ -1435,13 +1456,15 @@ def test_every_filter_key_is_present_whether_constrained_or_not() -> None:
 def test_a_new_filter_field_cannot_slip_into_the_json_undocumented() -> None:
     # Filters' own field list, with the three id fields renamed to names. A
     # field added to Filters appears in the JSON on its own, and fails here
-    # until FILTER_KEYS and the documented example are updated with it.
+    # until FILTER_KEYS and the documented example are updated with it. The length
+    # of the stay is left out: `max_minimum_nights` says it already.
     renamed = {
         "neighbourhood_ids": "neighbourhoods",
         "room_type_ids": "room_types",
         "property_type_ids": "property_types",
     }
-    assert [renamed.get(field, field) for field in Filters.model_fields] == FILTER_KEYS
+    shown = [field for field in Filters.model_fields if field != "stay_nights"]
+    assert [renamed.get(field, field) for field in shown] == FILTER_KEYS
 
 
 def test_lookups_appear_as_names_never_ids() -> None:

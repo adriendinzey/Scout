@@ -154,11 +154,16 @@ def _partition(names: Iterable[str], known: Container[str]) -> tuple[list[str], 
     return kept, rejected
 
 
-def resolve_names(named: NamedFilters, vocabulary: Vocabulary) -> ResolvedFilters:
+def resolve_names(
+    named: NamedFilters, vocabulary: Vocabulary, *, stay_nights: int | None = None
+) -> ResolvedFilters:
     """Turn a named filter set into ``Filters`` of ids, setting unknown names aside.
 
     An unknown name is left out of the filters and reported, never passed on:
     what the caller does about it is the caller's decision. Pure.
+
+    A length of stay is held to at both ends. ``stay_nights`` is how long the guest is
+    staying, for a caller that knows it from the request. Otherwise ``named`` says.
 
     Raises:
         ValidationError: if a value breaks a bound ``Filters`` enforces -- a
@@ -182,6 +187,7 @@ def resolve_names(named: NamedFilters, vocabulary: Vocabulary) -> ResolvedFilter
             **named.model_dump(include=set(PASSTHROUGH_FIELDS)),
             **lookups,
             "amenities": tuple(amenities),
+            "stay_nights": stay_nights or named.max_minimum_nights,
         }
     )
     return ResolvedFilters(filters=filters, unknown=tuple(unknown))

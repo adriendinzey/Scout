@@ -68,6 +68,7 @@ REQUIRED_LISTING_COLUMNS = frozenset(
         "bathrooms",
         "bathrooms_text",
         "minimum_nights",
+        "maximum_nights",
         "number_of_reviews",
         "review_scores_rating",
         "review_scores_location",
@@ -156,6 +157,7 @@ class ListingRow:
     beds: int | None
     bathrooms: float | None
     minimum_nights: int
+    maximum_nights: int | None
     rating: float | None
     location_score: float | None
     cleanliness_score: float | None
@@ -479,6 +481,7 @@ def parse_listing_row(raw: Mapping[str, str | None]) -> ListingRow:
         beds=parse_int(raw.get("beds"), field="beds", fits=INT2),
         bathrooms=bathrooms,
         minimum_nights=minimum_nights,
+        maximum_nights=parse_int(raw.get("maximum_nights"), field="maximum_nights", fits=INT4),
         rating=parse_float(
             raw.get("review_scores_rating"), field="review_scores_rating", fits=FLOAT4_MAX
         ),
