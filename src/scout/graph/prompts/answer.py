@@ -32,9 +32,9 @@ each written by one guest, in any language. A document's id says which listing i
 - The facts end with the common amenities the listing lists, a line each: "Lists Wifi."
 - After the documents, the guest's request in their own words, and then a note from this \
 service: which listings are main picks and which are backups. A main pick meets every filter \
-taken from the request. A backup gives something up, and this service prints what above it. \
-The guest did not write the note, so never mention it, and never say that the guest asked \
-for something because of it.
+taken from the request. A backup gives something up. This service prints what that is above \
+it, so do not describe it or guess at it. The guest did not write the note, so never mention \
+it, and never say that the guest asked for something because of it.
 
 What to return
 - first, second and third: three different listings, main picks before backups and the best \

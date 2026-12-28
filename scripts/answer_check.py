@@ -54,13 +54,12 @@ from scout.graph.answer import (
     answer_from,
     build_request,
     check_evidence,
+    consider,
     read_reply,
-    wanted_amenities,
 )
 from scout.graph.build import open_services
-from scout.graph.evidence import fetch_evidence, rank_candidates
+from scout.graph.evidence import rank_candidates
 from scout.graph.limits import ANSWER_READS_S, answer_call_s
-from scout.graph.offers import shortlist
 from scout.graph.parse import Grounding, ParseResult, ground
 from scout.graph.state import RunStopReason, Services, gather_candidates
 from scout.graph.trace import SCHEMA_VERSION, render_answer
@@ -174,12 +173,7 @@ def brief_for(ask: Ask, services: Services) -> Brief:
         parsed=ask.parsed,
         attempts=tuple(search.attempt for search in searches),
         stop_reason=ask.stop_reason,
-        found=found,
-        considered=fetch_evidence(
-            shortlist(found, ask.parsed.filters),
-            source=source,
-            amenities=wanted_amenities(ask.parsed),
-        ),
+        considered=consider(found, ask.parsed, source),
     )
 
 
@@ -266,12 +260,12 @@ def check(asks: Iterable[Ask], services: Services, out: Path, sender: Sender | N
     for number, ask in enumerate(asks, start=1):
         brief = brief_for(ask, services)
         if not brief.considered:
-            say(f"{number} {ask.name}: nothing was found, so an answer would make no call")
+            say(f"{number} {ask.name}: nothing to recommend, so an answer would make no call")
             continue
         request = build_request(brief, model=services.settings.model_answer)
         reviews = sum(len(evidence.reviews) for evidence in brief.considered)
         say(
-            f"{number} {ask.name}: {len(brief.considered)} listings of {len(brief.found)} found, "
+            f"{number} {ask.name}: {len(brief.considered)} listings, "
             f"{reviews} reviews. About ${likely_cost(request):.5f}, at most "
             f"${most_it_could_cost(request):.5f}"
         )

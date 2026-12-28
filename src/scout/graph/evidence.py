@@ -63,6 +63,9 @@ class Evidence:
     #: The rest of its list, as far as :func:`~scout.data.amenities.ordinary_amenities`
     #: has a name for it. What an answer can be told about an ask no filter expresses.
     ordinary: tuple[str, ...] = ()
+    #: What a guest gives up by taking it, as a heading. ``None`` for a main pick.
+    #: :func:`scout.graph.answer.consider` works it out.
+    trade: str | None = None
 
 
 def rank_candidates(

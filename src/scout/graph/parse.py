@@ -140,19 +140,18 @@ class ParseError(Exception):
 #: changes what Parse reports, and the others what an answer says it could not check.
 UnsupportedKind = Literal["dates", "named_place", "amenity", "currency", "quality", "other"]
 
-#: What the answer says about a name the vocabulary does not contain, by the
-#: response field it was written into. Which fields hold names, and how they
-#: become ids, is `scout.retrieval.vocabulary`'s: the agent's tools resolve
-#: names the same way.
-_UNGROUNDED_REASONS: Final[Mapping[str, str]] = {
-    "neighbourhoods": "not a neighbourhood Scout knows",
-    "room_types": "not a room type Scout knows",
-    "property_types": "not a property type Scout knows",
-    "amenities": "Scout has no filter for this amenity",
-}
-_UNGROUNDED_KINDS: Final[Mapping[str, UnsupportedKind]] = {
-    "neighbourhoods": "named_place",
-    "amenities": "amenity",
+#: The same, and what code can tell besides: that an ask is a kind of place no filter has,
+#: such as a castle. Not in the schema, so a model never picks it.
+AskKind = UnsupportedKind | Literal["kind_of_place"]
+
+#: What a name the vocabulary does not contain is reported as, by the response field it was
+#: written into. Which fields hold names, and how they become ids, is
+#: `scout.retrieval.vocabulary`'s: the agent's tools resolve names the same way.
+_UNGROUNDED: Final[Mapping[str, tuple[AskKind, str]]] = {
+    "neighbourhoods": ("named_place", "not a neighbourhood Scout knows"),
+    "room_types": ("kind_of_place", "not a room type Scout knows"),
+    "property_types": ("kind_of_place", "not a property type Scout knows"),
+    "amenities": ("amenity", "Scout has no filter for this amenity"),
 }
 
 
@@ -289,7 +288,7 @@ class UnsupportedConstraint(BaseModel):
 
     constraint: str
     reason: str
-    kind: UnsupportedKind = "other"
+    kind: AskKind = "other"
 
 
 class ReportedConstraint(BaseModel):
@@ -532,12 +531,9 @@ def ground(body: Mapping[str, Any], grounding: Grounding) -> ParseResult:
     reported = unmet_asks(output)
 
     moved = tuple(
-        UnsupportedConstraint(
-            constraint=item.value,
-            reason=_UNGROUNDED_REASONS[item.field],
-            kind=_UNGROUNDED_KINDS.get(item.field, "other"),
-        )
+        UnsupportedConstraint(constraint=item.value, kind=kind, reason=reason)
         for item in ungrounded
+        for kind, reason in (_UNGROUNDED[item.field],)
         if not _already_reported(item.value, reported)
     )
     if ungrounded:
@@ -606,13 +602,19 @@ def unmet_asks(output: ParseOutput) -> tuple[UnsupportedConstraint, ...]:
     quality, or a place whose name is one word or typed in lower case.
     """
     said = _content_words(output.semantic_query)
+    # The home was called by a word no filter has. Which ask that is the model does not say,
+    # so any it had no label for may be it.
+    unknown_home = output.kind_of_home == "other" and not output.property_types
     unmet: list[UnsupportedConstraint] = []
     for item in output.unsupported_constraints:
         covered = _content_words(item.constraint) <= said
         if item.kind == "quality" and covered and not _holds_a_name(item.constraint):
             logger.info("parse reported a quality the search covers: %r", item.constraint)
             continue
-        unmet.append(UnsupportedConstraint(**item.model_dump()))
+        kind = "kind_of_place" if unknown_home and item.kind == "other" else item.kind
+        unmet.append(
+            UnsupportedConstraint(constraint=item.constraint, reason=item.reason, kind=kind)
+        )
     return tuple(unmet)
 
 

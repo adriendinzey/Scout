@@ -41,7 +41,6 @@ import time
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from functools import cached_property
 from typing import Any, Final, TypedDict
 
 from langgraph.runtime import Runtime
@@ -59,7 +58,6 @@ from scout.graph.offers import (
     is_whole,
     listed,
     names_a_kind,
-    offers,
     pounds,
     shortlist,
     stay_total,
@@ -105,6 +103,7 @@ from scout.llm.pricing import rate_for
 from scout.retrieval.filters import Filters
 from scout.retrieval.ranking import RankedListing
 from scout.retrieval.search import Attempt, RetrievalError
+from scout.tools.base import ListingSource
 from scout.tools.detail import ReviewExcerpt
 
 logger = logging.getLogger(__name__)
@@ -149,22 +148,8 @@ class Brief:
     parsed: ParseResult
     attempts: tuple[Attempt, ...]
     stop_reason: RunStopReason
-    #: Every listing the run found, best first.
-    found: tuple[RankedListing, ...]
-    #: The shortlist with its reviews. A listing's number is its place here, from 1.
+    #: See :func:`consider`. A listing's number is its place here, from 1.
     considered: tuple[Evidence, ...]
-
-    @property
-    def listings(self) -> tuple[RankedListing, ...]:
-        """The shortlist by itself."""
-        return tuple(evidence.listing for evidence in self.considered)
-
-    @cached_property
-    def trades(self) -> tuple[str | None, ...]:
-        """What each of the shortlist gives up, in the same order. ``None`` for a main pick."""
-        offered = offers(self.found, self.parsed.filters)
-        trades = {offer.listing.candidate.id: offer.trade for offer in offered}
-        return tuple(trades[listing.candidate.id] for listing in self.listings)
 
     def sources(self) -> tuple[Source, ...]:
         """Every document that is sent, in order."""
@@ -178,6 +163,30 @@ class Brief:
 def wanted_amenities(parsed: ParseResult) -> tuple[str, ...]:
     """The amenities the request asked for or hinted at, by the vocabulary's own names."""
     return tuple(dict.fromkeys((*parsed.filters.amenities, *parsed.suggested_amenities)))
+
+
+def consider(
+    ranked: Sequence[RankedListing], parsed: ParseResult, source: ListingSource
+) -> tuple[Evidence, ...]:
+    """The shortlist, with its reviews and what taking each would give up.
+
+    Without any that would be said to lack an amenity its host's own words mention, such as
+    "Tumble dryer" to a guest who asked for a dryer. The filter does not find it there, and
+    nobody can say it is missing.
+    """
+    offered = shortlist(ranked, parsed.filters)
+    evidence = fetch_evidence(
+        (offer.listing for offer in offered), source=source, amenities=wanted_amenities(parsed)
+    )
+    return tuple(
+        replace(found, trade=offer.trade)
+        for offer, found in zip(offered, evidence, strict=True)
+        if all(
+            name in found.missing
+            for name in parsed.filters.amenities
+            if f"amenity:{name}" in found.listing.missed
+        )
+    )
 
 
 def _document_id(listing: int, review: int | None) -> str:
@@ -246,11 +255,11 @@ def stored_facts(evidence: Evidence) -> tuple[str, ...]:
 
 def build_request(brief: Brief, *, model: str) -> LlmRequest:
     """The one call an answer makes. Everything about the query is in the user turn."""
-    trades = list(enumerate(brief.trades, start=1))
+    numbered = list(enumerate(brief.considered, start=1))
     question = request_message(
         brief.query,
-        main=[number for number, trade in trades if trade is None],
-        backups=[number for number, trade in trades if trade is not None],
+        main=[number for number, item in numbered if item.trade is None],
+        backups=[number for number, item in numbered if item.trade is not None],
     )
     documents = [
         document(source.id, source.text, written=source.review.date if source.review else None)
@@ -632,20 +641,25 @@ def opening(
     less than a complete answer. The trace has the rest.
     """
     asked, attempts = brief.parsed.filters, brief.attempts
-    trades = [brief.trades[number - 1] for number in reasons]
-    only_rooms = not names_a_kind(asked) and not any(is_whole(x.candidate) for x in brief.listings)
+    recommended = [brief.considered[number - 1] for number in reasons]
+    trades = [item.trade for item in recommended]
+    only_rooms = not names_a_kind(asked) and not any(
+        is_whole(item.listing.candidate) for item in recommended
+    )
     # Three that meet everything leave nothing to add about what else there might be.
     enough = len(trades) == RECOMMENDED and not any(trades) and not only_rooms
 
+    saw_all = _saw_all_that_fit(asked, attempts)
     said, so = [], ""
     if None not in trades:
-        said.append("nothing I can recommend meets everything you asked for")
+        subject = "nothing I can recommend meets" if saw_all else "what follows does not meet"
+        said.append(f"{subject} everything you asked for")
         so = "here is what comes closest"
-    elif only_rooms:
+    if only_rooms:
         said.append("I have no whole place to recommend")
     incomplete = _ended_early(brief.stop_reason)
-    if not incomplete and not enough and _more_may_match(asked, attempts):
-        incomplete.append("I looked at only the closest matches")
+    if not (incomplete or enough or saw_all):
+        incomplete.append("I may not have seen every place that fits")
     if no_reasons is not None:
         incomplete.append("I could not weigh the reviews")
     elif cut_short:
@@ -697,11 +711,10 @@ def nothing_found(
 ) -> Answer:
     """The answer when there is nothing to recommend, saying no more than is known.
 
-    Only a search on the request's own filters that checked every listing shows that none
-    meets them. Any other says that a search found nothing, which is not the same.
+    That no listing meets the request is said only when one that did would have been seen.
     """
     early = _ended_early(stop_reason)
-    if any(attempt.filters == parsed.filters and _found_none(attempt) for attempt in attempts):
+    if _saw_all_that_fit(parsed.filters, attempts):
         none_does = "none of the listings I can search meets everything you asked for"
         found = _sentence([none_does, *early])
     elif attempts:
@@ -719,11 +732,15 @@ def _ended_early(stop_reason: RunStopReason) -> list[str]:
     return ["I ran out of time" if stop_reason == "timeout" else "I had to stop searching early"]
 
 
-def _more_may_match(asked: Filters, attempts: Sequence[Attempt]) -> bool:
-    """Whether a search as strict as the request filled its limit, and none found them all."""
-    strict = [attempt for attempt in attempts if not loosened_filters(asked, attempt.filters)]
-    found_all = any(attempt.found_all and attempt.filters == asked for attempt in strict)
-    return not found_all and any(attempt.rows >= attempt.limit for attempt in strict)
+def _saw_all_that_fit(asked: Filters, attempts: Iterable[Attempt]) -> bool:
+    """Whether every listing that meets the request was found, whatever else was searched for.
+
+    Some search has to have checked them all and returned all that match. It may have asked
+    for less than the request did, because what meets the request matches it too.
+    """
+    return any(
+        attempt.found_all and not loosened_filters(attempt.filters, asked) for attempt in attempts
+    )
 
 
 def _sentence(clauses: Sequence[str], so: str = "") -> str | None:
@@ -733,10 +750,6 @@ def _sentence(clauses: Sequence[str], so: str = "") -> str | None:
     *most, last = clauses
     text = f"{', '.join(most)}, and {last}" if most else last
     return f"{text[0].upper()}{text[1:]}{f', so {so}' if so else ''}."
-
-
-def _found_none(attempt: Attempt) -> bool:
-    return attempt.found_all and not attempt.rows
 
 
 # --- Putting it together -----------------------------------------------------------
@@ -819,7 +832,7 @@ def _checked(brief: Brief, reply: Reply, otherwise: NoReasons) -> Answer:
         # One listing with nothing said for it is worse than the best three.
         answer = answer_without_reasons(brief, otherwise)
     else:
-        order = in_order(tuple(checked), brief.trades)
+        order = in_order(tuple(checked), brief.considered, brief.parsed.filters)
         answer = _answer(brief, {n: checked.get(n) for n in order}, cut_short=lost_some)
     return replace(answer, dropped=tuple(dropped), evidence_dropped=tuple(evidence_dropped))
 
@@ -837,7 +850,8 @@ def why_no_reasons(failure: LlmError) -> NoReasons:
 
 def answer_without_reasons(brief: Brief, why: NoReasons) -> Answer:
     """The same listings and facts with no reasons: the best ranked, in rank order."""
-    order = in_order(range(1, len(brief.considered) + 1), brief.trades)
+    everything = range(1, len(brief.considered) + 1)
+    order = in_order(everything, brief.considered, brief.parsed.filters)
     return _answer(brief, dict.fromkeys(order), no_reasons=why)
 
 
@@ -862,13 +876,12 @@ def _recommend(
     brief: Brief, number: int, reason: CheckedReason | ReasonDropped | None
 ) -> Recommendation:
     evidence = brief.considered[number - 1]
-    listing, nights = evidence.listing.candidate, brief.parsed.filters.max_minimum_nights
+    nights = brief.parsed.filters.max_minimum_nights
     kept = reason if isinstance(reason, CheckedReason) else None
     return Recommendation(
         listing=evidence.listing,
-        trade=brief.trades[number - 1],
-        # For as long as it has to be booked for, when that is longer than was asked.
-        price=price_text(listing.price_gbp, nights and max(nights, listing.minimum_nights)),
+        trade=evidence.trade,
+        price=price_text(evidence.listing.candidate.price_gbp, nights),
         listed=evidence.amenities,
         not_listed=evidence.missing,
         reason=None if kept is None else kept.text,
@@ -917,9 +930,7 @@ def answer_node(state: ScoutState, runtime: Runtime[RunContext]) -> AnswerUpdate
     found = rank_candidates(state["candidates"], parsed, retriever=source)
     rank_ms = _elapsed_ms(started)
     started = time.perf_counter()
-    considered = fetch_evidence(
-        shortlist(found, parsed.filters), source=source, amenities=wanted_amenities(parsed)
-    )
+    considered = consider(found, parsed, source)
     if out_of_time(reads_s()):
         # What the database cannot cancel, such as embedding the request taking the time.
         raise RetrievalError(
@@ -928,8 +939,8 @@ def answer_node(state: ScoutState, runtime: Runtime[RunContext]) -> AnswerUpdate
         )
     reviews_ms = _elapsed_ms(started)
 
-    brief = Brief(state["query"], parsed, attempts, stopped, found, considered)
-    if not considered:  # All of them too small for the group.
+    brief = Brief(state["query"], parsed, attempts, stopped, considered)
+    if not considered:  # Nothing found may be offered: too small for the group, say.
         times = AnswerTimes(rank_ms, reviews_ms, write_ms=None)
         return {"answer": nothing_found(parsed, attempts, stopped), "answer_times": times}
     started = time.perf_counter()

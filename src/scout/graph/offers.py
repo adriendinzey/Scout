@@ -8,8 +8,8 @@ only chooses among what is offered here, and is never asked what a listing gives
 - **A backup** gives one thing up. It comes after the main picks, under a heading that names
   it: "If you could go £12 over your £90 a night". When there is no main pick and nothing
   gives up so little, those that give up the fewest things are offered, and all are named.
-- **Never offered:** a place too small for the group, and one that guests rate terribly
-  while there is another.
+- **Never offered:** a place too small for the group, one that cannot be booked for so short a
+  stay, and one that guests rate terribly while there is another.
 """
 
 from __future__ import annotations
@@ -17,6 +17,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Final, NamedTuple
 
+from scout.data.parsers import OTHER_PROPERTY_TYPE
+from scout.graph.evidence import Evidence
 from scout.graph.parse import ROOM_TYPE_OF_HOME
 from scout.retrieval.filters import Filters
 from scout.retrieval.ranking import RankedListing
@@ -42,7 +44,11 @@ TERRIBLE_REVIEWS: Final = 3
 #: The room type of a place the guest has to themselves, as the source data spells it.
 WHOLE_PLACE: Final = ROOM_TYPE_OF_HOME["flat_or_house"]
 
-#: What a guest does without in a listing that lacks an amenity, for each one a filter can hold.
+#: The filters that a listing may not break and still be an answer.
+_NEVER_GIVEN_UP: Final = frozenset({"min_accommodates", "max_minimum_nights"})
+
+#: What a guest does without in a listing that breaks a filter which is met or not: each
+#: amenity one can hold, and the last two.
 _DOES_WITHOUT: Final[Mapping[str, str]] = {
     "Dedicated workspace": "a dedicated workspace",
     "Self check-in": "self check-in",
@@ -57,17 +63,18 @@ _DOES_WITHOUT: Final[Mapping[str, str]] = {
     "Pets allowed": "bringing a pet",
     "Air conditioning": "air conditioning",
     "Gym": "a gym",
+    "instant_bookable": "instant booking",
+    "host_is_superhost": "a superhost",
 }
 
-#: For each filter on what a listing states, the field of `Candidate` it is held against and
-#: what that is called. Group size is not here, because it is never given up.
+#: For each filter on what a listing states and may be given up, the field of `Candidate` it
+#: is held against and what that is called.
 STATED: Final[Mapping[str, tuple[str, str]]] = {
     "min_price": ("price_gbp", "price"),
     "max_price": ("price_gbp", "price"),
     "min_bedrooms": ("bedrooms", "bedrooms"),
     "min_beds": ("beds", "beds"),
     "min_bathrooms": ("bathrooms", "bathrooms"),
-    "max_minimum_nights": ("minimum_nights", "nights"),
     "min_rating": ("rating", "rating"),
     "min_location_score": ("location_score", "location score"),
     "min_reviews": ("number_of_reviews", "reviews"),
@@ -86,7 +93,7 @@ class Offer(NamedTuple):
 
 def offers(ranked: Sequence[RankedListing], asked: Filters) -> tuple[Offer, ...]:
     """Every listing that may be recommended, in rank order. See the module docstring."""
-    fit = [item for item in ranked if "min_accommodates" not in item.missed]
+    fit = [item for item in ranked if _NEVER_GIVEN_UP.isdisjoint(item.missed)]
     fit = [item for item in fit if not _rated_terribly(item.candidate)] or fit
     own_place = not names_a_kind(asked) and any(
         item.meets_request and is_whole(item.candidate) for item in fit
@@ -101,29 +108,37 @@ def offers(ranked: Sequence[RankedListing], asked: Filters) -> tuple[Offer, ...]
     )
 
 
-def shortlist(ranked: Sequence[RankedListing], asked: Filters) -> tuple[RankedListing, ...]:
-    """The listings the model may choose from: the best ranked on offer, still in rank order.
+def shortlist(ranked: Sequence[RankedListing], asked: Filters) -> tuple[Offer, ...]:
+    """What the model may choose from: the best ranked on offer, still in rank order.
 
-    With whole places from further down in place of the lowest-ranked rooms, when fewer than
-    :data:`WHOLE_PLACES_CONSIDERED` made it.
+    With whole places from further down in place of the lowest-ranked rooms, when the guest
+    named no kind of place and fewer than :data:`WHOLE_PLACES_CONSIDERED` made it.
     """
     offered = offers(ranked, asked)
-    whole = [offer for offer in offered if is_whole(offer.listing.candidate)]
+    whole = [] if names_a_kind(asked) else [o for o in offered if is_whole(o.listing.candidate)]
     whole = whole[:WHOLE_PLACES_CONSIDERED]
     considered = [*whole, *(offer for offer in offered if offer not in whole)][:CONSIDERED]
-    return tuple(offer.listing for offer in offered if offer in considered)
+    return tuple(offer for offer in offered if offer in considered)
 
 
-def in_order(picked: Sequence[int], trades: Sequence[str | None]) -> tuple[int, ...]:
-    """The listings to recommend, by number: main picks, then backups, in the order picked.
+def in_order(
+    picked: Sequence[int], considered: Sequence[Evidence], asked: Filters
+) -> tuple[int, ...]:
+    """The listings to recommend, by number from 1: main picks, then backups, as picked.
 
-    ``trades`` is each considered listing's, by its number from 1. When there is a main
-    pick and none was picked, the best ranked is put first.
+    Two are put there if the model passed over them. When none of its picks is a main one, the
+    best ranked is first. When all of them are rooms, and the guest named no kind of place,
+    the best whole place on offer has the last place, so that they learn of it.
     """
-    main = [number for number, trade in enumerate(trades, start=1) if trade is None]
-    first = [number for number in dict.fromkeys(picked) if number in main] or main[:1]
-    backups = [number for number in dict.fromkeys(picked) if number not in main]
-    return (*first, *backups)[:RECOMMENDED]
+    numbered = list(enumerate(considered, start=1))
+    main = [number for number, item in numbered if item.trade is None]
+    chosen = list(dict.fromkeys(picked))
+    first = [number for number in chosen if number in main] or main[:1]
+    order = [*first, *(number for number in chosen if number not in main)][:RECOMMENDED]
+    whole = [number for number, item in numbered if is_whole(item.listing.candidate)]
+    if whole and not names_a_kind(asked) and set(order).isdisjoint(whole):
+        order = [*order[: RECOMMENDED - 1], whole[0]]
+    return tuple(order)
 
 
 def names_a_kind(asked: Filters) -> bool:
@@ -147,15 +162,22 @@ def _rated_terribly(listing: Candidate) -> bool:
 
 
 def _given_up(item: RankedListing, asked: Filters, *, own_place: bool) -> list[str]:
-    room = own_place and not is_whole(item.candidate)
-    trades = [f"{_another_kind(item.candidate)} instead of your own place"] if room else []
-    trades += [_trade(name, item.candidate, asked) for name in item.missed]
-    return list(dict.fromkeys(trades))  # A price that is not stated misses both its bounds.
+    trades = [_trade(name, item.candidate, asked) for name in item.missed]
+    if own_place and not is_whole(item.candidate):
+        room = item.candidate.room_type.lower()
+        trades.insert(0, f"you would take a {room} instead of your own place")
+    # Two filters can be one compromise: a flat for a boat is another kind of room and of
+    # property, and a price that is not listed is over any budget and under it.
+    return list(dict.fromkeys(trades))
 
 
-def _another_kind(listing: Candidate) -> str:
-    kind = "whole place" if is_whole(listing) else listing.room_type.lower()
-    return f"you would take a {kind}"
+def _kind(listing: Candidate) -> str:
+    """What kind of place it is: "a whole loft", "a private room in a home"."""
+    stated = listing.property_type
+    if stated == OTHER_PROPERTY_TYPE:
+        stated = "Entire place" if is_whole(listing) else listing.room_type
+    kind = stated.lower().replace("entire ", "whole ").replace(" in ", " in a ")
+    return f"{'an' if kind[0] in 'aeiou' else 'a'} {kind}"
 
 
 def _trade(name: str, listing: Candidate, asked: Filters) -> str:
@@ -164,24 +186,24 @@ def _trade(name: str, listing: Candidate, asked: Filters) -> str:
     True of the listing and of the filter, whatever words the guest used: "well reviewed"
     reaches the filters as 4.5, so that is what was looked for and not what was asked.
     """
-    if name.startswith("amenity:"):
-        return f"you could do without {_DOES_WITHOUT[name.removeprefix('amenity:')]}"
+    thing = _DOES_WITHOUT.get(name.removeprefix("amenity:"))
+    if thing is not None:
+        # Filters can ask for a host who is not a superhost.
+        return (
+            f"you could {'take' if getattr(asked, name, True) is False else 'do without'} {thing}"
+        )
     match name:
         case "neighbourhood_ids":
             return f"you would stay in {listing.neighbourhood} instead"
-        case "room_type_ids":
-            return f"{_another_kind(listing)} instead"
-        case "property_type_ids":
-            return "you would take another kind of place"
+        case "room_type_ids" | "property_type_ids":
+            return f"you would take {_kind(listing)} instead"
     field, called = STATED[name]
     has, wanted = getattr(listing, field), getattr(asked, name)
-    if has is None:
-        return f"you would take a place that does not state its {called}"
+    if not has:  # Not stated, or stated to be none.
+        return f"you would take a place with no {called} listed"
     match name:
         case "min_price" | "max_price":
-            # A night's price when the stay asked for cannot be booked.
             nights = asked.max_minimum_nights or 1
-            nights = nights if listing.minimum_nights <= nights else 1
             budget = stay_total(wanted, nights)
             apart = pounds(abs(round(has, 2) * nights - budget))
             stay = "a night" if nights == 1 else f"for {nights} nights"
@@ -189,10 +211,6 @@ def _trade(name: str, listing: Candidate, asked: Filters) -> str:
             return f"you could go {apart} {way} your {pounds(budget)} {stay}"
         case "min_rating" | "min_location_score":
             return f"a {called} of {has:.2f} would do, under the {wanted:g} I looked for"
-        case "instant_bookable" | "host_is_superhost":
-            return f"you would take a place {'without' if wanted else 'with'} {called}"
-        case "max_minimum_nights":
-            return f"you could stay {count(has, 'night')} instead of {wanted}"
         case _:
             return f"you would take {count(has, called.removesuffix('s'))} instead of {wanted:g}"
 
@@ -220,8 +238,10 @@ def stay_total(nightly: float, nights: int) -> float:
     """The nights' total, as the whole pounds it was divided from when it nearly is one.
 
     "£500 for 3 nights" reaches the filters as 166.67, which three times over is £500.01.
+    Rounding to the penny is off by half of one at most. Allowing for more would take a price
+    a penny a night over the budget for the budget itself.
     """
     total = nightly * nights
-    if abs(total - round(total)) <= 0.01 * nights:
+    if abs(total - round(total)) <= 0.005 * nights:
         total = round(total)
     return total

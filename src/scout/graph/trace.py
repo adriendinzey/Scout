@@ -316,9 +316,10 @@ def _render_recommendation(
     elif item.dropped is not None:
         lines += _indented("No reason: the one written did not pass the checks.")
     elif answer.no_reasons is None:
-        lines += _indented(
-            "No reason was written. It is first because it meets every filter in your request."
-        )
+        why = "first because it meets every filter in your request"
+        if item.trade is not None:
+            why = "here because it is a whole place"
+        lines += _indented(f"No reason was written. It is {why}.")
     if item.quotes and redact:
         lines += _indented(REDACTED_QUOTE)
     for quote in () if redact else item.quotes:
