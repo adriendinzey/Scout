@@ -727,7 +727,7 @@ def test_a_search_that_filled_its_limit_is_not_warned_about_being_short() -> Non
     assert "checked after the scan: neighbourhoods, so a closer match may be missing" in text
 
 
-def test_a_length_of_stay_adds_no_caveat_and_is_shown_once() -> None:
+def test_a_length_of_stay_adds_no_caveat_to_a_full_search_and_is_shown_once() -> None:
     asked = Filters(max_minimum_nights=14, stay_nights=14)
     found = attempt(
         filters=asked,
@@ -745,6 +745,10 @@ def test_a_length_of_stay_adds_no_caveat_and_is_shown_once() -> None:
     beside = replace(found, post_filter_columns=("has_gym", "maximum_nights"))
     text = flat(render_trace(run(parsed=parsed(filters=asked), attempts=(beside,)), NAMES))
     assert "maximum_nights" not in text and "checked after the scan: has_gym, so" in text
+    # Unless it may be what left a search short that was not checked.
+    short = replace(found, rows=4, index_rows=4)
+    text = flat(render_trace(run(parsed=parsed(filters=asked), attempts=(short,)), NAMES))
+    assert "checked after the scan: maximum_nights. Only the 100 closest" in text
     # The record keeps what the trace has no need to say.
     (recorded,) = run_to_json(result, NAMES)["attempts"]
     assert recorded["post_filter_columns"] == ["maximum_nights"]

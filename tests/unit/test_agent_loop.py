@@ -857,6 +857,27 @@ def test_the_length_of_the_stay_is_held_when_the_model_loosens_it(
     assert update["unmet_filters"] == ("max_minimum_nights",)
 
 
+def test_the_model_is_told_who_a_length_of_stay_left_out() -> None:
+    """The tools say that a filter it leaves out is unconstrained, and this one never is."""
+    asked = replace(PARSED, filters=Filters(max_minimum_nights=14, stay_nights=14))
+    calls = (
+        ("search_listings", {"semantic_query": "quiet flat"}),
+        ("count_matches", {}),
+        ("field_stats", {"field": "price"}),
+        ("get_reviews", {"listing_id": 1}),
+    )
+
+    def told(parsed: ParseResult) -> list[str | None]:
+        reads: list[Any] = [*counts(1), [(5, 4, 90.0, 120.0, 180.0)], [(0,)], []]
+        listings = FakeListings(search_candidates=[candidate(1)], reads=reads)
+        backend = FakeBackend([calls_turn(*calls), text_turn(CLOSING)])
+        run(backend, listings, parsed=parsed)
+        return [json.loads(it.content).get("left_out") for it in results_sent(backend.calls[1])]
+
+    assert told(asked) == ["places whose longest stay, in nights, is under 14"] * 3 + [None]
+    assert told(replace(PARSED, filters=Filters())) == [None] * 4
+
+
 def test_a_tool_that_does_not_exist_is_a_mistake_not_a_crash() -> None:
     backend = FakeBackend([tool_use_turn("relax", {}), text_turn(CLOSING)])
 

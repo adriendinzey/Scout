@@ -187,14 +187,13 @@ def test_an_attempt_is_post_filtered_exactly_when_a_column_was() -> None:
     assert replace(attempt, post_filter_columns=("amenities",)).post_filtered
 
 
-def test_the_longest_stay_is_recorded_as_a_post_filter_and_weakens_nothing() -> None:
+def test_the_longest_stay_is_recorded_as_a_post_filter_and_weakens_only_a_short_search() -> None:
     """Every search with a length of stay has it, and most listings pass it."""
-    found = search_result(Filters(), post_filter_columns=(LONGEST_STAY,)).attempt
-    assert found.post_filter_columns == (LONGEST_STAY,)
-    assert not found.post_filtered
-    assert replace(found, post_filter_columns=("amenities", LONGEST_STAY)).weakened_by == (
-        "amenities",
-    )
+    after_the_scan = ("amenities", LONGEST_STAY)
+    short = search_result(Filters(), limit=10, post_filter_columns=after_the_scan).attempt
+    full = replace(short, rows=10)
+    assert (short.weakened_by, full.weakened_by) == (after_the_scan, ("amenities",))
+    assert not replace(full, post_filter_columns=(LONGEST_STAY,)).post_filtered
 
 
 def test_lookups_cannot_be_edited_under_the_searches_sharing_them() -> None:

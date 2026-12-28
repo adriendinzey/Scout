@@ -189,7 +189,7 @@ how close to the bound each listing sits. `null` means the source does not
 publish the value, never zero. `post_filtered` names the filters applied after
 the ranked scan, unless every listing was then checked, and `excludes_unknown` the filters that dropped every listing
 without a value. Both use the argument names the model writes, never columns it
-has not seen. Each appears only when it is non-empty. `note` appears only when
+has not seen, but for `maximum_nights`, which no argument is about. Each appears only when it is non-empty. `note` appears only when
 fewer rows came back than the limit, and says that these are all that match, because
 a search the index cuts short checks every listing (§ 4). With that check turned off,
 it says instead why more may match, and points at `count_matches`.
@@ -382,7 +382,10 @@ loosened it. So the trace's `Searched` line lists what each search changed and f
 from the attempts. Every search result the model reads also carries
 `loosened_from_request`, the request's filters that search did not hold to, worked out
 by the function behind `unmet_filters`. That is meant to make the model's own words
-likelier to be right. Nothing enforces it, so nothing may rely on them.
+likelier to be right. Nothing enforces it, so nothing may rely on them. With a length of stay,
+the result of a search, a count or a statistic says as `left_out` which places are not in it
+for that. The tools call a filter that is left out unconstrained, and this one never is. The
+real model has not been tried with it.
 
 ### Why `--mode fixed` exists
 
@@ -404,11 +407,11 @@ a single search, for the "does the loop help at all" control.
 
 The path is in `src/scout/graph/fixed.py`, with its rules in `relaxation.py`.
 
-**What it may loosen.** Every filter but two, so that no filter the agent can
+**What it may loosen.** Every filter but three, so that no filter the agent can
 loosen is out of its reach. `min_accommodates` is never loosened: no rule can name
-it, and the tools would refuse it. `near` is left out because no tool takes one
-and Parse never sets one, so there is no radius to widen. Raising `max_minimum_nights` lets
-in places that insist on a longer stay, and not places that do not take the stay (above).
+it, and the tools would refuse it. Nor is the length of the stay: raising `max_minimum_nights`
+lets in places that insist on a longer one, and not places that do not take it (above). `near`
+is left out because no tool takes one and Parse never sets one, so there is no radius to widen.
 
 | Move | Filters | Step |
 |---|---|---|
@@ -732,12 +735,13 @@ stands in any case: a listing that states no longest stay is kept, and "at least
 stated" is an `OR`. So a search with a length of stay always has `maximum_nights` among its
 `post_filter_columns`.
 
-The trace does not mark that as a weakness, as it does any other condition tested after the
-scan, because it costs next to nothing. Most listings take the stays guests ask for, and the
+When a search fills its limit, the trace does not mark that as a weakness, as it does any
+other condition tested after the scan, because it costs next to nothing. Most listings take the stays guests ask for, and the
 scan has up to 100 to give for the at most 20 a search returns. On 92,633 made-up listings, 60
 searches for the closest 20 found 97.7% of them with no length of stay, and 97.6% with one of 90
 nights, which one listing in six did not take. Inside one neighbourhood it was 84.2% and 83.5%.
-None came back short. One that does checks every listing, as below.
+None came back short. One that does checks every listing, as below, and if it could not, the
+trace names the condition.
 
 ### The search path
 

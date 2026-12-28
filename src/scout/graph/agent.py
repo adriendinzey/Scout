@@ -85,6 +85,8 @@ from scout.llm.usage import UsageAccumulator
 from scout.retrieval.filters import Filters
 from scout.retrieval.search import Attempt, Candidate, RetrievalError, SearchResult
 from scout.tools import (
+    CountResult,
+    FieldStatsResult,
     SearchListingsResult,
     ToolContext,
     ToolOutcome,
@@ -348,15 +350,23 @@ class _Run:
         return tuple(answers)
 
     def _compared_with_the_request(self, outcome: ToolOutcome) -> dict[str, Any]:
-        """Which of the request's filters a search let go, for the model to read.
+        """Which of the request's filters a search let go, and the stay a result was held to.
 
-        Worked out here because the model gets it wrong: on its first real run it
-        searched without the rating and then said that it had not loosened it.
+        The first is worked out here because the model gets it wrong: on its first real run
+        it searched without the rating and then said that it had not loosened it. The second
+        because it cannot know: no argument of its own says who was left out.
         """
-        if not isinstance(outcome.result, SearchListingsResult):
-            return {}
-        used = outcome.result.search.attempt.filters
-        return {"loosened_from_request": list(loosened_filters(self._asked, used))}
+        told: dict[str, Any] = {}
+        if isinstance(outcome.result, SearchListingsResult):
+            used = outcome.result.search.attempt.filters
+            told["loosened_from_request"] = list(loosened_filters(self._asked, used))
+        elif isinstance(outcome.result, CountResult | FieldStatsResult):
+            used = outcome.result.filters
+        else:
+            return told
+        if used.stay_nights is not None:
+            told["left_out"] = f"places whose longest stay, in nights, is under {used.stay_nights}"
+        return told
 
     def ended(self, reason: RunStopReason, *, explanation: str = "") -> AgentUpdate:
         """What the run leaves on the state, whichever way it stopped."""

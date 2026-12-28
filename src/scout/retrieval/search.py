@@ -185,13 +185,13 @@ class Attempt:
 
     @property
     def weakened_by(self) -> tuple[str, ...]:
-        """The `post_filter_columns` that can leave a search short of what matches.
+        """The `post_filter_columns` that make this result weaker than it looks.
 
-        Not the longest stay, which most listings pass. Tried on 92,633 made-up ones, a
-        stay of 90 nights cost a search that filled its limit 0.7 points of recall at
-        most. One that does not fill it is checked, or says that it was not.
+        Not the longest stay in a search that filled its limit. Most listings pass it, and
+        tried on 92,633 made-up ones it cost 0.7 points of recall at most.
         """
-        return tuple(column for column in self.post_filter_columns if column != LONGEST_STAY)
+        harmless = LONGEST_STAY if self.rows >= self.limit else None
+        return tuple(column for column in self.post_filter_columns if column != harmless)
 
     @property
     def post_filtered(self) -> bool:
