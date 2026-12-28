@@ -8,8 +8,8 @@ only chooses among what is offered here, and is never asked what a listing gives
 - **A backup** gives one thing up. It comes after the main picks, under a heading that names
   it: "If you could go £12 over your £90 a night". When there is no main pick and nothing
   gives up so little, those that give up the fewest things are offered, and all are named.
-- **Never offered:** a place too small for the group, and one that guests rate terribly
-  while there is another.
+- **Never offered:** a place too small for the group. Nor, while there is another, one that
+  guests rate terribly or one far over the budget.
 """
 
 from __future__ import annotations
@@ -97,18 +97,19 @@ def offers(ranked: Sequence[RankedListing], asked: Filters) -> tuple[Offer, ...]
     """Every listing that may be recommended, in rank order. See the module docstring."""
     fit = [item for item in ranked if "min_accommodates" not in item.missed]
     fit = [item for item in fit if not _rated_terribly(item.candidate)] or fit
-    fit = [item for item in fit if not _far_over_budget(item, asked)] or fit
     own_place = not names_a_kind(asked) and any(
         item.meets_request and is_whole(item.candidate) for item in fit
     )
     given_up = [_given_up(item, asked, own_place=own_place) for item in fit]
     # Beside a main pick one thing given up is enough. Without one, the least there is.
     fewest = 1 if [] in given_up else min(map(len, given_up), default=0)
-    return tuple(
+    offered = [
         Offer(item, f"If {listed(trades, 'and')}" if trades else None)
         for item, trades in zip(fit, given_up, strict=True)
         if len(trades) in (0, fewest)
-    )
+    ]
+    # After the count, so that a dear place is never left out for one that gives up more.
+    return tuple([o for o in offered if not _far_over_budget(o.listing, asked)] or offered)
 
 
 def shortlist(ranked: Sequence[RankedListing], asked: Filters) -> tuple[Offer, ...]:

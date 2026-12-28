@@ -147,6 +147,16 @@ def test_a_place_far_over_the_budget_is_offered_only_when_there_is_no_other(
     assert offered(dear) != {}
 
 
+def test_a_place_far_over_the_budget_is_not_left_out_for_one_that_gives_up_more() -> None:
+    """£115 for a guest who has £90, against another area, a poor rating and a week's stay."""
+    asked = Filters(max_price=90, max_minimum_nights=2, min_rating=4.5, neighbourhood_ids=(1,))
+    dear = ranked(1, "max_price", price_gbp=115.0)
+    worse = ranked(
+        2, "neighbourhood_ids", "max_minimum_nights", "min_rating", rating=3.6, minimum_nights=7
+    )
+    assert list(offered(dear, worse, asked=asked)) == [1]
+
+
 def test_the_last_place_does_not_go_to_a_whole_place_far_over_the_budget() -> None:
     """Three rooms that met a £60 budget once lost one of them to a flat for £640."""
     asked = Filters(max_price=60)

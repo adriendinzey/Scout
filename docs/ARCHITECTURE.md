@@ -585,8 +585,9 @@ among the listings it is sent and writes the reasons.
   pick, the best ranked is put first. When it picks only rooms for a guest who named no kind of
   place, and a whole one is on offer, that has the last place. For such a guest three of the eight
   listings sent are whole places, when that many are on offer.
-- **When nothing meets every filter** there is no main pick, and the opening says so. The listings
-  that give up the fewest things are offered, with all of them in the heading.
+- **When nothing meets every filter** there is no main pick, and the listings that give up the
+  fewest things are offered, with all of them in the heading. The opening says that nothing does
+  only when every place that fits would have been seen.
 - **Never offered:** a listing too small for the group, or one that at least three guests rated
   under 3.5 on average, while there is another. The same goes for a place more than a quarter
   over the budget a night: a little over is a trade, and £640 for a guest who has £60 is not.
@@ -605,7 +606,8 @@ only when it could change what the guest books:
    reviews could not be weighed. With fewer than three main picks, also "I may not have seen every
    place that fits", unless some search checked every listing and returned all that match the
    request or something looser. Only after such a search does it say that nothing is sure to meet
-   the whole request. A count does not end the doubt, even one of zero. "Sure", because a listing that does not state a value breaks a filter on it.
+   the whole request. A count does not end the doubt, even one of zero. "Sure", because a listing
+   that does not state a value breaks a filter on it.
 3. The asks nothing here can settle, in the guest's own words: "I can't check “free in June”". An
    amenity with no filter, and an ask of no sort Parse has a label for, are left to the reasons,
    which are asked to say what the reviews and facts show of each thing the guest needs. They are

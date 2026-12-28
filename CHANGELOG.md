@@ -27,7 +27,7 @@ Notable changes to Scout. Format loosely follows
   change what is booked: how the budget was read, a price in another currency included, that
   nothing is sure to meet the whole request, that a place that does may not have been seen, that
   the search was cut short, and what could not be checked. A place rated under 3.5 by three guests
-  or more is not offered while there is another. `--json` has
+  or more, or more than a quarter over the budget a night, is not offered while there is another. `--json` has
   `answer.recommendations[].trade` and `parse.unsupported_constraints[].kind`, and `--redact`
   keeps both. Not yet tried on the real model.
 - `scripts/answer_check.py` and `scripts/whole_runs.py`, which try the answer's prompt and
