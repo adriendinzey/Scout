@@ -687,21 +687,41 @@ def measured(filters: Filters) -> tuple[str, tuple[object, ...]]:
     return statement.as_string(), params
 
 
-def test_measuring_selects_the_searchs_own_predicate_and_never_ranks_or_limits() -> None:
+def test_measuring_selects_each_of_the_searchs_own_predicates_and_never_ranks_or_limits() -> None:
     filters = Filters(neighbourhood_ids=(1, 2), max_price=150, amenities=("Wifi", "Sauna"))
-    where = where_clause(filters, indexed_amenities=INDEXED_AMENITIES)
-    assert where.clause is not None
+    alone = list(filters.apart().values())
+    assert alone == [
+        Filters(neighbourhood_ids=(1, 2)),
+        Filters(max_price=150),
+        Filters(amenities=("Sauna",)),
+        Filters(amenities=("Wifi",)),
+    ]
+    each = [where_clause(one, indexed_amenities=INDEXED_AMENITIES) for one in alone]
     statement, params = measured(filters)
 
-    assert f"COALESCE({where.clause.as_string()}, false)" in statement
+    conditions = [f"COALESCE({where.clause.as_string()}, false)" for where in each if where.clause]
+    assert f"ARRAY[{', '.join(conditions)}]::boolean[]" in statement
+    assert len(conditions) == 4
     assert statement.endswith('WHERE "id" = ANY(%s) AND "embedding" IS NOT NULL')
     assert "ORDER BY" not in statement
     assert "LIMIT" not in statement
-    assert params == (EMBEDDING, *where.params, [7, 9])
+    assert params == (EMBEDDING, *(param for where in each for param in where.params), [7, 9])
     assert statement.count("%s") == len(params)
 
 
-def test_measuring_with_no_filters_finds_every_listing_as_asked() -> None:
+def test_filters_are_taken_apart_by_name_and_put_nothing_in() -> None:
+    near = NearFilter(latitude=51.5, longitude=-0.1, radius_km=2)
+    filters = Filters(min_bedrooms=0, host_is_superhost=False, near=near, amenities=("Wifi",))
+    assert filters.apart() == {
+        "min_bedrooms": Filters(min_bedrooms=0),
+        "host_is_superhost": Filters(host_is_superhost=False),
+        "near": Filters(near=near),
+        "amenity:Wifi": Filters(amenities=("Wifi",)),
+    }
+    assert Filters().apart() == {}
+
+
+def test_measuring_with_no_filters_finds_nothing_broken() -> None:
     statement, params = measured(Filters())
-    assert ", true FROM" in statement
+    assert ", ARRAY[]::boolean[] FROM" in statement
     assert params == (EMBEDDING, [7, 9])

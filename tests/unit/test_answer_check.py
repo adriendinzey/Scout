@@ -50,6 +50,7 @@ ASK = Ask(
         ungrounded=(),
     ),
     searches=((Filters(min_accommodates=2), "quiet", 20),),
+    stop_reason="finished",
 )
 
 REVIEW = "So quiet at night."
@@ -183,7 +184,7 @@ def test_a_reply_cut_short_is_kept_with_the_answer_the_guest_would_get(
 
     assert record(tmp_path)["response"]["stop_reason"] == "max_tokens"
     page = " ".join((tmp_path / "01-quiet.txt").read_text().split())
-    assert "The model's reply was cut short, so others may be worth offering too." in page
+    assert "My answer was cut short, so there may be better ones." in page
     assert "One guest found it quiet." in page
     assert record(tmp_path)["read"]["reasons_kept"] == 1
     printed = capsys.readouterr().out

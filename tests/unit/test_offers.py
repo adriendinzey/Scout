@@ -1,0 +1,332 @@
+"""Which listings may be offered, as main picks or as backups, and what each trade is called.
+
+Pure: no database and no model. What a listing breaks is given here. That the database works
+it out as a search would is `tests/integration/test_tools.py`'s.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from itertools import product
+from typing import Any
+
+import pytest
+
+from scout.graph.offers import (
+    CONSIDERED,
+    RECOMMENDED,
+    in_order,
+    offers,
+    shortlist,
+)
+from scout.retrieval.filters import Filters
+from scout.retrieval.ranking import RankedListing
+from scout.retrieval.vocabulary import LOOKUP_FIELDS, NamedFilters
+from tests.unit.tool_fakes import candidate
+
+ROOM = {"room_type": "Private room", "property_type": "Private room in home"}
+ASKED = Filters(max_price=90, min_rating=4.5)
+
+
+def ranked(listing_id: int, *missed: str, **fields: Any) -> RankedListing:
+    return RankedListing(candidate(listing_id, **fields), missed=missed)
+
+
+def room(listing_id: int, *missed: str, **fields: Any) -> RankedListing:
+    return ranked(listing_id, *missed, **ROOM, **fields)
+
+
+def ids(listings: Sequence[RankedListing]) -> list[int]:
+    return [listing.candidate.id for listing in listings]
+
+
+def offered(*found: RankedListing, asked: Filters = ASKED) -> dict[int, str | None]:
+    return {offer.listing.candidate.id: offer.trade for offer in offers(found, asked)}
+
+
+# --- Main picks and backups --------------------------------------------------------------
+
+
+def test_a_listing_that_meets_everything_is_a_main_pick_and_one_that_does_not_is_a_backup() -> None:
+    assert offered(ranked(1), ranked(2, "max_price", price_gbp=102.0)) == {
+        1: None,
+        2: "If you could go £12 over your £90 a night",
+    }
+
+
+def test_a_room_beside_a_whole_place_is_a_backup_even_if_the_whole_place_misses_something() -> None:
+    """Having your own place counts as a filter, though the guest did not say it."""
+    room_trade = "If you would take a private room instead of your own place"
+    assert offered(room(1), ranked(2)) == {1: room_trade, 2: None}
+    assert offered(room(1), ranked(2, "max_price", price_gbp=100.0)) == {
+        1: room_trade,
+        2: "If you could go £10 over your £90 a night",
+    }
+
+
+def test_rooms_are_main_picks_when_no_whole_place_was_found_or_a_kind_was_named() -> None:
+    assert offered(room(1), room(2)) == {1: None, 2: None}
+    for asked in (Filters(room_type_ids=(1, 2)), Filters(property_type_ids=(3,))):
+        assert offered(room(1), ranked(2), asked=asked) == {1: None, 2: None}
+
+
+@pytest.mark.parametrize("kind_named", [True, False])
+def test_no_combination_of_listings_makes_a_main_pick_of_one_that_gives_something_up(
+    kind_named: bool,
+) -> None:
+    """Every set of three, from whole places and rooms that miss nothing, one filter or two."""
+    asked = ASKED.model_copy(update={"room_type_ids": (1, 2) if kind_named else ()})
+    misses = ((), ("max_price",), ("max_price", "min_rating"))
+    kinds = [(whole, missed) for whole in (True, False) for missed in misses]
+    for found in product(kinds, repeat=3):
+        listings = [
+            (ranked if whole else room)(n, *missed, price_gbp=100.0, rating=4.0)
+            for n, (whole, missed) in enumerate(found, start=1)
+        ]
+        any_whole = any(whole for whole, _ in found)
+        gives_up = {
+            n: len(missed) + (any_whole and not whole and not kind_named)
+            for n, (whole, missed) in enumerate(found, start=1)
+        }
+        got = offered(*listings, asked=asked)
+
+        assert {n for n, trade in got.items() if trade is None} == {
+            n for n, given_up in gives_up.items() if not given_up
+        }
+        backups = {n for n, trade in got.items() if trade is not None}
+        if 0 in gives_up.values():
+            assert backups == {n for n, given_up in gives_up.items() if given_up == 1}
+        else:
+            fewest = min(gives_up.values())
+            assert backups == {n for n, given_up in gives_up.items() if given_up == fewest}
+
+
+def test_two_compromises_are_offered_only_when_nothing_asks_for_fewer() -> None:
+    two = ranked(1, "max_price", "min_rating", price_gbp=102.0, rating=4.2)
+
+    assert list(offered(two, ranked(2, "min_rating", rating=4.2))) == [2]
+    assert list(offered(two, ranked(2))) == [2]
+    assert offered(two) == {
+        1: "If you could go £12 over your £90 a night and a rating of 4.20 would do, "
+        "under the 4.5 I looked for"
+    }
+
+
+def test_a_place_too_small_for_the_group_is_never_offered() -> None:
+    asked = Filters(min_accommodates=4)
+    small = ranked(1, "min_accommodates", accommodates=2)
+    assert offered(small, ranked(2), asked=asked) == {2: None}
+    assert offered(small, asked=asked) == {}
+
+
+@pytest.mark.parametrize(
+    ("rating", "reviews", "kept"),
+    [(3.49, 3, False), (1.0, 300, False), (3.5, 3, True), (1.0, 2, True), (None, 0, True)],
+)
+def test_a_place_guests_rate_terribly_is_offered_only_when_there_is_no_other(
+    rating: float | None, reviews: int, kept: bool
+) -> None:
+    doubtful = ranked(1, rating=rating, number_of_reviews=reviews)
+    assert (1 in offered(doubtful, ranked(2))) is kept
+    assert offered(doubtful) == {1: None}
+
+
+def test_a_terrible_whole_place_does_not_make_backups_of_the_rooms() -> None:
+    assert offered(ranked(1, rating=2.0), room(2)) == {2: None}
+
+
+# --- What a trade is called -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("missed", "asked", "listing", "heading"),
+    [
+        (
+            "max_price",
+            {"max_price": 90},
+            {"price_gbp": 102.0},
+            "you could go £12 over your £90 a night",
+        ),
+        (
+            "max_price",
+            {"max_price": 166.67, "max_minimum_nights": 3},
+            {"price_gbp": 170.5},
+            "you could go £11.50 over your £500 for 3 nights",
+        ),
+        (
+            "min_price",
+            {"min_price": 90},
+            {"price_gbp": 60.0},
+            "you could go £30 under your £90 a night",
+        ),
+        (
+            "min_rating",
+            {"min_rating": 4.5},
+            {"rating": 4.38},
+            "a rating of 4.38 would do, under the 4.5 I looked for",
+        ),
+        (
+            "min_location_score",
+            {"min_location_score": 5},
+            {"location_score": 4.6},
+            "a location score of 4.60 would do, under the 5 I looked for",
+        ),
+        (
+            "min_bedrooms",
+            {"min_bedrooms": 3},
+            {"bedrooms": 1},
+            "you would take 1 bedroom instead of 3",
+        ),
+        ("min_beds", {"min_beds": 3}, {"beds": 2}, "you would take 2 beds instead of 3"),
+        (
+            "min_bathrooms",
+            {"min_bathrooms": 2},
+            {"bathrooms": 1.5},
+            "you would take 1.5 bathrooms instead of 2",
+        ),
+        (
+            "min_reviews",
+            {"min_reviews": 10},
+            {"number_of_reviews": 3},
+            "you would take 3 reviews instead of 10",
+        ),
+        (
+            "max_minimum_nights",
+            {"max_minimum_nights": 2},
+            {"minimum_nights": 5},
+            "you could stay 5 nights instead of 2",
+        ),
+        (
+            "instant_bookable",
+            {"instant_bookable": True},
+            {"instant_bookable": False},
+            "you would take a place without instant booking",
+        ),
+        (
+            "host_is_superhost",
+            {"host_is_superhost": False},
+            {"host_is_superhost": True},
+            "you would take a place with superhost status",
+        ),
+        ("neighbourhood_ids", {"neighbourhood_ids": (2,)}, {}, "you would stay in Hackney instead"),
+        ("room_type_ids", {"room_type_ids": (1,)}, ROOM, "you would take a private room instead"),
+        ("room_type_ids", {"room_type_ids": (2,)}, {}, "you would take a whole place instead"),
+        (
+            "property_type_ids",
+            {"property_type_ids": (2,)},
+            {},
+            "you would take another kind of place",
+        ),
+        ("amenity:Elevator", {"amenities": ("Elevator",)}, {}, "Elevator is not a must"),
+    ],
+)
+def test_a_trade_is_worked_out_from_the_request_and_the_listing(
+    missed: str, asked: dict[str, Any], listing: dict[str, Any], heading: str
+) -> None:
+    assert offered(ranked(1, missed, **listing), asked=Filters(**asked)) == {1: f"If {heading}"}
+
+
+@pytest.mark.parametrize(
+    ("missed", "field", "called"),
+    [
+        ("max_price", "price_gbp", "price"),
+        ("min_bedrooms", "bedrooms", "bedrooms"),
+        ("min_rating", "rating", "rating"),
+        ("instant_bookable", "instant_bookable", "instant booking"),
+    ],
+)
+def test_a_value_the_listing_does_not_state_is_not_made_up(
+    missed: str, field: str, called: str
+) -> None:
+    asked = Filters(max_price=90, min_bedrooms=1, min_rating=4, instant_bookable=True)
+    assert offered(ranked(1, missed, **{field: None}), asked=asked) == {
+        1: f"If you would take a place that does not state its {called}"
+    }
+
+
+def test_every_filter_a_listing_can_break_has_a_trade_in_words() -> None:
+    """So that a filter added later is not first noticed by a run that crashes on it."""
+    everything = Filters(
+        neighbourhood_ids=(1,),
+        room_type_ids=(1,),
+        property_type_ids=(1,),
+        min_price=1,
+        max_price=2,
+        min_accommodates=2,
+        min_bedrooms=3,
+        min_beds=3,
+        min_bathrooms=3,
+        max_minimum_nights=1,
+        min_rating=5,
+        min_location_score=5,
+        min_reviews=50,
+        instant_bookable=True,
+        host_is_superhost=True,
+        amenities=("Crib",),
+    )
+    names = {LOOKUP_FIELDS.get(name, name) for name in NamedFilters.model_fields} - {"amenities"}
+    assert set(everything.apart()) == {*names, "amenity:Crib"}
+    for name in everything.apart():
+        trades = offered(ranked(1, name), asked=everything)
+        assert bool(trades) is (name != "min_accommodates"), name
+
+
+# --- Which are considered -------------------------------------------------------------------
+
+
+def test_at_most_eight_are_considered_best_ranked_first() -> None:
+    everything = [ranked(n) for n in range(1, 21)]
+    assert shortlist(everything, ASKED) == tuple(everything[:CONSIDERED])
+    assert CONSIDERED == 8
+
+
+def test_main_picks_from_further_down_take_the_lowest_ranked_backups_places() -> None:
+    """A search by distance can fill the list with rooms, and leave no flat to put first."""
+    found = [
+        *map(room, (1, 2, 3, 4)),
+        ranked(5),
+        *map(room, (6, 7, 8, 9)),
+        *map(ranked, (10, 11, 12)),
+    ]
+    assert ids(shortlist(found, ASKED)) == [1, 2, 3, 4, 5, 6, 10, 11]
+
+
+def test_only_what_may_be_offered_is_considered() -> None:
+    worse = ranked(9, "max_price", "min_rating", price_gbp=100.0, rating=4.0)
+    found = [*map(room, (1, 2)), worse, ranked(3), ranked(4, rating=2.1)]
+    assert ids(shortlist(found, ASKED)) == [1, 2, 3]
+
+
+# --- In what order -------------------------------------------------------------------------
+
+TRADE = "If you could go £12 over your £90 a night"
+
+
+@pytest.mark.parametrize(
+    ("trades", "picked", "order"),
+    [
+        ((TRADE, TRADE, None, TRADE), (1, 3), (3, 1)),
+        ((TRADE, TRADE, None, TRADE), (1, 2), (3, 1, 2)),
+        ((TRADE, TRADE, None, TRADE), (1, 2, 4), (3, 1, 2)),
+        ((TRADE, TRADE, None, TRADE), (1, 2, 4, 3), (3, 1, 2)),
+        ((TRADE, None, None), (3, 1, 2), (3, 2, 1)),
+        ((TRADE, None, None), (1,), (2, 1)),
+        ((TRADE, TRADE), (2, 1), (2, 1)),
+        ((None,) * 5, (4, 2, 4, 5, 1), (4, 2, 5)),
+    ],
+    ids=[
+        "moved up",
+        "added",
+        "added, for the third",
+        "a fourth",
+        "in the model's order",
+        "the best ranked is added",
+        "nothing but backups",
+        "at most three, none twice",
+    ],
+)
+def test_main_picks_come_first_and_one_is_added_if_none_was_picked(
+    trades: tuple[str | None, ...], picked: tuple[int, ...], order: tuple[int, ...]
+) -> None:
+    assert in_order(picked, trades) == order
+    assert RECOMMENDED == 3

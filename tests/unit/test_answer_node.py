@@ -16,7 +16,7 @@ from langgraph.runtime import Runtime
 
 from scout.graph.answer import USAGE_LABEL, AnswerUpdate, answer_node
 from scout.graph.parse import ParseResult
-from scout.graph.state import RunContext, Services
+from scout.graph.state import RunContext, RunStopReason, Services
 from scout.llm.backend import LlmApiError, LlmRequest, LlmTimeoutError, TextBlock
 from scout.llm.fake_backend import (
     FakeBackend,
@@ -90,6 +90,7 @@ def answer(
     spent: Usage | None = None,
     parsed: ParseResult = PARSED,
     usage: UsageAccumulator | None = None,
+    stop_reason: RunStopReason | None = "finished",
     **settings: Any,
 ) -> AnswerUpdate:
     """The node, reached ``elapsed_s`` into the query with ``spent`` already on the meter."""
@@ -112,6 +113,7 @@ def answer(
             "parsed": parsed,
             "candidates": found,
             "attempts": [search_result(parsed.filters, found, exact=True).attempt],
+            "stop_reason": stop_reason,
         },
         Runtime(context=context),
     )
@@ -124,7 +126,9 @@ def test_it_ranks_what_was_found_against_the_request_and_shows_what_the_model_ch
     clock: Clock,
 ) -> None:
     listings = FakeListings(
-        measurements={n: Measurement(0.5 - n / 10, meets_request=n != 4) for n in (1, 2, 3, 4)}
+        measurements={
+            n: Measurement(0.5 - n / 10, () if n != 4 else ("max_price",)) for n in (1, 2, 3, 4)
+        }
     )
     usage = UsageAccumulator()
 
@@ -173,7 +177,7 @@ def test_nothing_found_asks_nobody_and_reads_nothing(clock: Clock) -> None:
     update = answer(clock, backend, listings, found=())
 
     assert update["answer"].recommendations == ()
-    assert update["answer"].opening[0].startswith("I checked every listing I can search")
+    assert update["answer"].opening[0].startswith("None of the listings I can search")
     assert update["answer_times"].write_ms is None
     assert backend.calls == []
     assert not listings.touched

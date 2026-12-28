@@ -207,7 +207,7 @@ class FakeListings:
             raise self.measurements
         if self.measurements is not None:
             return self.measurements
-        return {listing_id: Measurement(0.1, True) for listing_id in listing_ids}
+        return {listing_id: Measurement(0.1, ()) for listing_id in listing_ids}
 
     def with_deadline(self, remaining_s: Callable[[], float]) -> FakeListings:
         """Itself, so a test sees everything one run asked for in one place."""

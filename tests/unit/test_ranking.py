@@ -28,7 +28,7 @@ def listing(
 ) -> tuple[Candidate, Measurement]:
     # The search's own distance is deliberately absurd: nothing may rank by it.
     found = candidate(listing_id, distance=1.9 - distance, **fields)
-    return found, Measurement(distance=distance, meets_request=meets)
+    return found, Measurement(distance, () if meets else ("max_price",))
 
 
 def rank(*listings: tuple[Candidate, Measurement]) -> tuple[RankedListing, ...]:
@@ -157,7 +157,7 @@ def test_the_order_does_not_depend_on_the_order_listings_were_found_in() -> None
 
 
 def test_a_listing_several_searches_found_appears_once_at_its_distance_to_the_request() -> None:
-    measured = {1: Measurement(0.42, True), 2: Measurement(0.35, True)}
+    measured = {1: Measurement(0.42, ()), 2: Measurement(0.35, ())}
     first, second = [candidate(1, 0.1), candidate(2, 0.2)], [candidate(1, 0.6)]
     for found in ([*first, *second], [*second, *first]):
         ranked = rank_listings(found, measured)
@@ -166,7 +166,7 @@ def test_a_listing_several_searches_found_appears_once_at_its_distance_to_the_re
 
 def test_a_listing_with_no_measurement_raises_rather_than_dropping_out() -> None:
     with pytest.raises(KeyError):
-        rank_listings([candidate(1), candidate(2)], {1: Measurement(0.3, True)})
+        rank_listings([candidate(1), candidate(2)], {1: Measurement(0.3, ())})
 
 
 def test_ranking_nothing_is_nothing() -> None:

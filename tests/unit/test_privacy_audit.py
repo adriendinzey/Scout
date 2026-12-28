@@ -1123,7 +1123,8 @@ def _hostile_run() -> RunResult:
             opening=("I found 1 listing.",),
             recommendations=(
                 Recommendation(
-                    listing=RankedListing(candidate=listing, meets_request=False),
+                    listing=RankedListing(candidate=listing, missed=("max_price",)),
+                    trade="If you could go £20 over your £100 a night",
                     price="£120 a night",
                     listed=("Elevator",),
                     not_listed=("Crib",),
@@ -1359,7 +1360,7 @@ class TestReviewTextIsScrubbedBeforeItIsShown:
         source = FakeListings(
             reads=[[(1,)], [(date(2025, 6, 1), "Marisol was a wonderful host.<br/>Quiet street.")]]
         )
-        listing = RankedListing(candidate=candidate(7), meets_request=True)
+        listing = RankedListing(candidate=candidate(7), missed=())
         ((review,),) = (item.reviews for item in fetch_evidence([listing], source=source))
         assert "Marisol" not in review.text
         assert NAME_PLACEHOLDER in review.text

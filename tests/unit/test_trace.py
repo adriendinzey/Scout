@@ -27,8 +27,9 @@ import pytest
 
 from scout import __version__
 from scout.config import SearchMode
-from scout.graph.answer import Brief, answer_from, build_request, shortlist
+from scout.graph.answer import Brief, answer_from, build_request
 from scout.graph.evidence import Evidence
+from scout.graph.offers import shortlist
 from scout.graph.parse import (
     Grounding,
     ParseAttempt,
@@ -162,7 +163,9 @@ def parsed(**fields: Any) -> ParseResult:
         filters=FILTERS,
         semantic_query="quiet flat",
         unsupported_constraints=(
-            UnsupportedConstraint(constraint="with wifi", reason="Scout has no filter for wifi"),
+            UnsupportedConstraint(
+                constraint="with wifi", reason="Scout has no filter for wifi", kind="amenity"
+            ),
         ),
         ungrounded=(UngroundedValue("amenities", "Wifi"),),
         attempts=(ParseAttempt(raw_output='{"max_price": 150}'),),
@@ -244,10 +247,11 @@ def run(**fields: Any) -> RunResult:
 def an_answer(*found: Candidate) -> Answer:
     """The first of ``found`` recommended, with everything a recommendation can carry."""
     return Answer(
-        opening=("I searched up to £150 a night.", "I found 3 listings."),
+        opening=("I searched up to £150 a night.", "I can't check \u201cfree in June\u201d."),
         recommendations=tuple(
             Recommendation(
-                listing=RankedListing(listing, meets_request=True),
+                listing=RankedListing(listing, missed=("min_rating",)),
+                trade="If a rating of 4.20 would do, under the 4.5 I looked for",
                 price="£147 a night",
                 listed=("Dedicated workspace",),
                 not_listed=("Crib",),
@@ -1461,7 +1465,7 @@ def test_parse_carries_every_response_and_the_ungrounded_names() -> None:
     ]
     assert document["parse"]["ungrounded"] == [{"field": "amenities", "value": "Wifi"}]
     assert document["parse"]["unsupported_constraints"] == [
-        {"constraint": "with wifi", "reason": "Scout has no filter for wifi"}
+        {"constraint": "with wifi", "reason": "Scout has no filter for wifi", "kind": "amenity"}
     ]
     assert document["parse"]["latency_ms"] == 840.0
 
@@ -1701,7 +1705,10 @@ def documented_answer(
     """The answer to that run, by the code that writes one, from an invented reply."""
     limit = asked.filters.max_price or 0
     found = sorted(
-        (RankedListing(item, meets_request=(item.price_gbp or 0) <= limit) for item in candidates),
+        (
+            RankedListing(item, missed=() if (item.price_gbp or 0) <= limit else ("max_price",))
+            for item in candidates
+        ),
         key=lambda item: not item.meets_request,
     )
     wrote = {
@@ -1723,7 +1730,7 @@ def documented_answer(
         )
         for item in shortlist(found, asked.filters)
     )
-    brief = Brief(query, asked, (search,), tuple(found), considered)
+    brief = Brief(query, asked, (search,), "finished", tuple(found), considered)
     reply = {
         "first": {
             "evidence": [

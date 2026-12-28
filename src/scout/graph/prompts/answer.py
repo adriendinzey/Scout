@@ -19,6 +19,8 @@ from collections.abc import Sequence
 from datetime import date
 from typing import Final
 
+from scout.graph.offers import listed
+
 SYSTEM_PROMPT: Final = """\
 You write the reasons in an answer to a guest who asked for a short-term rental. The \
 searching is already done. You are given a few listings, numbered with the best match \
@@ -109,7 +111,4 @@ def request_message(query: str, *, main: Sequence[int], backups: Sequence[int]) 
 
 
 def _numbers(numbers: Sequence[int]) -> str:
-    if not numbers:
-        return "none"
-    *most, last = (f"listing {number}" for number in numbers)
-    return f"{', '.join(most)} and {last}" if most else last
+    return listed([f"listing {number}" for number in numbers], "and") if numbers else "none"

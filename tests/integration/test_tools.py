@@ -688,8 +688,12 @@ def test_a_listing_meets_the_request_exactly_when_an_unlimited_search_would_matc
     filters = resolve_names(NamedFilters.model_validate(arguments), vocabulary).filters
     measured = retriever.measure(range(1, LISTINGS + 1), filters, "flat")
     assert len(measured) == LISTINGS
-    meets = {listing_id for listing_id, found in measured.items() if found.meets_request}
+    meets = {listing_id for listing_id, found in measured.items() if not found.missed}
     assert meets == _unlimited_search_ids(corpus, retriever, vocabulary, arguments)
+    # And a listing is said to break a filter when a search on that one alone leaves it out.
+    for name, alone in filters.apart().items():
+        broken = {listing_id for listing_id, found in measured.items() if name in found.missed}
+        assert broken == set(measured) - _ids_matching(corpus, retriever, alone), name
 
 
 @pytest.mark.parametrize(
@@ -705,7 +709,7 @@ def test_filters_no_tool_argument_expresses_agree_with_a_search_too(
     corpus: Connection, retriever: Retriever, filters: Filters
 ) -> None:
     measured = retriever.measure(range(1, LISTINGS + 1), filters, "flat")
-    meets = {listing_id for listing_id, found in measured.items() if found.meets_request}
+    meets = {listing_id for listing_id, found in measured.items() if not found.missed}
     assert meets == _ids_matching(corpus, retriever, filters)
     assert 0 < len(meets) < LISTINGS
 

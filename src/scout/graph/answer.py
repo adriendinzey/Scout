@@ -57,6 +57,7 @@ from scout.graph.offers import (
     count,
     in_order,
     is_whole,
+    listed,
     names_a_kind,
     offers,
     pounds,
@@ -679,7 +680,7 @@ def unchecked_text(parsed: ParseResult, *, reasons: bool = True) -> str | None:
         for item in parsed.unsupported_constraints
         if item.kind not in settled
     )
-    return f"I can't check {' or '.join(asks)}." if asks else None
+    return f"I can't check {listed([*asks], 'or')}." if asks else None
 
 
 def unrated_text(attempts: Sequence[Attempt]) -> str | None:

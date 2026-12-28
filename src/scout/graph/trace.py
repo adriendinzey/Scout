@@ -35,7 +35,7 @@ from typing import Any, Final, Literal
 
 from scout import __version__
 from scout.config import SearchMode
-from scout.graph.offers import STATED, is_whole
+from scout.graph.offers import STATED, is_whole, listed
 from scout.graph.parse import Grounding
 from scout.graph.state import (
     Answer,
@@ -302,7 +302,7 @@ def _render_recommendation(
     name = REDACTED_NAME if redact else _fit(listing.name, WIDTH - len(_RANK_INDENT))
     lines = [f"{number:>3}  {name}", *_joined([item.price, *_about(listing)], _RANK_INDENT)]
     has = [
-        f"{verb} {_join(list(names), word)}"
+        f"{verb} {listed(list(names), word)}"
         for verb, names, word in (
             ("lists", item.listed, "and"),
             ("does not list", item.not_listed, "or"),
@@ -513,7 +513,7 @@ def _changes(asked: Mapping[str, Any], used: Mapping[str, Any]) -> str:
         else:
             changed.append(f"{name} {_cell(name, before)} → {_cell(name, after)}")
     if given_up:
-        changed.append(f"without {_join(given_up, 'and')}")
+        changed.append(f"without {listed(given_up, 'and')}")
     return ", ".join(changed) if changed else "as asked"
 
 
@@ -521,11 +521,6 @@ def _changes(asked: Mapping[str, Any], used: Mapping[str, Any]) -> str:
 def _in_order(value: Any) -> Any:
     """A list of names sorted, because the order they are written in means nothing."""
     return sorted(value) if isinstance(value, list) else value
-
-
-def _join(parts: list[str], word: str) -> str:
-    *most, last = parts
-    return f"{', '.join(most)} {word} {last}" if most else last
 
 
 def _cell(name: str, value: object) -> str:
@@ -591,14 +586,14 @@ def _caveats(attempt: Attempt, names: LookupNames) -> list[str]:
         )
     if attempt.null_excluding_columns:
         unstated = [_UNSTATED.get(column, column) for column in attempt.null_excluding_columns]
-        notes.append(f"leaves out listings that do not state their {_join(unstated, 'or')}")
+        notes.append(f"leaves out listings that do not state their {listed(unstated, 'or')}")
     return notes
 
 
 def _checked_after(attempt: Attempt) -> str:
     """The filters the index could not take, as the arguments a tool is called with."""
     columns = attempt.post_filter_columns
-    return _join(filter_arguments(columns, attempt.filters) or list(columns), "and")
+    return listed(filter_arguments(columns, attempt.filters) or list(columns), "and")
 
 
 def _describe_unchecked(attempt: Attempt) -> list[str]:

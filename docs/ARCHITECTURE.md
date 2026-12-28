@@ -1366,7 +1366,7 @@ disagree on any key.
     "semantic_query": "quiet flat",
     "suggested_amenities": [],
     "unsupported_constraints": [
-      {"constraint": "with wifi", "reason": "Scout has no filter for wifi"}
+      {"constraint": "with wifi", "reason": "Scout has no filter for wifi", "kind": "amenity"}
     ],
     "ungrounded": [
       {"field": "amenities", "value": "Wifi"}
@@ -1444,11 +1444,12 @@ disagree on any key.
   "explanation": "Found 20 listings in 1 search. Every filter was held as asked.",
   "unmet_filters": [],
   "answer": {
-    "opening": ["I searched up to £150 a night.", "I found 20 listings."],
+    "opening": ["I searched up to £150 a night."],
     "recommendations": [
       {
         "candidate": 1,
         "meets_request": true,
+        "trade": null,
         "price": "£147 a night",
         "amenities_listed": [],
         "amenities_not_listed": [],

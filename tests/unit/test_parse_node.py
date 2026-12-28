@@ -569,7 +569,11 @@ class TestAHallucinatedName:
 
         assert result.filters.neighbourhood_ids == ()
         assert result.unsupported_constraints == (
-            UnsupportedConstraint(constraint="Atlantis", reason="not a neighbourhood Scout knows"),
+            UnsupportedConstraint(
+                constraint="Atlantis",
+                reason="not a neighbourhood Scout knows",
+                kind="named_place",
+            ),
         )
 
     def test_amenity_without_a_filter_never_reaches_sql(self) -> None:
@@ -581,7 +585,7 @@ class TestAHallucinatedName:
         assert "Hot tub" not in repr(where.params)
         assert result.unsupported_constraints == (
             UnsupportedConstraint(
-                constraint="Hot tub", reason="Scout has no filter for this amenity"
+                constraint="Hot tub", reason="Scout has no filter for this amenity", kind="amenity"
             ),
         )
 
@@ -681,8 +685,8 @@ class TestUnsupportedAsks:
         )
 
         assert result.unsupported_constraints == (
-            UnsupportedConstraint(constraint="free in June", reason="no dates"),
-            UnsupportedConstraint(constraint="a sauna", reason="no filter"),
+            UnsupportedConstraint(constraint="free in June", reason="no dates", kind="dates"),
+            UnsupportedConstraint(constraint="a sauna", reason="no filter", kind="amenity"),
         )
         assert result.semantic_query == "flat near the Water"
 

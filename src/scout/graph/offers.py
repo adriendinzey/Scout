@@ -5,9 +5,9 @@ only chooses among what is offered here, and is never asked what a listing gives
 
 - **A main pick** meets every filter. Having your own place counts as one more, so when the
   guest named no kind of place and a whole one was found, a room is not a main pick.
-- **A backup** gives something up. It comes after the main picks, under a heading that names
-  what: "If you could go £12 over your £90 a night". Only those that give up the fewest
-  things are offered, so nobody is shown two compromises where one would do.
+- **A backup** gives one thing up. It comes after the main picks, under a heading that names
+  it: "If you could go £12 over your £90 a night". When there is no main pick and nothing
+  gives up so little, those that give up the fewest things are offered, and all are named.
 - **Never offered:** a place too small for the group, and one that guests rate terribly
   while there is another.
 """
@@ -72,9 +72,10 @@ def offers(ranked: Sequence[RankedListing], asked: Filters) -> tuple[Offer, ...]
     fit = [item for item in fit if not _rated_terribly(item.candidate)] or fit
     own_place = not names_a_kind(asked) and any(is_whole(item.candidate) for item in fit)
     given_up = [_given_up(item, asked, own_place=own_place) for item in fit]
-    fewest = min((len(trades) for trades in given_up if trades), default=0)
+    # Beside a main pick one thing given up is enough. Without one, the least there is.
+    fewest = 1 if [] in given_up else min(map(len, given_up), default=0)
     return tuple(
-        Offer(item, f"If {' and '.join(trades)}" if trades else None)
+        Offer(item, f"If {listed(trades, 'and')}" if trades else None)
         for item, trades in zip(fit, given_up, strict=True)
         if len(trades) in (0, fewest)
     )
@@ -173,7 +174,13 @@ def _trade(name: str, listing: Candidate, asked: Filters) -> str:
             return f"you would take {count(has, called.removesuffix('s'))} instead of {wanted:g}"
 
 
-# --- Figures ----------------------------------------------------------------------------
+# --- Words and figures ------------------------------------------------------------------
+
+
+def listed(parts: Sequence[str], word: str) -> str:
+    """``parts`` as a sentence lists them: "a, b or c"."""
+    *most, last = parts
+    return f"{', '.join(most)} {word} {last}" if most else last
 
 
 def count(number: float, noun: str) -> str:
