@@ -573,11 +573,13 @@ because a reason can forget to say.
 among the listings it is sent and writes the reasons.
 
 - **A main pick** meets every filter. Having a place to yourself counts as one more, by the
-  project owner's decision: when the guest named no kind of place and a whole one was found, a
-  room is not a main pick.
+  project owner's decision: when the guest named no kind of place and a whole one meets every
+  filter, a room is not a main pick. When no whole one does, rooms that do are main picks.
 - **A backup** gives one thing up, and comes after the main picks under a heading that says what:
-  "If you could go £12 over your £90 a night:". Code works it out from the filter the database
-  says the listing breaks and the value the listing states. Main picks and backups are three
+  "If you could go £12 over your £90 a night:", "If you could do without a lift:". Code works it
+  out from the filter the database says the listing breaks and the value the listing states. Three
+  of the eight listings sent are whole places when that many are on offer, so that rooms cannot
+  crowd out a dearer flat. Main picks and backups are three
   together at most. When the model passes over every main pick, the best ranked is put first.
 - **When nothing meets every filter** there is no main pick, and the opening says so. The listings
   that give up the fewest things are offered, with all of them in the heading.
@@ -598,8 +600,9 @@ only when it could change what the guest books:
    not be weighed. With fewer than three main picks, also that a search returned only its closest
    matches.
 3. The asks nothing here can settle, in the guest's own words: "I can't check “free in June”". An
-   amenity with no filter is left to the reasons, which are asked to say what the reviews show of
-   it. Which sort an ask is, is Parse's label, and can be wrong.
+   amenity with no filter, and an ask of no sort Parse has a label for, are left to the reasons,
+   which are asked to say what the reviews and facts show of each thing the guest needs. They are
+   said here only when no reason was kept. The label is Parse's, and can be wrong.
 4. That places with no rating were left out, with fewer than three main picks and if there is room.
 
 One more search for rooms, when the guest asked for a whole place, was considered and left out. It
@@ -1556,7 +1559,7 @@ if the agent finishes without calling a tool or a limit ends the run first.
 | `answer.recommendations` | At most three: main picks, then backups, each best first. `[]` when nothing was found |
 | `answer.recommendations[].candidate` | Which listing: its place in `candidates`, from 1 |
 | `answer.recommendations[].meets_request` | Whether it meets every filter Parse set. `true` is not "everything asked for": see `parse.unsupported_constraints` |
-| `answer.recommendations[].trade` | What the guest gives up by taking it, as its heading reads: "If you could go £12 over your £90 a night". `null` for a main pick. A backup can still have `meets_request` true: a room, when the guest named no kind of place and a whole one was found |
+| `answer.recommendations[].trade` | What the guest gives up by taking it, as its heading reads: "If you could go £12 over your £90 a night". `null` for a main pick. A backup can still have `meets_request` true: a room, when the guest named no kind of place and a whole one meets every filter |
 | `answer.recommendations[].price` | Written by code in the terms the guest asked in, with the total first when a length of stay was given. For a listing with a longer minimum stay, the total is for that stay |
 | `answer.recommendations[].amenities_listed`, `amenities_not_listed` | What the listing lists of the amenities the request asked for or hinted at, by our name for what is there, and those it has nothing of. One it has under no name of ours is in neither |
 | `answer.recommendations[].reason` | The model's words, checked. `null` when it wrote none, or none that could stay. Left out by `--redact` |

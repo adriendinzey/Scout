@@ -23,7 +23,7 @@ Notable changes to Scout. Format loosely follows
 - **The answer says what matters without being asked.** A listing that breaks one of the
   request's filters comes after those that break none, under a heading that names what it gives
   up: "If you could go £12 over your £90 a night:". So does a room when the guest named no kind of
-  place and a whole one was found. At most three sentences come first, each only when it could
+  place and a whole one breaks none. At most three sentences come first, each only when it could
   change what is booked: how the budget was read, a price in another currency included, that
   nothing meets the whole request, that the search was cut short, and what could not be checked. A
   place rated under 3.5 by three guests or more is not offered while there is another. `--json` has
