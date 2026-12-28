@@ -6,6 +6,7 @@ it out as a search would is `tests/integration/test_tools.py`'s.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from itertools import product
 from typing import Any
@@ -267,8 +268,10 @@ def test_every_filter_a_listing_can_break_has_a_trade_in_words() -> None:
     names = {LOOKUP_FIELDS.get(name, name) for name in NamedFilters.model_fields} - {"amenities"}
     assert set(everything.apart()) == {*names, "amenity:Crib"}
     for name in everything.apart():
-        trades = offered(ranked(1, name), asked=everything)
+        trades = offered(ranked(987_654, name, name="Sarah's loft"), asked=everything)
         assert bool(trades) is (name != "min_accommodates"), name
+        # And no trade says which listing it is: it is printed when a run is posted.
+        assert not re.search(r"Sarah|loft|987.?654", str(trades.values())), name
 
 
 # --- Which are considered -------------------------------------------------------------------

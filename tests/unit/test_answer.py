@@ -1249,6 +1249,42 @@ def test_the_answer_as_it_is_printed() -> None:
     ]
 
 
+def test_someone_who_sleeps_by_day_gets_the_whole_place_and_then_the_dark_rooms() -> None:
+    """A real request. On its real run the studio came first with nothing said of the trade."""
+    asked = Filters(max_price=70, max_minimum_nights=6)
+    dark = {"ordinary": ("Room-darkening shades",)}
+    bright = Evidence(ranked(1, **ROOM, price_gbp=45.0), reviews("Sunny from early morning."))
+    studio = Evidence(
+        ranked(3, name="Studio by the station", price_gbp=65.0, rating=3.89),
+        reviews("Handy, but the light woke me before six."),
+    )
+    back = Evidence(
+        ranked(2, **ROOM, name="Back bedroom", price_gbp=48.0),
+        reviews("I was on nights and slept until two without a sound."),
+        **dark,
+    )
+    unreviewed = Evidence(ranked(4, **ROOM, name="Loft room", price_gbp=52.0), (), **dark)
+    shades = ("facts", "Lists Room-darkening shades.")
+
+    answer = reply(
+        pick(2, "It lists room-darkening shades, and one guest on nights slept late.", shades),
+        pick(4, "It lists room-darkening shades.", shades),
+        pick(
+            3, "All yours, but one guest was woken by early light.", ("review 1", "light woke me")
+        ),
+        to=brief(bright, back, studio, unreviewed, filters=asked),
+    )
+
+    room = "If you would take a private room instead of your own place"
+    assert [(item.listing.candidate.name, item.trade) for item in answer.recommendations] == [
+        ("Studio by the station", None),
+        ("Back bedroom", room),
+        ("Loft room", room),
+    ]
+    assert all(item.reason for item in answer.recommendations)
+    assert answer.opening == ("I searched up to £70 a night, which is £420 for 6 nights.",)
+
+
 def test_backups_that_give_up_the_same_thing_share_a_heading() -> None:
     headings = [
         line

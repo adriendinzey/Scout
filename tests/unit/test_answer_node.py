@@ -183,6 +183,37 @@ def test_nothing_found_asks_nobody_and_reads_nothing(clock: Clock) -> None:
     assert not listings.touched
 
 
+def test_listings_too_small_for_the_group_are_no_answer(clock: Clock) -> None:
+    """The tools refuse a search that could find one, so this is the second lock."""
+    small = FakeListings(
+        measurements={n: Measurement(0.1, ("min_accommodates",)) for n in (1, 2, 3, 4)}
+    )
+    backend = FakeBackend()
+
+    update = answer(clock, backend, small)
+
+    assert update["answer"].recommendations == ()
+    assert update["answer"].opening[0] == "My search found nothing."
+    assert backend.calls == []
+
+
+@pytest.mark.parametrize(
+    ("stop_reason", "said"),
+    [
+        ("finished", None),
+        ("timeout", "I ran out of time, so there may be better ones."),
+        ("search_budget", "I had to stop searching early, so there may be better ones."),
+        (None, "I had to stop searching early, so there may be better ones."),
+    ],
+)
+def test_a_search_that_was_cut_short_never_reads_like_a_whole_one(
+    clock: Clock, stop_reason: RunStopReason | None, said: str | None
+) -> None:
+    update = answer(clock, FakeBackend([answer_turn(1, 2, 3)]), stop_reason=stop_reason)
+    budget = "I searched up to £150 a night."
+    assert update["answer"].opening == ((budget,) if said is None else (budget, said))
+
+
 # --- Its time ---------------------------------------------------------------------------
 
 

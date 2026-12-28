@@ -1341,6 +1341,28 @@ def test_an_agent_run_that_ran_out_of_time_reports_its_cost_as_a_floor() -> None
         assert "at least" not in line_starting(render_trace(exact, NAMES), "Cost:")
 
 
+def test_the_trace_says_why_there_are_no_reasons_or_fewer() -> None:
+    """The answer says only what that means for the guest."""
+
+    def told(**answer: Any) -> str:
+        return render_trace(replace(run(), answer=replace(run().answer, **answer)), NAMES)
+
+    assert line_starting(told(no_reasons="timed_out"), "No reasons:") == (
+        "No reasons:  the model did not answer in time"
+    )
+    assert "reply was cut short" in line_starting(told(cut_short=True), "Reasons:")
+    assert "easons:" not in told()
+
+
+def test_a_backup_is_under_what_it_gives_up_and_a_redacted_answer_keeps_that() -> None:
+    for redact in (False, True):
+        shown = render_answer(run().answer, redact=redact).splitlines()
+        heading = shown.index("If a rating of 4.20 would do, under the 4.5 I looked for:")
+        assert shown[heading + 2].startswith("  1  ")
+    main = replace(run().answer.recommendations[0], trade=None)
+    assert "If " not in render_answer(replace(run().answer, recommendations=(main,)))
+
+
 def test_startup_is_reported_apart_from_the_run() -> None:
     text = render_trace(run(), NAMES, startup_ms=6900.0)
 
