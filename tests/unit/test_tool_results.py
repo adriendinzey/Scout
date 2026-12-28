@@ -172,6 +172,16 @@ class TestShortResults:
         short = search_result(asked, [], limit=10, post_filter_columns=after_the_scan)
         note = short_result_note(short)
         assert note is not None and "the index can miss most of them" in note
+        # Beside a condition that does weaken it, only that one is named.
+        beside = search_result(
+            Filters(amenities=("Wifi",), max_minimum_nights=14, stay_nights=14),
+            [],
+            limit=10,
+            post_filter_columns=("amenities", *after_the_scan),
+        )
+        note = short_result_note(beside)
+        assert note is not None and "the filter on amenities could not be applied" in note
+        assert SearchListingsResult(beside).to_json()["post_filtered"] == ["amenities"]
 
     def test_a_short_pushed_down_search_still_points_at_the_exact_count(self) -> None:
         note = short_result_note(search_result(Filters(min_rating=4.9), [], limit=10))

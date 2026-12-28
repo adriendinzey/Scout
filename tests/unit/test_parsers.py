@@ -358,6 +358,13 @@ class TestMissingColumns:
         header = ["listing_id", "date", "body"]
         assert missing_columns(header, REQUIRED_REVIEW_COLUMNS) == ["comments"]
 
+    def test_a_file_without_the_longest_stay_is_refused_rather_than_read_as_stating_none(
+        self,
+    ) -> None:
+        """Every place would be offered for any stay, and nothing would say why."""
+        header = set(RAW_LISTING) - {"maximum_nights"}
+        assert missing_columns(sorted(header), REQUIRED_LISTING_COLUMNS) == ["maximum_nights"]
+
     def test_an_empty_file_is_missing_all_of_them(self) -> None:
         assert missing_columns(None, REQUIRED_REVIEW_COLUMNS) == sorted(REQUIRED_REVIEW_COLUMNS)
 

@@ -742,6 +742,9 @@ def test_a_length_of_stay_adds_no_caveat_and_is_shown_once() -> None:
 
     assert len(steps(result)) == 1, "a note under the search"
     assert "max_minimum_nights=14" in text and "stay_nights" not in text
+    beside = replace(found, post_filter_columns=("has_gym", "maximum_nights"))
+    text = flat(render_trace(run(parsed=parsed(filters=asked), attempts=(beside,)), NAMES))
+    assert "maximum_nights" not in text and "checked after the scan: has_gym, so" in text
     # The record keeps what the trace has no need to say.
     (recorded,) = run_to_json(result, NAMES)["attempts"]
     assert recorded["post_filter_columns"] == ["maximum_nights"]

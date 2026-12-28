@@ -599,6 +599,15 @@ class TestReloading:
             CANAL,
         )
 
+    def test_a_reload_fills_in_a_longest_stay_the_database_did_not_have(
+        self, conn: psycopg.Connection[TupleRow], loaded: tuple[LoadReport, Snapshot]
+    ) -> None:
+        conn.execute("UPDATE listings SET maximum_nights = NULL")
+
+        load(conn, loaded[1])
+
+        assert longest_stays(conn) == {CANAL: 7, PARK_ROOM: 365, LIGHTHOUSE: None}
+
     def test_an_embedding_is_dropped_when_the_document_it_was_built_from_changed(
         self, conn: psycopg.Connection[TupleRow], loaded: tuple[LoadReport, Snapshot]
     ) -> None:
