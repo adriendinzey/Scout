@@ -569,7 +569,11 @@ class TestAHallucinatedName:
 
         assert result.filters.neighbourhood_ids == ()
         assert result.unsupported_constraints == (
-            UnsupportedConstraint(constraint="Atlantis", reason="not a neighbourhood Scout knows"),
+            UnsupportedConstraint(
+                constraint="Atlantis",
+                reason="not a neighbourhood Scout knows",
+                kind="named_place",
+            ),
         )
 
     def test_amenity_without_a_filter_never_reaches_sql(self) -> None:
@@ -581,7 +585,7 @@ class TestAHallucinatedName:
         assert "Hot tub" not in repr(where.params)
         assert result.unsupported_constraints == (
             UnsupportedConstraint(
-                constraint="Hot tub", reason="Scout has no filter for this amenity"
+                constraint="Hot tub", reason="Scout has no filter for this amenity", kind="amenity"
             ),
         )
 
@@ -669,6 +673,49 @@ class TestUnsupportedAsks:
             "Bloomsbury",
         ]
 
+    @pytest.mark.parametrize(
+        ("home", "kinds"),
+        [
+            ({"kind_of_home": "other"}, ["kind_of_place", "dates"]),
+            (
+                {"kind_of_home": "other", "property_types": ["Entire rental unit"]},
+                ["other", "dates"],
+            ),
+            ({"kind_of_home": "flat_or_house"}, ["other", "dates"]),
+        ],
+        ids=["no filter has it", "one does", "a flat"],
+    )
+    def test_a_kind_of_place_no_filter_has_is_told_from_other_asks(
+        self, home: dict[str, Any], kinds: list[str]
+    ) -> None:
+        """The model calls "a castle" an ask of no sort, and says apart that the home is none."""
+        asked = [
+            {"constraint": "a castle", "kind": "other", "reason": "no such property type"},
+            {"constraint": "free in June", "kind": "dates", "reason": "no dates"},
+        ]
+        result, _, _ = run(json_turn(body(unsupported_constraints=asked, **home)))
+
+        assert [item.kind for item in result.unsupported_constraints] == kinds
+
+    @pytest.mark.parametrize("reported", [True, False])
+    def test_a_property_type_the_database_does_not_hold_is_a_kind_of_place(
+        self, reported: bool
+    ) -> None:
+        """Whether or not the model lists it among its own unsupported asks as well."""
+        ask = {"constraint": "a castle", "kind": "other", "reason": "no such property type"}
+        result, _, _ = run(
+            json_turn(
+                body(
+                    kind_of_home="other",
+                    property_types=["Castle"],
+                    unsupported_constraints=[ask] if reported else [],
+                )
+            )
+        )
+
+        (item,) = result.unsupported_constraints
+        assert item.kind == "kind_of_place"
+
     def test_a_quality_is_ranked_on_and_not_reported(self) -> None:
         """Reporting it would say Scout ignored something it searched on."""
         asked = [
@@ -681,8 +728,8 @@ class TestUnsupportedAsks:
         )
 
         assert result.unsupported_constraints == (
-            UnsupportedConstraint(constraint="free in June", reason="no dates"),
-            UnsupportedConstraint(constraint="a sauna", reason="no filter"),
+            UnsupportedConstraint(constraint="free in June", reason="no dates", kind="dates"),
+            UnsupportedConstraint(constraint="a sauna", reason="no filter", kind="amenity"),
         )
         assert result.semantic_query == "flat near the Water"
 

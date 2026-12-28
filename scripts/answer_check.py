@@ -54,15 +54,14 @@ from scout.graph.answer import (
     answer_from,
     build_request,
     check_evidence,
+    consider,
     read_reply,
-    shortlist,
-    wanted_amenities,
 )
 from scout.graph.build import open_services
-from scout.graph.evidence import fetch_evidence, rank_candidates
+from scout.graph.evidence import rank_candidates
 from scout.graph.limits import ANSWER_READS_S, answer_call_s
-from scout.graph.parse import Grounding, ParseResult, UnsupportedConstraint
-from scout.graph.state import Services, gather_candidates
+from scout.graph.parse import Grounding, ParseResult, ground
+from scout.graph.state import RunStopReason, Services, gather_candidates
 from scout.graph.trace import SCHEMA_VERSION, render_answer
 from scout.llm.anthropic_backend import DEFAULT_TIMEOUT_S, AnthropicBackend, to_create_params
 from scout.llm.backend import (
@@ -114,6 +113,7 @@ class Ask:
     query: str
     parsed: ParseResult
     searches: tuple[tuple[Filters, str, int], ...]
+    stop_reason: RunStopReason
 
 
 def grounded(named: NamedFilters, grounding: Grounding, where: str) -> Filters:
@@ -147,9 +147,11 @@ def from_saved_run(path: Path, grounding: Grounding) -> Ask:
         parsed=ParseResult(
             filters=filters_of(parse["filters"]),
             semantic_query=parse["semantic_query"],
-            unsupported_constraints=tuple(
-                UnsupportedConstraint(**item) for item in parse["unsupported_constraints"]
-            ),
+            # From the model's own answer, because a run saved before each ask was kept with
+            # its kind has it only there.
+            unsupported_constraints=ground(
+                json.loads(parse["responses"][-1]["raw_output"]), grounding
+            ).unsupported_constraints,
             ungrounded=(),
             suggested_amenities=tuple(parse["suggested_amenities"]),
         ),
@@ -157,6 +159,7 @@ def from_saved_run(path: Path, grounding: Grounding) -> Ask:
             (filters_of(attempt["filters"]), attempt["semantic_query"], attempt["limit"])
             for attempt in run["attempts"]
         ),
+        stop_reason=run["stop_reason"],
     )
 
 
@@ -169,12 +172,8 @@ def brief_for(ask: Ask, services: Services) -> Brief:
         query=ask.query,
         parsed=ask.parsed,
         attempts=tuple(search.attempt for search in searches),
-        found=found,
-        considered=fetch_evidence(
-            shortlist(found, ask.parsed.filters),
-            source=source,
-            amenities=wanted_amenities(ask.parsed),
-        ),
+        stop_reason=ask.stop_reason,
+        considered=consider(found, ask.parsed, source),
     )
 
 
@@ -261,12 +260,12 @@ def check(asks: Iterable[Ask], services: Services, out: Path, sender: Sender | N
     for number, ask in enumerate(asks, start=1):
         brief = brief_for(ask, services)
         if not brief.considered:
-            say(f"{number} {ask.name}: nothing was found, so an answer would make no call")
+            say(f"{number} {ask.name}: nothing to recommend, so an answer would make no call")
             continue
         request = build_request(brief, model=services.settings.model_answer)
         reviews = sum(len(evidence.reviews) for evidence in brief.considered)
         say(
-            f"{number} {ask.name}: {len(brief.considered)} listings of {len(brief.found)} found, "
+            f"{number} {ask.name}: {len(brief.considered)} listings, "
             f"{reviews} reviews. About ${likely_cost(request):.5f}, at most "
             f"${most_it_could_cost(request):.5f}"
         )

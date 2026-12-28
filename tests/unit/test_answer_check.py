@@ -33,6 +33,7 @@ from scripts.answer_check import (
 from scout.graph.answer import build_request
 from scout.graph.parse import ParseResult
 from scout.graph.state import Services
+from scout.graph.trace import SCHEMA_VERSION, LookupNames, filters_to_json
 from scout.llm.anthropic_backend import AnthropicBackend
 from scout.llm.fake_backend import FakeBackend
 from scout.llm.pricing import Usage, cost_usd
@@ -50,6 +51,7 @@ ASK = Ask(
         ungrounded=(),
     ),
     searches=((Filters(min_accommodates=2), "quiet", 20),),
+    stop_reason="finished",
 )
 
 REVIEW = "So quiet at night."
@@ -123,6 +125,41 @@ def record(folder: Path, number: int = 1) -> dict[str, Any]:
     return cast(dict[str, Any], json.loads((folder / f"{number:02}-quiet.json").read_text()))
 
 
+def test_a_run_saved_before_asks_had_a_kind_still_has_each_one_s(tmp_path: Path) -> None:
+    """The model's own answer has it, and the names no filter knows are sorted by code."""
+    parsed_as = {
+        "semantic_query": "quiet",
+        "amenities": ["Piano"],
+        "unsupported_constraints": [
+            {"constraint": "free in June", "kind": "dates", "reason": "no dates"}
+        ],
+    }
+    old = {
+        "schema_version": SCHEMA_VERSION,
+        "query": "somewhere quiet, free in June, with a piano",
+        "parse": {
+            "filters": filters_to_json(Filters(), LookupNames.from_grounding(VOCABULARY)),
+            "semantic_query": "quiet",
+            "suggested_amenities": [],
+            "unsupported_constraints": [
+                {"constraint": "free in June", "reason": "no dates"},
+                {"constraint": "Piano", "reason": "Scout has no filter for this amenity"},
+            ],
+            "responses": [{"raw_output": json.dumps(parsed_as), "error": None}],
+        },
+        "attempts": [],
+        "stop_reason": "timeout",
+    }
+    path = tmp_path / "old.json"
+    path.write_text(json.dumps(old))
+
+    ask = from_saved_run(path, VOCABULARY)
+
+    kinds = [(item.constraint, item.kind) for item in ask.parsed.unsupported_constraints]
+    assert kinds == [("free in June", "dates"), ("Piano", "amenity")]
+    assert ask.stop_reason == "timeout"
+
+
 def test_a_dry_run_writes_the_request_and_calls_nothing(tmp_path: Path) -> None:
     assert check([ASK], services(), tmp_path, None)
 
@@ -183,7 +220,7 @@ def test_a_reply_cut_short_is_kept_with_the_answer_the_guest_would_get(
 
     assert record(tmp_path)["response"]["stop_reason"] == "max_tokens"
     page = " ".join((tmp_path / "01-quiet.txt").read_text().split())
-    assert "The model's reply was cut short, so others may be worth offering too." in page
+    assert "my answer was cut short, so there may be better ones." in page
     assert "One guest found it quiet." in page
     assert record(tmp_path)["read"]["reasons_kept"] == 1
     printed = capsys.readouterr().out

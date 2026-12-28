@@ -44,7 +44,7 @@ class FakeMeasurer:
 
 
 def ranked(listing_id: int) -> RankedListing:
-    return RankedListing(candidate=candidate(listing_id), meets_request=True)
+    return RankedListing(candidate=candidate(listing_id), missed=())
 
 
 # ----------------------------------------------------------- rank_candidates --
@@ -52,7 +52,7 @@ def ranked(listing_id: int) -> RankedListing:
 
 def test_what_a_run_found_is_measured_against_the_request_and_ranked() -> None:
     measurer = FakeMeasurer(
-        {1: Measurement(0.2, False), 2: Measurement(0.6, True), 3: Measurement(0.4, True)}
+        {1: Measurement(0.2, ("max_price",)), 2: Measurement(0.6, ()), 3: Measurement(0.4, ())}
     )
     result = rank_candidates([candidate(1), candidate(2), candidate(3)], PARSED, retriever=measurer)
     assert measurer.calls == [([1, 2, 3], PARSED.filters, PARSED.semantic_query)]

@@ -57,8 +57,8 @@ No search, filter, limit on the agent or Parse prompt was changed because of the
 accuracy and retrieval are not affected. **A score for the answers themselves would be, on
 those four**, and has to be reported without them or say so. No query was edited.
 `scripts/answer_check.py`, which had offered the set as a source of requests, no longer
-does. The requests now used to look at answers are in `scripts/whole_runs.txt` and
-`whole_runs_2.txt`, written for that and unlike any query here. The first ten have changed
+does. The requests now used to look at answers are in `scripts/whole_runs.txt`,
+`whole_runs_2.txt` and `whole_runs_3.txt`, written for that and unlike any query here. The first ten have changed
 the prompt in their turn, so each round needs new ones.
 
 `scout eval check` compares the set with the loaded database: every name a filter

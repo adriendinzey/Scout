@@ -49,14 +49,21 @@ PRIOR_RATING: Final = 4.74
 
 @dataclass(frozen=True, slots=True)
 class RankedListing:
-    """One listing in the order, and whether it satisfies the request's filters."""
+    """One listing in the order, and which of the request's filters it breaks."""
 
     #: `distance` is to the request, not to the words of the search that found it.
     candidate: Candidate
-    #: False when it breaks a filter Parse set, so an answer naming it has to say
-    #: so. True is not "everything asked for": what Parse could not express as a
-    #: filter is only in its `unsupported_constraints`.
-    meets_request: bool
+    #: By the names `Filters.apart` gives them. An answer has to say what they are.
+    missed: tuple[str, ...]
+
+    @property
+    def meets_request(self) -> bool:
+        """Whether it breaks no filter Parse set.
+
+        True is not "everything asked for": what Parse could not express as a filter is
+        only in its `unsupported_constraints`.
+        """
+        return not self.missed
 
 
 def weighed_rating(rating: float | None, reviews: int) -> float:
@@ -88,7 +95,7 @@ def rank_listings(
     measured = [
         RankedListing(
             candidate=replace(candidate, distance=measurements[listing_id].distance),
-            meets_request=measurements[listing_id].meets_request,
+            missed=measurements[listing_id].missed,
         )
         for listing_id, candidate in found.items()
     ]

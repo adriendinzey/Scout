@@ -159,8 +159,14 @@ def test_the_agent_finds_what_is_in_the_way_and_the_trace_shows_how(
     assert f"Agent says: {CLOSING}" in shown
     assert f"Not met: neighbourhoods=[{NO_PRIVATE_ROOMS}]." in shown
     assert "8 model calls: 1 to parse ($" in shown and "6 by the agent ($" in shown
-    assert "None meets every filter in your request." in shown
-    assert "It does not meet every filter in your request." in shown
+    # It counted none as asked, and no search looked, so it says no more than this.
+    assert "I may not have seen every place that fits, so there may be better ones." in shown
+    # The area each one is in, and not the one that was asked for.
+    for item in result.answer.recommendations:
+        area = item.listing.candidate.neighbourhood
+        assert area != NO_PRIVATE_ROOMS
+        assert item.trade == f"If you would stay in {area} instead"
+        assert f"{item.trade}:" in shown
     assert "5 tool calls" in shown and "(1 of them a search)" in shown
 
 
@@ -207,7 +213,7 @@ def test_the_same_request_can_be_compared_across_modes_on_one_set_of_services(
     assert control.usage.total_cost_usd < fixed.usage.total_cost_usd < agent.usage.total_cost_usd
     # One node answers for both, so what they are compared on is what they found.
     assert len(agent.answer.recommendations) == len(fixed.answer.recommendations) == 2
-    assert control.answer.opening[0].startswith("I checked every listing I can search")
+    assert control.answer.opening[0].startswith("None of the listings I can search")
 
 
 @pytest.mark.parametrize("mode", ["agent", "fixed"])

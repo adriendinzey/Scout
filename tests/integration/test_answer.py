@@ -7,8 +7,9 @@ for a few of them here, because it has none.
 from __future__ import annotations
 
 import json
+import re
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -18,12 +19,14 @@ from psycopg import sql
 from scripts import whole_runs
 from scripts.answer_check import brief_for, check, from_saved_run
 
-from scout.graph.answer import CONSIDERED, WHOLE_PLACE, build_request
+from scout.config import SearchMode
+from scout.graph.answer import build_request
 from scout.graph.build import open_services, run_query
+from scout.graph.offers import CONSIDERED, WHOLE_PLACE
 from scout.graph.state import RunResult, Services
 from scout.graph.trace import LookupNames, run_to_json
 from scout.llm.backend import LlmRequest, TextBlock
-from scout.llm.fake_backend import FakeBackend, FakeTurn, json_turn, tool_use_turn
+from scout.llm.fake_backend import FakeBackend, FakeTurn, json_turn, text_turn, tool_use_turn
 from tests.integration.graph_corpus import (
     WORKSPACE,
     Connection,
@@ -95,11 +98,12 @@ def test_a_saved_run_is_searched_again_to_the_same_listings(
     brief = brief_for(ask, services)
 
     assert ask.parsed.filters == run.parsed.filters
-    assert {listing.candidate.id for listing in brief.found} == {c.id for c in run.candidates}
-    assert len(brief.considered) == CONSIDERED
-    whole = [item for item in brief.listings if item.candidate.room_type == WHOLE_PLACE]
+    listings = [item.listing for item in brief.considered]
+    assert {listing.candidate.id for listing in listings} <= {c.id for c in run.candidates}
+    assert len(listings) == CONSIDERED
+    whole = [item for item in listings if item.candidate.room_type == WHOLE_PLACE]
     assert len(whole) >= 3
-    assert all(item.meets_request for item in brief.listings)
+    assert all(item.meets_request for item in listings)
 
 
 def test_what_is_sent_is_scrubbed_and_says_which_listings_have_the_amenity(
@@ -121,7 +125,7 @@ def test_what_is_sent_is_scrubbed_and_says_which_listings_have_the_amenity(
     held = [f"Lists {WORKSPACE}." in lines for lines in facts]
     assert held == [f"Does not list {WORKSPACE}." not in lines for lines in facts]
     # Half the corpus has a workspace, and its ids are in insertion order.
-    assert held == [item.candidate.id % 12 == 1 for item in brief.listings]
+    assert held == [item.listing.candidate.id % 12 == 1 for item in brief.considered]
     assert True in held
     assert False in held
 
@@ -158,6 +162,77 @@ def test_a_run_ends_in_an_answer_from_what_it_found(run: RunResult) -> None:
     assert 0 < times.rank_ms + times.reviews_ms < 3000
 
 
+def a_model_that_wants_a_backup(
+    asked: dict[str, Any], searched: dict[str, Any]
+) -> Callable[[LlmRequest], FakeTurn]:
+    """Parses to ``asked``, searches once if it is an agent, and recommends one backup only."""
+
+    def model(request: LlmRequest) -> FakeTurn:
+        if asks_for_an_answer(request):
+            (block,) = request.messages[0].content
+            assert isinstance(block, TextBlock)
+            backup = re.search(r"Backups: listing (\d)", block.text)
+            assert backup is not None
+            fact = {"document": f"listing {backup[1]} facts", "words": "Area: Northside."}
+            pick = {"evidence": [fact], "reason": "It suits you.", "listing": int(backup[1])}
+            return json_turn({"first": pick, "second": None, "third": None})
+        if request.response_schema is not None:
+            return json_turn(asked)
+        if len(request.messages) > 1:
+            return text_turn("Done.")
+        text = asked["semantic_query"]
+        return tool_use_turn("search_listings", {**searched, "semantic_query": text})
+
+    return model
+
+
+@pytest.mark.parametrize("mode", ["agent", "fixed"])
+def test_a_room_is_a_backup_behind_a_whole_place_in_either_mode(
+    reviewed: Connection, mode: SearchMode
+) -> None:
+    searched = {"neighbourhoods": ["Northside"], "max_price": 90}
+    backend = FakeBackend(router=a_model_that_wants_a_backup(ASKED, searched))
+    with open_services(graph_settings(mode=mode), backend) as opened:
+        result = run_query("somewhere in Northside to work from, under £90 a night", opened)
+
+    first, backup = result.answer.recommendations
+    assert (first.trade, first.reason) == (None, None)
+    assert first.listing.candidate.room_type == WHOLE_PLACE
+    assert backup.trade == "If you would take a private room instead of your own place"
+    assert backup.listing.candidate.room_type == "Private room"
+    assert backup.listing.meets_request
+    assert result.stop_reason == "finished"
+    assert result.usage.call_count == (4 if mode == "agent" else 2)
+
+
+def test_what_a_dearer_place_gives_up_is_its_own_price_against_the_budget(
+    reviewed: Connection,
+) -> None:
+    """The one search the agent makes starts where the budget ends."""
+    asked = {**ASKED, "room_types": [WHOLE_PLACE], "min_accommodates": 2}
+    searched = {
+        "neighbourhoods": ["Northside"],
+        "room_types": [WHOLE_PLACE],
+        "min_accommodates": 2,
+        "min_price": 91,
+        "max_price": 120,
+    }
+    backend = FakeBackend(router=a_model_that_wants_a_backup(asked, searched))
+    with open_services(graph_settings(), backend) as opened:
+        result = run_query("a flat in Northside for two, under £90 a night", opened)
+
+    (backup,) = result.answer.recommendations
+    price = backup.listing.candidate.price_gbp
+    assert price is not None and 90 < price <= 120
+    assert backup.listing.missed == ("max_price",)
+    assert backup.trade == f"If you could go £{price - 90:g} over your £90 a night"
+    assert result.answer.opening == (
+        "I read your budget as up to £90 a night.",
+        # It never looked under £90, so it cannot say that nothing there would do.
+        "I may not have seen every place that fits, so there may be better ones.",
+    )
+
+
 def test_a_search_that_ran_out_of_time_still_ends_in_an_answer(reviewed: Connection) -> None:
     """The search has one second, and the agent's second turn takes longer than that.
 
@@ -182,6 +257,7 @@ def test_a_search_that_ran_out_of_time_still_ends_in_an_answer(reviewed: Connect
     assert result.candidates
     assert result.answer.no_reasons is None
     assert result.answer.recommendations
+    assert "I ran out of time, so there may be better ones" in " ".join(result.answer.opening)
     assert result.usage.calls[-1].label == "answer"
 
 

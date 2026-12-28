@@ -11,8 +11,8 @@ import re
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import date
-from itertools import zip_longest
-from typing import Any
+from itertools import product, zip_longest
+from typing import Any, get_args
 
 import pytest
 
@@ -20,28 +20,28 @@ from scout.config import Settings
 from scout.data.amenities import AMENITY_GROUPS, ORDINARY_AMENITIES, ordinary_amenity
 from scout.graph.answer import (
     ANSWER_MAX_TOKENS,
-    CONSIDERED,
-    RECOMMENDED,
+    MOST_SAID_FIRST,
     Brief,
+    CheckedReason,
     answer_from,
     answer_without_reasons,
     budget_figures,
     budget_text,
     build_request,
-    in_order,
-    may_come_first,
-    meeting_text,
+    consider,
     nothing_found,
+    opening,
     price_text,
     response_schema,
-    shortlist,
+    unchecked_text,
     why_no_reasons,
 )
 from scout.graph.evidence import Evidence, fetch_evidence
 from scout.graph.limits import ANSWER_READS_S, answer_call_s
-from scout.graph.parse import ParseResult
+from scout.graph.offers import CONSIDERED, RECOMMENDED, in_order, offers
+from scout.graph.parse import AskKind, ParseResult, UnsupportedConstraint
 from scout.graph.prompts.answer import SYSTEM_PROMPT
-from scout.graph.state import Answer, GuestQuote
+from scout.graph.state import Answer, GuestQuote, NoReasons, RunStopReason
 from scout.graph.trace import (
     REDACTED_NAME,
     REDACTED_QUOTE,
@@ -68,46 +68,61 @@ MODEL = "claude-haiku-5-5"
 ROOM = {"room_type": "Private room", "property_type": "Private room in home"}
 
 
-def ranked(listing_id: int, *, meets: bool = True, **fields: Any) -> RankedListing:
-    return RankedListing(candidate=candidate(listing_id, **fields), meets_request=meets)
+def ranked(listing_id: int, *missed: str, **fields: Any) -> RankedListing:
+    return RankedListing(candidate=candidate(listing_id, **fields), missed=missed)
 
 
-def rooms(*listing_ids: int, meets: bool = True) -> list[RankedListing]:
-    return [ranked(listing_id, meets=meets, **ROOM) for listing_id in listing_ids]
+def rooms(*listing_ids: int) -> list[RankedListing]:
+    return [ranked(listing_id, **ROOM) for listing_id in listing_ids]
 
 
 def reviews(*texts: str) -> tuple[ReviewExcerpt, ...]:
     return tuple(ReviewExcerpt(date(2026, 6 - n, 1), text) for n, text in enumerate(texts))
 
 
-def parse(filters: Filters | None = None, *, suggested: Sequence[str] = ()) -> ParseResult:
+def ask(constraint: str, kind: AskKind) -> UnsupportedConstraint:
+    return UnsupportedConstraint(constraint=constraint, reason="no filter for it", kind=kind)
+
+
+def parse(
+    filters: Filters | None = None,
+    *asks: UnsupportedConstraint,
+    suggested: Sequence[str] = (),
+) -> ParseResult:
     return ParseResult(
         filters=filters or Filters(),
         semantic_query="good for working remotely",
-        unsupported_constraints=(),
+        unsupported_constraints=asks,
         ungrounded=(),
         suggested_amenities=tuple(suggested),
     )
 
 
-def attempt(filters: Filters | None = None, found: int = 1, *, exact: bool = True) -> Attempt:
+def attempt(
+    filters: Filters | None = None, found: int = 1, *, exact: bool = True, **how: Any
+) -> Attempt:
     listings = [candidate(n) for n in range(1, found + 1)]
-    return search_result(filters or Filters(), listings, exact=exact).attempt
+    return search_result(filters or Filters(), listings, exact=exact, **how).attempt
 
 
 def brief(
     *considered: Evidence,
     filters: Filters | None = None,
     suggested: Sequence[str] = (),
-    found: Sequence[RankedListing] | None = None,
+    asks: Sequence[UnsupportedConstraint] = (),
+    attempts: Sequence[Attempt] | None = None,
+    stop_reason: RunStopReason = "finished",
 ) -> Brief:
-    listings = tuple(evidence.listing for evidence in considered)
+    offered = offers([item.listing for item in considered], filters or Filters())
+    trades = {offer.listing.candidate.id: offer.trade for offer in offered}
     return Brief(
         query=QUERY,
-        parsed=parse(filters, suggested=suggested),
-        attempts=(attempt(filters),),
-        found=tuple(found) if found is not None else listings,
-        considered=considered,
+        parsed=parse(filters, *asks, suggested=suggested),
+        attempts=(attempt(filters),) if attempts is None else tuple(attempts),
+        stop_reason=stop_reason,
+        considered=tuple(
+            replace(item, trade=trades[item.listing.candidate.id]) for item in considered
+        ),
     )
 
 
@@ -150,105 +165,6 @@ def reply(*picked: dict[str, Any], to: Brief = THREE) -> Answer:
 
 def ids(answer: Answer) -> list[int]:
     return [item.listing.candidate.id for item in answer.recommendations]
-
-
-# --- Which listings are considered, and in what order --------------------------------
-
-
-def test_at_most_eight_are_considered_best_ranked_first() -> None:
-    everything = [ranked(n) for n in range(1, 21)]
-    assert shortlist(everything, Filters()) == tuple(everything[:CONSIDERED])
-    assert CONSIDERED == 8
-
-
-def test_whole_places_from_further_down_take_the_lowest_ranked_rooms_places() -> None:
-    """A search by distance can fill the list with rooms, and leave no flat to put first."""
-    found = [*rooms(1, 2, 3, 4), ranked(5), *rooms(6, 7, 8, 9), ranked(10), ranked(11), ranked(12)]
-
-    considered = shortlist(found, Filters())
-
-    assert [listing.candidate.id for listing in considered] == [1, 2, 3, 4, 5, 6, 10, 11]
-
-
-def test_only_a_whole_place_that_meets_the_request_is_brought_up() -> None:
-    found = [*rooms(1, 2, 3, 4, 5, 6, 7, 8), ranked(9, meets=False)]
-    assert shortlist(found, Filters()) == tuple(found[:8])
-
-
-def test_a_guest_who_named_a_kind_of_place_gets_the_ranking_as_it_is() -> None:
-    found = [*rooms(1, 2, 3, 4, 5, 6, 7, 8), ranked(9), ranked(10)]
-    for asked in (Filters(room_type_ids=(1, 2)), Filters(property_type_ids=(3,))):
-        assert shortlist(found, asked) == tuple(found[:8])
-
-
-@pytest.mark.parametrize(
-    ("picked", "order"),
-    [
-        ((1, 3), (3, 1)),
-        ((1, 2), (3, 1, 2)),
-        ((1, 2, 4), (3, 1, 2)),
-        ((3, 1), (3, 1)),
-        ((1, 2, 4, 3), (3, 1, 2)),
-    ],
-    ids=["moved up", "added", "added, for the third", "already first", "a fourth line's"],
-)
-def test_a_room_is_never_first_while_a_whole_place_that_fits_was_considered(
-    picked: tuple[int, ...], order: tuple[int, ...]
-) -> None:
-    considered = [*rooms(1, 2), ranked(3), *rooms(4)]
-    assert in_order(picked, considered, Filters()) == order
-
-
-def test_a_room_can_be_first_when_no_whole_place_fits() -> None:
-    considered = [*rooms(1, 2), ranked(3, meets=False)]
-    assert may_come_first(considered, Filters()) == ()
-    assert in_order((2, 1), considered, Filters()) == (2, 1)
-
-
-def test_a_whole_place_that_fits_is_not_passed_over_for_one_that_does_not() -> None:
-    """The guest would be offered only a compromise when none was needed."""
-    considered = [ranked(1), ranked(2, meets=False), ranked(3, meets=False)]
-    assert in_order((2, 3), considered, Filters()) == (1, 2, 3)
-
-
-def test_a_room_the_model_passed_over_is_not_put_back_for_meeting_the_request() -> None:
-    """For "3-bed", what met every filter was a room for one, and a flat missed the rating."""
-    considered = [*rooms(1), ranked(2, meets=False), *rooms(3, meets=False)]
-    assert in_order((2,), considered, Filters()) == (2,)
-
-
-def test_a_guest_is_told_when_something_that_met_the_request_was_passed_over() -> None:
-    room = replace(ONE_ROOM, listing=replace(ONE_ROOM.listing, meets_request=True))
-    flat = replace(FLAT, listing=replace(FLAT.listing, meets_request=False))
-    asked = brief(room, flat)
-
-    answer = reply({**QUIET, "listing": 2, "evidence": []}, to=asked)
-
-    assert ids(answer) == [41]
-    assert answer.opening[-1] == "1 meets every filter in your request."
-
-
-def test_a_room_can_be_first_for_a_guest_who_asked_for_one() -> None:
-    considered = [*rooms(1), ranked(2)]
-    assert in_order((1, 2), considered, Filters(room_type_ids=(1, 2))) == (1, 2)
-
-
-def test_a_listing_that_misses_the_request_follows_those_that_meet_it() -> None:
-    """As it does in the ranking. A compromise is not put above a place that needs none."""
-    considered = [ranked(1), ranked(2), ranked(3, meets=False)]
-    assert in_order((3, 2, 1), considered, Filters()) == (2, 1, 3)
-
-
-def test_a_fourth_pick_that_meets_the_request_is_not_lost_to_three_that_miss_it() -> None:
-    considered = [ranked(1), *(ranked(n, meets=False) for n in (2, 3, 4))]
-    assert in_order((2, 3, 4, 1), considered, Filters(room_type_ids=(1,))) == (1, 2, 3)
-
-
-def test_at_most_three_are_recommended_and_none_twice() -> None:
-    considered = [ranked(n) for n in range(1, 6)]
-    assert in_order((4, 2, 4, 5, 1), considered, Filters()) == (4, 2, 5)
-    assert in_order((4, 2, 5, 1), considered, Filters()) == (4, 2, 5)
-    assert RECOMMENDED == 3
 
 
 # --- What the model is sent ------------------------------------------------------------
@@ -350,24 +266,32 @@ def test_nothing_that_names_a_listing_or_code_will_print_is_in_the_request() -> 
     assert "0.067" not in sent
 
 
-def test_the_question_is_the_guest_s_words_and_how_the_listings_fit_them() -> None:
-    missing = replace(UNREVIEWED, listing=replace(UNREVIEWED.listing, meets_request=False))
-    asked = sent(build_request(brief(ONE_ROOM, FLAT, missing), model=MODEL))
+def test_the_question_is_the_guest_s_words_and_which_listings_are_offered_as_what() -> None:
+    dearer = replace(FLAT, listing=ranked(44, "max_price", price_gbp=102.0))
+    asked = brief(ONE_ROOM, FLAT, dearer, filters=Filters(max_price=90))
 
-    assert QUERY in asked
-    assert "Meets all the filters taken from the request: listing 1 and listing 2." in asked
-    assert "Misses at least one: listing 3." in asked
-    # Our rule, after the guest's words and apart from them. It does not say what the rule
-    # is: told that the first had to be a whole place, the model told guests they asked for one.
-    _, notes = asked.split(QUERY)
-    assert "Notes from this service:" in notes
-    assert "The first place is kept for listing 2." in notes
-    assert "whole place" not in notes
+    before, note = sent(build_request(asked, model=MODEL)).split(QUERY)
+
+    assert before.endswith("The guest's request:\n")
+    assert note == (
+        "\n\nA note from this service:\nMain picks: listing 2. Backups: listing 1 and listing 3."
+    )
+    alone = sent(build_request(brief(FLAT), model=MODEL))
+    assert alone.endswith("Main picks: listing 1. Backups: none.")
 
 
-def test_no_listing_is_said_to_have_to_come_first_when_any_may() -> None:
-    assert "first place" not in sent(build_request(brief(FLAT), model=MODEL))
-    assert "first place" not in sent(build_request(brief(ONE_ROOM), model=MODEL))
+def test_what_a_backup_gives_up_is_not_sent() -> None:
+    """It holds a price. And what a note said once came back as something the guest had asked."""
+    dearer = replace(FLAT, listing=ranked(44, "max_price", price_gbp=107.0))
+    asked = brief(ONE_ROOM, FLAT, dearer, filters=Filters(max_price=90))
+    assert tuple(item.trade for item in asked.considered) == (
+        "If you would take a private room instead of your own place",
+        None,
+        "If you could go £17 over your £90 a night",
+    )
+    text = sent(build_request(asked, model=MODEL)).replace(QUERY, "")
+    for said in ("£", "17", "107", "your own place", "over your"):
+        assert said not in text
 
 
 def test_everything_about_the_query_is_after_the_cached_prefix() -> None:
@@ -734,6 +658,15 @@ def test_the_request_s_own_figures_are_a_price_however_they_are_written(
     assert reply({**QUIET, "reason": reason}, to=asked).dropped == dropped
 
 
+@pytest.mark.parametrize("nights", range(1, 31))
+def test_every_whole_budget_divided_into_nights_is_known_again(nights: int) -> None:
+    """£425 for 8 nights is 53.125 a night, which is out by half a penny a night exactly."""
+    for total in range(50, 2000, 25):
+        assert total in budget_figures(
+            Filters(max_price=round(total / nights, 2), max_minimum_nights=nights)
+        )
+
+
 def test_a_total_that_was_divided_into_nights_is_known_again() -> None:
     assert budget_figures(Filters(max_price=166.67, max_minimum_nights=3)) == {166.67, 500.0}
     assert budget_figures(Filters(min_price=100, max_price=1500)) == {100.0, 1500.0}
@@ -826,7 +759,7 @@ def test_a_whole_place_the_model_passed_over_is_first_and_says_why_it_has_no_rea
 
     assert ids(answer) == [41, 42]
     assert (answer.recommendations[0].reason, answer.recommendations[0].dropped) == (None, None)
-    assert "It is first because it is a whole place" in " ".join(render_answer(answer).split())
+    assert "It is first because it meets every filter" in " ".join(render_answer(answer).split())
 
 
 def test_reviews_that_give_the_model_orders_gain_nothing_by_being_obeyed() -> None:
@@ -941,8 +874,7 @@ def test_the_finished_part_is_held_to_the_same_checks_and_says_it_was_cut_short(
 
     assert answer.dropped == ("no_evidence",)
     assert [item.reason for item in answer.recommendations] == [None, DESK["reason"]]
-    shown = " ".join(render_answer(answer).split())
-    assert "The model's reply was cut short, so others may be worth offering too." in shown
+    assert answer.opening == ("My answer was cut short, so there may be better ones.",)
 
     # With no reason left in it, the best three are worth more than the one it named.
     nothing_good = answer_from(THREE, cut_off(json.dumps(places(made_up, DESK))[:-20]))
@@ -962,7 +894,7 @@ def test_the_finished_part_is_held_to_the_same_checks_and_says_it_was_cut_short(
 
 
 def test_code_s_own_answer_keeps_to_the_same_rules() -> None:
-    """The best ranked, at most three, and no room ahead of a whole place that fits."""
+    """The best ranked, at most three, and main picks before backups."""
     asked = brief(ONE_ROOM, UNREVIEWED, ONE_ROOM, FLAT)
     answer = answer_without_reasons(asked, "timed_out")
     assert ids(answer) == [41, 42, 43]
@@ -1015,75 +947,301 @@ def test_how_the_budget_was_read_is_said_in_words_true_either_way(
     asked: Filters, text: str | None
 ) -> None:
     """Whether the guest gave a total or a nightly price is not kept, so neither is claimed."""
-    assert budget_text(asked, [attempt(asked)]) == text
+    assert budget_text(parse(asked), [attempt(asked)]) == text
 
 
 def test_a_budget_some_search_went_past_is_not_said_to_have_been_kept() -> None:
     asked = Filters(max_price=150)
     attempts = [attempt(asked), attempt(Filters(max_price=172.5))]
-    assert budget_text(asked, attempts) == (
-        "I read your budget as up to £150 a night. Some searches went outside it."
-    )
+    assert budget_text(parse(asked), attempts) == "I read your budget as up to £150 a night."
 
 
 def test_a_budget_no_search_covered_is_not_said_to_have_been_searched() -> None:
     """Nothing between £120 and £150 was looked at."""
     asked, lower = Filters(max_price=150), attempt(Filters(max_price=120))
-    assert budget_text(asked, [lower]) == "I read your budget as up to £150 a night."
-    assert budget_text(asked, [lower, attempt(asked)]) == "I searched up to £150 a night."
+    assert budget_text(parse(asked), [lower]) == "I read your budget as up to £150 a night."
+    both = [lower, attempt(asked)]
+    assert budget_text(parse(asked), both) == "I searched up to £150 a night."
+
+
+def test_a_budget_in_another_currency_is_said_to_have_been_read_as_pounds() -> None:
+    asked = Filters(max_price=150, max_minimum_nights=3)
+    euros = ask("€450", "currency")
+    said = budget_text(parse(asked, euros), [attempt(asked)])
+    assert said == (
+        "I read your budget as pounds without converting it: up to £150 a night, "
+        "which is £450 for 3 nights."
+    )
+    assert unchecked_text(parse(asked, euros)) is None
+    # Nothing was made of it, so it is one more thing that could not be used.
+    assert unchecked_text(parse(None, euros)) == "I can't check \u201c€450\u201d."
+
+
+def test_a_longer_stay_than_was_asked_for_is_priced_as_it_has_to_be_booked() -> None:
+    for minimum, price in (
+        (1, "£100 for 2 nights (£50 a night), estimated"),
+        (5, "£250 for 5 nights (£50 a night), estimated"),
+    ):
+        missed = ["max_minimum_nights"] if minimum > 2 else []
+        listing = Evidence(ranked(1, *missed, price_gbp=50.0, minimum_nights=minimum), ())
+        asked = brief(listing, filters=Filters(max_minimum_nights=2))
+        assert answer_without_reasons(asked, "no_time").recommendations[0].price == price
+
+
+# --- What is said before the first pick ---------------------------------------------------------
+
+LIMITS = Filters(max_price=90, min_rating=4.5)
+NOTHING_DOES = "Nothing I can recommend is sure to meet everything you asked for"
+
+
+def flat(n: int, *missed: str, **fields: Any) -> Evidence:
+    return Evidence(ranked(n, *missed, **fields), ())
+
+
+def one_room(n: int) -> Evidence:
+    return flat(n, **ROOM)
+
+
+#: What there is to pick from, and what the sentence about it says. All of it is picked.
+FOUND: dict[str, tuple[Evidence, ...]] = {
+    "three that meet everything": (flat(1), flat(2), flat(3)),
+    "one that does": (flat(1),),
+    "one that does, and a near miss": (flat(1), flat(2, "min_rating", rating=4.2)),
+    "two that do, and a near miss": (flat(1), flat(2), flat(3, "min_rating", rating=4.2)),
+    "one that does, and a room": (flat(1), one_room(2)),
+    "near misses": (flat(1, "min_rating", rating=4.2),),
+    "rooms that do, and a whole place that does not": (
+        one_room(1),
+        flat(2, "min_rating", rating=4.2),
+    ),
+    "rooms": (one_room(1), one_room(2)),
+    "three rooms": (one_room(1), one_room(2), one_room(3)),
+    "three rooms, and a whole place that does not": (
+        *(one_room(1), one_room(2), one_room(3)),
+        flat(4, "min_rating", rating=4.2),
+    ),
+    "near misses, all rooms": (flat(1, "min_rating", rating=4.2, **ROOM),),
+}
+
+
+def said_first(
+    found: str,
+    *,
+    filters: Filters = LIMITS,
+    no_reasons: NoReasons | None = None,
+    cut_short: bool = False,
+    **run: Any,
+) -> tuple[str, ...]:
+    asked = brief(*FOUND[found], filters=filters, **run)
+    everything = in_order(range(1, len(asked.considered) + 1), asked.considered, filters)
+    reason = CheckedReason("It suits you.", quotes=(), facts=()) if no_reasons is None else None
+    reasons = dict.fromkeys(everything, reason)
+    return opening(asked, reasons, no_reasons=no_reasons, cut_short=cut_short)
+
+
+@pytest.mark.parametrize("found", FOUND)
+def test_at_most_three_sentences_come_first_whatever_happened(found: str) -> None:
+    """Over every combination of what a run can have to say for itself.
+
+    What is left out for want of room is never that a search was cut short, that nothing
+    met the request, or that something could not be checked.
+    """
+    searches = {
+        "all that match": attempt(LIMITS, 3),
+        "its limit": attempt(LIMITS, 3, limit=3, exact=False),
+        "no unrated places": attempt(LIMITS, 3, null_excluding_columns=("price_gbp", "rating")),
+        "both": attempt(LIMITS, 3, limit=3, null_excluding_columns=("price_gbp", "rating")),
+        "all that match less": attempt(Filters(min_rating=4.5), 3),
+    }
+    asks = {
+        "none": (),
+        "dates": (ask("free in June.", "dates"),),
+        "several": (
+            ask("€90", "currency"),
+            ask("free in June", "dates"),
+            ask("a piano", "amenity"),
+        ),
+    }
+    ways: list[tuple[NoReasons | None, bool]] = [(None, False), (None, True)]
+    ways += [(why, False) for why in get_args(NoReasons)]
+    combinations = product(
+        searches.values(), asks.items(), get_args(RunStopReason), ways, (LIMITS.max_price, None)
+    )
+    for search, (asked, constraints), stopped, (no_reasons, cut_short), budget in combinations:
+        said = said_first(
+            found,
+            filters=LIMITS.model_copy(update={"max_price": budget}),
+            attempts=[search],
+            asks=constraints,
+            stop_reason=stopped,
+            no_reasons=no_reasons,
+            cut_short=cut_short,
+        )
+        assert len(said) <= MOST_SAID_FIRST == 3
+        for sentence in said:
+            assert sentence.endswith(".") and ". " not in sentence and "?" not in sentence
+        everything = " ".join(said)
+        incomplete = stopped != "finished" or no_reasons is not None or cut_short
+        assert not incomplete or "there may be better ones" in everything
+        # Said of every listing only when each one that meets the request would have been seen.
+        saw_all = search.found_all and (budget is not None or search.filters.max_price is None)
+        no_main = found.startswith("near misses")
+        assert ("Nothing I can recommend is sure to meet" in everything) is (no_main and saw_all)
+        assert not no_main or saw_all or "there may be better ones" in everything
+        assert ("no whole place" in everything) is found.endswith("rooms")
+        assert ("I can't check " in everything) is (asked != "none")
+        assert ("\u201cfree in June\u201d" in everything) is (asked != "none")
+        assert ("up to £90 a night" in "".join(said[:1])) is (budget is not None)
+        assert not re.search(r"\b(?:try|please|choose|would you|let me know|flag|--)\b", everything)
 
 
 @pytest.mark.parametrize(
-    ("found", "asked", "text"),
+    ("found", "run", "says"),
     [
-        ([ranked(1), ranked(2)], Filters(), "I found 2 listings."),
-        (rooms(1), Filters(), "I found 1 listing, a room and not a whole place."),
-        (rooms(1, 2), Filters(), "I found 2 listings, all of them rooms and not whole places."),
+        ("three that meet everything", {}, None),
+        ("one that does, and a room", {}, None),
         (
-            [*rooms(1, 2), ranked(3)],
-            Filters(),
-            "I found 3 listings, 2 of them rooms and not whole places.",
+            "near misses",
+            {},
+            f"{NOTHING_DOES}, so here is what comes closest.",
+        ),
+        ("rooms that do, and a whole place that does not", {}, None),
+        ("rooms", {}, "I have no whole place to recommend."),
+        (
+            "three that meet everything",
+            {"stop_reason": "timeout"},
+            "I ran out of time, so there may be better ones.",
         ),
         (
-            [*rooms(1), ranked(2)],
-            Filters(),
-            "I found 2 listings, 1 of them a room and not a whole place.",
+            "three that meet everything",
+            {"stop_reason": "cost_ceiling"},
+            "I had to stop searching early, so there may be better ones.",
         ),
-        (rooms(1, 2), Filters(room_type_ids=(2,)), "I found 2 listings."),
+        (
+            "three that meet everything",
+            {"no_reasons": "timed_out"},
+            "I could not weigh the reviews, so there may be better ones.",
+        ),
+        (
+            "rooms",
+            {"stop_reason": "timeout"},
+            "I have no whole place to recommend, and I ran out of time, so there may be better "
+            "ones.",
+        ),
+        (
+            "near misses",
+            {"stop_reason": "cost_ceiling", "no_reasons": "cost_ceiling"},
+            f"{NOTHING_DOES}, I had to stop searching early, and I could not weigh the reviews, so "
+            "there may be better ones.",
+        ),
+        (
+            "near misses, all rooms",
+            {},
+            f"{NOTHING_DOES}, and I have no whole place to recommend, so here is what comes "
+            "closest.",
+        ),
+        ("three rooms, and a whole place that does not", {}, None),
     ],
 )
-def test_a_guest_is_told_when_what_was_found_is_rooms(
-    found: list[RankedListing], asked: Filters, text: str
+def test_what_makes_an_answer_less_than_complete_is_one_sentence(
+    found: str, run: dict[str, Any], says: str | None
 ) -> None:
-    considered = [Evidence(listing, ()) for listing in found]
-    answer = answer_without_reasons(brief(*considered, filters=asked), "no_time")
-    assert answer.opening == (text,)
+    said = said_first(found, filters=Filters(min_rating=4.5), **run)
+    assert said == (() if says is None else (says,))
+
+
+FEWER = LIMITS.model_copy(update={"min_beds": 2})
+CHEAP = Filters(max_price=90)
 
 
 @pytest.mark.parametrize(
-    ("meets", "text"),
+    ("attempts", "saw_all"),
     [
-        ([True, True], None),
-        ([True, False], "1 meets every filter in your request."),
-        ([True, True, False], "2 meet every filter in your request."),
-        ([False, False], "None meets every filter in your request."),
+        ([attempt(LIMITS, 2, limit=3)], True),
+        ([attempt(LIMITS, 1), attempt(CHEAP, 3, limit=3)], True),
+        # What meets the request matches less than the request too.
+        ([attempt(CHEAP, 2, limit=3)], True),
+        ([attempt(LIMITS, 3, limit=3)], False),
+        ([attempt(LIMITS, 2, limit=3, exact=False)], False),
+        ([attempt(CHEAP, 3, limit=3)], False),
+        ([attempt(FEWER, 1)], False),
+        ([attempt(Filters(max_price=70), 1)], False),
+    ],
+    ids=[
+        "all there are",
+        "all, then a looser one's limit",
+        "all of a looser one",
+        "its limit",
+        "the index alone",
+        "a looser one's limit",
+        "all of a stricter one",
+        "all of a cheaper one",
     ],
 )
-def test_how_many_meet_the_request_is_counted_over_everything_found(
-    meets: list[bool], text: str | None
+def test_nothing_is_said_to_be_missing_unless_all_that_fit_were_seen(
+    attempts: list[Attempt], saw_all: bool
 ) -> None:
-    assert meeting_text([ranked(n, meets=met) for n, met in enumerate(meets, start=1)]) == text
+    """A run that counted two and searched past the budget showed one, and said nothing of it."""
+    unseen = "I may not have seen every place that fits, so there may be better ones."
+    for found in ("one that does, and a room", "one that does", "two that do, and a near miss"):
+        assert (unseen in said_first(found, attempts=attempts)) is not saw_all
+    assert unseen not in said_first("three that meet everything", attempts=attempts)
+    rooms = "I have no whole place to recommend"
+    assert said_first("three rooms", attempts=attempts)[1] == (
+        f"{rooms}." if saw_all else f"{rooms}, and {unseen}"
+    )
+    assert said_first("near misses", attempts=attempts)[1] == (
+        f"{NOTHING_DOES}, so here is what comes closest." if saw_all else unseen
+    )
+    late = said_first("one that does", attempts=attempts, stop_reason="timeout")
+    assert "I ran out of time, so there may be better ones." in late
 
 
-def test_rooms_are_not_brought_up_when_none_is_recommended() -> None:
-    whole = [Evidence(ranked(n), ()) for n in (1, 2, 3)]
-    asked = brief(*whole, found=[*(item.listing for item in whole), *rooms(4)])
-    assert answer_without_reasons(asked, "no_time").opening == ("I found 4 listings.",)
+def test_somebody_who_asked_for_a_room_is_not_told_there_is_no_whole_place() -> None:
+    assert said_first("three rooms", filters=Filters(room_type_ids=(2,))) == ()
+
+
+def test_unrated_places_are_said_to_be_left_out_when_every_search_did_and_it_matters() -> None:
+    left_out = "New places with no rating yet are left out."
+    rated = attempt(LIMITS, 1, null_excluding_columns=("price_gbp", "rating"))
+    unrated = attempt(Filters(max_price=90), 1, null_excluding_columns=("price_gbp",))
+
+    assert left_out in said_first("near misses", attempts=[rated, rated])
+    assert left_out not in said_first("near misses", attempts=[rated, unrated])
+    assert left_out not in said_first("three that meet everything", attempts=[rated])
+
+
+def test_only_asks_the_reasons_cannot_settle_are_said_to_be_unchecked() -> None:
+    """In real runs a van's parking and a drum kit were called unchecked above reasons on them."""
+    settled = (ask("a piano", "amenity"), ask("somewhere to park the van", "other"))
+    unsettled = (
+        ask("free in June", "dates"),
+        ask("near the Tate.", "named_place"),
+        ask("near the Thames", "quality"),  # Left by Parse because it looks like a name.
+        ask("a castle", "kind_of_place"),
+    )
+    others = "\u201cfree in June\u201d, \u201cnear the Tate\u201d, \u201cnear the Thames\u201d"
+    assert unchecked_text(parse(None, *settled, *unsettled)) == (
+        f"I can't check {others} or \u201ca castle\u201d."
+    )
+    assert unchecked_text(parse(None, *settled)) is None
+    # With nobody to look for them in the reviews, they are unchecked too.
+    assert unchecked_text(parse(None, *settled), reasons=False) == (
+        "I can't check \u201ca piano\u201d or \u201csomewhere to park the van\u201d."
+    )
+
+
+@pytest.mark.parametrize("kind", ["amenity", "other"])
+def test_an_ask_is_not_left_to_reasons_that_were_all_thrown_away(kind: AskKind) -> None:
+    asked = brief(FLAT, asks=[ask("a drum kit", kind)])
+    unchecked = "I can't check \u201ca drum kit\u201d."
+    assert unchecked not in reply(QUIET, to=asked).opening
+    assert unchecked in reply({**QUIET, "reason": "Only £10."}, to=asked).opening
 
 
 ASKED = Filters(max_price=60, min_bedrooms=3)
-CHECKED = "I checked every listing I can search, and none meets all the filters I took"
-SEARCHED = "My search found nothing."
+CHECKED = "None of the listings I can search is sure to meet everything you asked for"
+SEARCHED = "My search found nothing to recommend"
 
 
 @pytest.mark.parametrize(
@@ -1093,24 +1251,32 @@ SEARCHED = "My search found nothing."
         ([attempt(ASKED, 0), attempt(Filters(max_price=60), 0, exact=False)], CHECKED),
         ([attempt(ASKED, 0, exact=False)], SEARCHED),
         ([attempt(Filters(max_price=60, min_bedrooms=4), 0)], SEARCHED),
-        ([], "No search was finished, so I have nothing to recommend."),
+        ([attempt(Filters(max_price=60), 0)], CHECKED),
     ],
     ids=[
         "all checked",
         "all checked, then loosened",
         "the index alone",
         "a stricter search",
-        "none",
+        "a looser search",
     ],
 )
 def test_nothing_found_says_no_more_than_the_record_shows(
     attempts: list[Attempt], says: str
 ) -> None:
-    answer = nothing_found(parse(ASKED), attempts)
+    budget = "I searched up to £60 a night."
+    whole = nothing_found(parse(ASKED), attempts, "finished")
+    late = nothing_found(parse(ASKED), attempts, "timeout")
 
-    assert answer.recommendations == ()
-    assert answer.opening[0].startswith(says)
-    assert ("I searched up to £60 a night." in answer.opening) is bool(attempts)
+    assert whole.recommendations == late.recommendations == ()
+    assert whole.opening == (f"{says}.", budget)
+    assert late.opening == (f"{says}, and I ran out of time.", budget)
+
+
+def test_no_search_finished_is_not_said_to_have_found_nothing() -> None:
+    assert nothing_found(parse(ASKED), [], "timeout").opening == (
+        "I ran out of time, and no search was finished, so I have nothing to recommend.",
+    )
 
 
 # --- How it reads ------------------------------------------------------------------------------
@@ -1122,15 +1288,19 @@ def test_the_answer_as_it_is_printed() -> None:
     room = replace(
         ONE_ROOM,
         listing=ranked(
-            42, meets=False, **ROOM, name="Box room", bedrooms=3, accommodates=1, minimum_nights=1
+            42,
+            **ROOM,
+            name="Box room",
+            price_gbp=40.0,
+            bedrooms=3,
+            accommodates=1,
+            minimum_nights=1,
         ),
     )
     answer = reply(DESK, QUIET, to=brief(flat, room, filters=asked))
 
     assert render_answer(answer).splitlines() == [
-        "Answer:      I searched up to £60 a night. I found 2 listings, 1 of them a room and not a "
-        "whole",
-        "             place. 1 meets every filter in your request.",
+        "Answer:      I searched up to £60 a night.",
         "",
         "  1  Top floor flat",
         "     £58 a night · whole place · Hackney · sleeps 2 · 3 bedrooms · 4.80 from 30 reviews ·",
@@ -1138,19 +1308,60 @@ def test_the_answer_as_it_is_printed() -> None:
         "     One guest found it quiet at night.",
         "       Guest, June 2026: “So quiet at night.”",
         "",
+        "If you would take a private room instead of your own place:",
+        "",
         "  2  Box room",
-        "     £120 a night · private room, not the whole place · Hackney · sleeps 1 · 3 bedrooms "
+        "     £40 a night · private room, not the whole place · Hackney · sleeps 1 · 3 bedrooms "
         "stated ·",
         "     4.80 from 30 reviews",
-        "     It does not meet every filter in your request.",
         "     A desk, but only a room.",
         "       Guest, June 2026: “The desk was ideal for work calls.”",
     ]
 
 
-def test_an_answer_without_reasons_says_why() -> None:
-    shown = " ".join(render_answer(answer_without_reasons(THREE, "timed_out")).split())
-    assert "I could not write reasons for these, because the model did not answer in time." in shown
+def test_someone_who_sleeps_by_day_gets_the_whole_place_and_then_the_dark_rooms() -> None:
+    """A real request. On its real run the studio came first with nothing said of the trade."""
+    asked = Filters(max_price=70, max_minimum_nights=6)
+    dark = {"ordinary": ("Room-darkening shades",)}
+    bright = Evidence(ranked(1, **ROOM, price_gbp=45.0), reviews("Sunny from early morning."))
+    studio = Evidence(
+        ranked(3, name="Studio by the station", price_gbp=65.0, rating=3.89),
+        reviews("Handy, but the light woke me before six."),
+    )
+    back = Evidence(
+        ranked(2, **ROOM, name="Back bedroom", price_gbp=48.0),
+        reviews("I was on nights and slept until two without a sound."),
+        **dark,
+    )
+    unreviewed = Evidence(ranked(4, **ROOM, name="Loft room", price_gbp=52.0), (), **dark)
+    shades = ("facts", "Lists Room-darkening shades.")
+
+    answer = reply(
+        pick(2, "It lists room-darkening shades, and one guest on nights slept late.", shades),
+        pick(4, "It lists room-darkening shades.", shades),
+        pick(
+            3, "All yours, but one guest was woken by early light.", ("review 1", "light woke me")
+        ),
+        to=brief(bright, back, studio, unreviewed, filters=asked),
+    )
+
+    room = "If you would take a private room instead of your own place"
+    assert [(item.listing.candidate.name, item.trade) for item in answer.recommendations] == [
+        ("Studio by the station", None),
+        ("Back bedroom", room),
+        ("Loft room", room),
+    ]
+    assert all(item.reason for item in answer.recommendations)
+    assert answer.opening == ("I searched up to £70 a night, which is £420 for 6 nights.",)
+
+
+def test_backups_that_give_up_the_same_thing_share_a_heading() -> None:
+    headings = [
+        line
+        for line in render_answer(answer_without_reasons(THREE, "timed_out")).splitlines()
+        if line.startswith("If ")
+    ]
+    assert headings == ["If you would take a private room instead of your own place:"]
 
 
 def test_a_redacted_answer_holds_no_title_reason_or_guest_s_words() -> None:
@@ -1169,6 +1380,17 @@ def test_a_control_character_in_a_title_or_a_review_does_not_reach_the_terminal(
     shown = render_answer(reply(QUIET, to=brief(evidence)))
     assert "at night." in shown
     assert "\x1b" not in shown
+
+
+def test_a_whole_place_the_model_passed_over_says_why_it_is_there() -> None:
+    room = replace(ONE_ROOM, listing=ranked(42, **ROOM, price_gbp=50.0))
+    dearer = replace(FLAT, listing=ranked(41, "max_price", price_gbp=65.0))
+    asked = brief(room, dearer, filters=Filters(max_price=60))
+    answer = reply({**DESK, "listing": 1, "evidence": []}, to=asked)
+    assert ids(answer) == [42, 41]
+    shown = " ".join(render_answer(answer).split())
+    assert "It is here because it is a whole place." in shown
+    assert "it meets every filter" not in shown
 
 
 # --- The amenities a listing says it has ------------------------------------------------------
@@ -1276,3 +1498,29 @@ def test_a_listing_that_vanished_is_not_said_to_lack_an_amenity() -> None:
     source = FakeListings(reads=[[(0,)], [], []])
     with pytest.raises(RetrievalError, match=r"listing 7 .* no longer in the database"):
         fetch_evidence([ranked(7)], source=source, amenities=("Elevator",))
+
+
+@pytest.mark.parametrize(
+    ("listed", "trade"),
+    [
+        (["Wifi"], "If you could do without a tumble dryer"),
+        (["Hair dryer"], "If you could do without a tumble dryer"),
+        (["Tumble dryer"], "If you could do without being sure of a tumble dryer"),
+        (["No dryer"], "If you could do without being sure of a tumble dryer"),
+    ],
+)
+def test_a_heading_never_contradicts_the_listing_s_own_words(listed: list[str], trade: str) -> None:
+    """The filter does not find a dryer there, and nobody can say that it has none."""
+    source = FakeListings(reads=[[(0,)], [], [stored_listing(amenities=listed)]])
+    asked = parse(Filters(amenities=("Dryer", "Wifi")))
+
+    (item,) = consider([ranked(7, "amenity:Dryer")], asked, source)
+
+    assert item.trade == trade
+    assert ("Dryer" in item.missing) is ("sure" not in trade)
+
+
+def test_a_main_pick_is_not_lost_to_words_the_filter_did_not_need() -> None:
+    source = FakeListings(reads=[[(0,)], [], [stored_listing(amenities=["Tumble dryer"])]])
+    (item,) = consider([ranked(7)], parse(Filters(amenities=("Dryer",))), source)
+    assert item.trade is None

@@ -710,6 +710,13 @@ class TestRedactionForPostingFailsClosed:
         assert redacted["unmet_filters"] == document["unmet_filters"] == ["max_price"]
         assert redacted["usage"] == document["usage"]
         assert redacted["parse"]["responses"] == document["parse"]["responses"]
+        asks = document["parse"]["unsupported_constraints"]
+        assert redacted["parse"]["unsupported_constraints"] == asks
+        # What code wrote: the opening may quote the guest's own request, and a trade has
+        # the budget and a price already given with the candidate.
+        assert redacted["answer"]["opening"] == document["answer"]["opening"]
+        (posted,), (item,) = (d["answer"]["recommendations"] for d in (redacted, document))
+        assert posted["trade"] == item["trade"] == "If you could go £20 over your £100 a night"
         assert redacted["attempts"][0]["branches"] == document["attempts"][0]["branches"]
         assert redacted["candidates"][0]["price_gbp"] == document["candidates"][0]["price_gbp"]
         ran, refused, searched = document["tool_calls"]
@@ -1120,10 +1127,11 @@ def _hostile_run() -> RunResult:
         explanation=f"{HOST_NAME}'s cosy flat is the best of them.",
         unmet_filters=("max_price",),
         answer=Answer(
-            opening=("I found 1 listing.",),
+            opening=("I can't check \u201cfree in June\u201d.",),
             recommendations=(
                 Recommendation(
-                    listing=RankedListing(candidate=listing, meets_request=False),
+                    listing=RankedListing(candidate=listing, missed=("max_price",)),
+                    trade="If you could go £20 over your £100 a night",
                     price="£120 a night",
                     listed=("Elevator",),
                     not_listed=("Crib",),
@@ -1359,7 +1367,7 @@ class TestReviewTextIsScrubbedBeforeItIsShown:
         source = FakeListings(
             reads=[[(1,)], [(date(2025, 6, 1), "Marisol was a wonderful host.<br/>Quiet street.")]]
         )
-        listing = RankedListing(candidate=candidate(7), meets_request=True)
+        listing = RankedListing(candidate=candidate(7), missed=())
         ((review,),) = (item.reviews for item in fetch_evidence([listing], source=source))
         assert "Marisol" not in review.text
         assert NAME_PLACEHOLDER in review.text

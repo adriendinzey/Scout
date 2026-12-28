@@ -448,7 +448,7 @@ def _true_nearest(
         ).fetchall()
     ]
     measured = retriever.measure(ids, filters, QUERY_TEXT)
-    assert all(found.meets_request for found in measured.values())
+    assert not any(found.missed for found in measured.values())
     return sorted(ids, key=lambda listing_id: (measured[listing_id].distance, listing_id))
 
 

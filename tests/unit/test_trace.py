@@ -27,8 +27,9 @@ import pytest
 
 from scout import __version__
 from scout.config import SearchMode
-from scout.graph.answer import Brief, answer_from, build_request, shortlist
+from scout.graph.answer import Brief, answer_from, build_request
 from scout.graph.evidence import Evidence
+from scout.graph.offers import shortlist
 from scout.graph.parse import (
     Grounding,
     ParseAttempt,
@@ -162,7 +163,9 @@ def parsed(**fields: Any) -> ParseResult:
         filters=FILTERS,
         semantic_query="quiet flat",
         unsupported_constraints=(
-            UnsupportedConstraint(constraint="with wifi", reason="Scout has no filter for wifi"),
+            UnsupportedConstraint(
+                constraint="with wifi", reason="Scout has no filter for wifi", kind="amenity"
+            ),
         ),
         ungrounded=(UngroundedValue("amenities", "Wifi"),),
         attempts=(ParseAttempt(raw_output='{"max_price": 150}'),),
@@ -244,10 +247,11 @@ def run(**fields: Any) -> RunResult:
 def an_answer(*found: Candidate) -> Answer:
     """The first of ``found`` recommended, with everything a recommendation can carry."""
     return Answer(
-        opening=("I searched up to £150 a night.", "I found 3 listings."),
+        opening=("I searched up to £150 a night.", "I can't check \u201cfree in June\u201d."),
         recommendations=tuple(
             Recommendation(
-                listing=RankedListing(listing, meets_request=True),
+                listing=RankedListing(listing, missed=("min_rating",)),
+                trade="If a rating of 4.20 would do, under the 4.5 I looked for",
                 price="£147 a night",
                 listed=("Dedicated workspace",),
                 not_listed=("Crib",),
@@ -1337,6 +1341,28 @@ def test_an_agent_run_that_ran_out_of_time_reports_its_cost_as_a_floor() -> None
         assert "at least" not in line_starting(render_trace(exact, NAMES), "Cost:")
 
 
+def test_the_trace_says_why_there_are_no_reasons_or_fewer() -> None:
+    """The answer says only what that means for the guest."""
+
+    def told(**answer: Any) -> str:
+        return render_trace(replace(run(), answer=replace(run().answer, **answer)), NAMES)
+
+    assert line_starting(told(no_reasons="timed_out"), "No reasons:") == (
+        "No reasons:  the model did not answer in time"
+    )
+    assert "reply was cut short" in line_starting(told(cut_short=True), "Reasons:")
+    assert "easons:" not in told()
+
+
+def test_a_backup_is_under_what_it_gives_up_and_a_redacted_answer_keeps_that() -> None:
+    for redact in (False, True):
+        shown = render_answer(run().answer, redact=redact).splitlines()
+        heading = shown.index("If a rating of 4.20 would do, under the 4.5 I looked for:")
+        assert shown[heading + 2].startswith("  1  ")
+    main = replace(run().answer.recommendations[0], trade=None)
+    assert "If " not in render_answer(replace(run().answer, recommendations=(main,)))
+
+
 def test_startup_is_reported_apart_from_the_run() -> None:
     text = render_trace(run(), NAMES, startup_ms=6900.0)
 
@@ -1461,7 +1487,7 @@ def test_parse_carries_every_response_and_the_ungrounded_names() -> None:
     ]
     assert document["parse"]["ungrounded"] == [{"field": "amenities", "value": "Wifi"}]
     assert document["parse"]["unsupported_constraints"] == [
-        {"constraint": "with wifi", "reason": "Scout has no filter for wifi"}
+        {"constraint": "with wifi", "reason": "Scout has no filter for wifi", "kind": "amenity"}
     ]
     assert document["parse"]["latency_ms"] == 840.0
 
@@ -1701,7 +1727,10 @@ def documented_answer(
     """The answer to that run, by the code that writes one, from an invented reply."""
     limit = asked.filters.max_price or 0
     found = sorted(
-        (RankedListing(item, meets_request=(item.price_gbp or 0) <= limit) for item in candidates),
+        (
+            RankedListing(item, missed=() if (item.price_gbp or 0) <= limit else ("max_price",))
+            for item in candidates
+        ),
         key=lambda item: not item.meets_request,
     )
     wrote = {
@@ -1720,10 +1749,11 @@ def documented_answer(
             ),
             amenities=("Dedicated workspace",) if item.meets_request else (),
             missing=() if item.meets_request else ("Dedicated workspace",),
+            trade=trade,
         )
-        for item in shortlist(found, asked.filters)
+        for item, trade in shortlist(found, asked.filters)
     )
-    brief = Brief(query, asked, (search,), tuple(found), considered)
+    brief = Brief(query, asked, (search,), "finished", considered)
     reply = {
         "first": {
             "evidence": [
@@ -1754,13 +1784,12 @@ def test_the_documented_output_is_what_the_code_prints() -> None:
 
 
 def test_the_readme_s_made_up_answer_is_what_the_code_prints() -> None:
-    """Its first pick only, and the page says that it is invented."""
+    """All of it, and the page says that it is invented."""
     readme = ARCHITECTURE.parents[1].joinpath("README.md").read_text(encoding="utf-8")
     said, shown = readme.split("```\nAnswer:", 1)
     assert "This one is made up" in said.rsplit("\n\n", 2)[-2]
 
-    first_pick, _ = render_answer(documented_run().answer).split("\n\n  2  ")
-    assert "Answer:" + shown.split("\n```", 1)[0] == first_pick
+    assert "Answer:" + shown.split("\n```", 1)[0] == render_answer(documented_run().answer)
 
 
 def test_the_documented_example_states_the_current_schema_version() -> None:

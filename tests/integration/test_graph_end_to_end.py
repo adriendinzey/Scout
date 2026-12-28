@@ -130,7 +130,7 @@ DOCUMENTED_BODY: dict[str, Any] = {
     "amenities": [WORKSPACE, UNINDEXED_AMENITY],
     "semantic_query": "flat with a desk",
     "unsupported_constraints": [
-        {"constraint": "with wifi", "reason": "Scout has no filter for wifi"}
+        {"constraint": "with wifi", "reason": "Scout has no filter for wifi", "kind": "amenity"}
     ],
 }
 

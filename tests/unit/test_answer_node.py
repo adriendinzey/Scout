@@ -16,7 +16,7 @@ from langgraph.runtime import Runtime
 
 from scout.graph.answer import USAGE_LABEL, AnswerUpdate, answer_node
 from scout.graph.parse import ParseResult
-from scout.graph.state import RunContext, Services
+from scout.graph.state import RunContext, RunStopReason, Services
 from scout.llm.backend import LlmApiError, LlmRequest, LlmTimeoutError, TextBlock
 from scout.llm.fake_backend import (
     FakeBackend,
@@ -90,6 +90,7 @@ def answer(
     spent: Usage | None = None,
     parsed: ParseResult = PARSED,
     usage: UsageAccumulator | None = None,
+    stop_reason: RunStopReason | None = "finished",
     **settings: Any,
 ) -> AnswerUpdate:
     """The node, reached ``elapsed_s`` into the query with ``spent`` already on the meter."""
@@ -112,6 +113,7 @@ def answer(
             "parsed": parsed,
             "candidates": found,
             "attempts": [search_result(parsed.filters, found, exact=True).attempt],
+            "stop_reason": stop_reason,
         },
         Runtime(context=context),
     )
@@ -124,7 +126,9 @@ def test_it_ranks_what_was_found_against_the_request_and_shows_what_the_model_ch
     clock: Clock,
 ) -> None:
     listings = FakeListings(
-        measurements={n: Measurement(0.5 - n / 10, meets_request=n != 4) for n in (1, 2, 3, 4)}
+        measurements={
+            n: Measurement(0.5 - n / 10, () if n != 4 else ("max_price",)) for n in (1, 2, 3, 4)
+        }
     )
     usage = UsageAccumulator()
 
@@ -173,10 +177,41 @@ def test_nothing_found_asks_nobody_and_reads_nothing(clock: Clock) -> None:
     update = answer(clock, backend, listings, found=())
 
     assert update["answer"].recommendations == ()
-    assert update["answer"].opening[0].startswith("I checked every listing I can search")
+    assert update["answer"].opening[0].startswith("None of the listings I can search")
     assert update["answer_times"].write_ms is None
     assert backend.calls == []
     assert not listings.touched
+
+
+def test_listings_too_small_for_the_group_are_no_answer(clock: Clock) -> None:
+    """The tools refuse a search that could find one, so this is the second lock."""
+    small = FakeListings(
+        measurements={n: Measurement(0.1, ("min_accommodates",)) for n in (1, 2, 3, 4)}
+    )
+    backend = FakeBackend()
+
+    update = answer(clock, backend, small)
+
+    assert update["answer"].recommendations == ()
+    assert update["answer"].opening[0].startswith("None of the listings I can search is")
+    assert backend.calls == []
+
+
+@pytest.mark.parametrize(
+    ("stop_reason", "said"),
+    [
+        ("finished", None),
+        ("timeout", "I ran out of time, so there may be better ones."),
+        ("search_budget", "I had to stop searching early, so there may be better ones."),
+        (None, "I had to stop searching early, so there may be better ones."),
+    ],
+)
+def test_a_search_that_was_cut_short_never_reads_like_a_whole_one(
+    clock: Clock, stop_reason: RunStopReason | None, said: str | None
+) -> None:
+    update = answer(clock, FakeBackend([answer_turn(1, 2, 3)]), stop_reason=stop_reason)
+    budget = "I searched up to £150 a night."
+    assert update["answer"].opening == ((budget,) if said is None else (budget, said))
 
 
 # --- Its time ---------------------------------------------------------------------------

@@ -12,14 +12,24 @@ Notable changes to Scout. Format loosely follows
   returns words copied from the listing's reviews or stored facts. Code finds them in the
   document they were said to come from, prints that document's own words under the reason,
   and drops a reason with nothing real behind it. Whether they support the reason is left
-  to the reader. Each listing's price, its amenities, the counts and whether it meets every
-  filter are written by code. The last
+  to the reader. Each listing's price and its amenities are written by code. The last
   20 of a query's 60 seconds are kept for it (`SCOUT_ANSWER_TIMEOUT_S`), and when the model
-  gives nothing usable, code writes the answer without reasons and says why. `--json` has
+  gives nothing usable, code writes the answer without reasons and says that the reviews were
+  not weighed. `--json` has
   it under `answer`, and `--redact` leaves out the reasons and the guests' words.
   The first ten whole runs on the real model showed what to fix: the common amenities each
   listing lists are now among the facts sent, a reason that turns one guest into two is
   dropped, and a reply cut short is used as far as it got.
+- **The answer says what matters without being asked.** A listing that breaks one of the
+  request's filters comes after those that break none, under a heading that names what it gives
+  up: "If you could go £12 over your £90 a night:". So does a room when the guest named no kind of
+  place and a whole one breaks none. At most three sentences come first, each only when it could
+  change what is booked: how the budget was read, a price in another currency included, that
+  nothing is sure to meet the whole request, that a place that does may not have been seen, that
+  the search was cut short, and what could not be checked. A place rated under 3.5 by three guests
+  or more, or more than a quarter over the budget a night, is not offered while there is another. `--json` has
+  `answer.recommendations[].trade` and `parse.unsupported_constraints[].kind`, and `--redact`
+  keeps both. Tried on three requests with the real model.
 - `scripts/answer_check.py` and `scripts/whole_runs.py`, which try the answer's prompt and
   whole runs on the real model within a set budget, and call nothing without `--send`.
 - The eval set: 75 queries in `eval/queries/queries.toml`, each with the filters it

@@ -242,7 +242,8 @@ does the same in fixed mode, where code writes the explanation and it could not
 quote a listing, so that there is one rule to remember and to test. **The answer's reasons
 and the guests' words under them go too.** The reasons are written after reading reviews,
 and the scrubber is best-effort. What stays of the answer is what code wrote or counted,
-and the stored facts. **One quotation is
+what a guest gives up by taking a listing included, the stored facts, and any words of the
+request itself that it says it could not check. **One quotation is
 published on purpose:** `docs/FIRST_RUNS.md` has the closing words of one real run (owner's
 decision, 2026-12-26), checked first to name no listing
 or host, with the details of a single listing cut. That is not a rule for others: each

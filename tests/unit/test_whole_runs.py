@@ -350,6 +350,9 @@ def test_there_are_ten_requests_and_none_is_an_eval_query() -> None:
     assert len(asked) == len(set(asked)) == 10
     assert not set(asked) & {query["text"] for query in evaluated["query"]}
 
-    second_round = requests_in(REQUESTS.with_name("whole_runs_2.txt"))
-    assert len(set(second_round)) == 5
-    assert not set(second_round) & {*asked, *(query["text"] for query in evaluated["query"])}
+    known = {*asked, *(query["text"] for query in evaluated["query"])}
+    for later, how_many in (("whole_runs_2.txt", 5), ("whole_runs_3.txt", 3)):
+        round_of = requests_in(REQUESTS.with_name(later))
+        assert len(set(round_of)) == how_many
+        assert not set(round_of) & known
+        known |= set(round_of)

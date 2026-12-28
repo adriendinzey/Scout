@@ -1,0 +1,7 @@
+# Requests of `scripts/whole_runs.py`, one a line: a third set, asked once on 2026-12-28.
+#
+# Claude wrote them before any was run, to see whether backups are offered where they help.
+# None is a query of the eval set, which is not for tuning, or one of the first fifteen.
+A flat for the two of us in Waltham Forest for a week, £385 all in, and we would love a bath to soak in
+Two friends over for the tennis at Wimbledon, 4 to 8 July, somewhere in Merton up to £110 a night where we can dry wet kit
+I am finishing a novel and need silence and a proper desk, just me, two weeks in Camden, £900 altogether
