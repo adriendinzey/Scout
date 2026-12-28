@@ -98,11 +98,12 @@ def test_a_saved_run_is_searched_again_to_the_same_listings(
     brief = brief_for(ask, services)
 
     assert ask.parsed.filters == run.parsed.filters
-    assert {listing.candidate.id for listing in brief.found} == {c.id for c in run.candidates}
-    assert len(brief.considered) == CONSIDERED
-    whole = [item for item in brief.listings if item.candidate.room_type == WHOLE_PLACE]
+    listings = [item.listing for item in brief.considered]
+    assert {listing.candidate.id for listing in listings} <= {c.id for c in run.candidates}
+    assert len(listings) == CONSIDERED
+    whole = [item for item in listings if item.candidate.room_type == WHOLE_PLACE]
     assert len(whole) >= 3
-    assert all(item.meets_request for item in brief.listings)
+    assert all(item.meets_request for item in listings)
 
 
 def test_what_is_sent_is_scrubbed_and_says_which_listings_have_the_amenity(
@@ -124,7 +125,7 @@ def test_what_is_sent_is_scrubbed_and_says_which_listings_have_the_amenity(
     held = [f"Lists {WORKSPACE}." in lines for lines in facts]
     assert held == [f"Does not list {WORKSPACE}." not in lines for lines in facts]
     # Half the corpus has a workspace, and its ids are in insertion order.
-    assert held == [item.candidate.id % 12 == 1 for item in brief.listings]
+    assert held == [item.listing.candidate.id % 12 == 1 for item in brief.considered]
     assert True in held
     assert False in held
 
@@ -227,7 +228,9 @@ def test_what_a_dearer_place_gives_up_is_its_own_price_against_the_budget(
     assert backup.trade == f"If you could go £{price - 90:g} over your £90 a night"
     assert result.answer.opening == (
         "I read your budget as up to £90 a night.",
-        "Nothing I can recommend meets everything you asked for, so here is what comes closest.",
+        # It never looked under £90, so it cannot say that nothing there would do.
+        "What follows does not meet everything you asked for, and I may not have seen every "
+        "place that fits, so there may be better ones.",
     )
 
 

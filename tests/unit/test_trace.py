@@ -1749,10 +1749,11 @@ def documented_answer(
             ),
             amenities=("Dedicated workspace",) if item.meets_request else (),
             missing=() if item.meets_request else ("Dedicated workspace",),
+            trade=trade,
         )
-        for item in shortlist(found, asked.filters)
+        for item, trade in shortlist(found, asked.filters)
     )
-    brief = Brief(query, asked, (search,), "finished", tuple(found), considered)
+    brief = Brief(query, asked, (search,), "finished", considered)
     reply = {
         "first": {
             "evidence": [

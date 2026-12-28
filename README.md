@@ -38,7 +38,8 @@ This request was made hard on purpose. Dropping a filter is not typical: in 15 l
 **A run now starts with its answer.** This one is made up, listings, guests and all. A test keeps it to what the code prints:
 
 ```
-Answer:      I read your budget as up to £90 a night. New places with no rating yet are left out.
+Answer:      I read your budget as up to £90 a night. I may not have seen every place that fits, so
+             there may be better ones. New places with no rating yet are left out.
 
   1  Garden flat on a quiet street
      £88 a night · whole place · Hackney · sleeps 2 · 1 bedroom · 4.95 from 19 reviews ·

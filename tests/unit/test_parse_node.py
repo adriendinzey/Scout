@@ -673,6 +673,36 @@ class TestUnsupportedAsks:
             "Bloomsbury",
         ]
 
+    @pytest.mark.parametrize(
+        ("home", "kinds"),
+        [
+            ({"kind_of_home": "other"}, ["kind_of_place", "dates"]),
+            (
+                {"kind_of_home": "other", "property_types": ["Entire rental unit"]},
+                ["other", "dates"],
+            ),
+            ({"kind_of_home": "flat_or_house"}, ["other", "dates"]),
+        ],
+        ids=["no filter has it", "one does", "a flat"],
+    )
+    def test_a_kind_of_place_no_filter_has_is_told_from_other_asks(
+        self, home: dict[str, Any], kinds: list[str]
+    ) -> None:
+        """The model calls "a castle" an ask of no sort, and says apart that the home is none."""
+        asked = [
+            {"constraint": "a castle", "kind": "other", "reason": "no such property type"},
+            {"constraint": "free in June", "kind": "dates", "reason": "no dates"},
+        ]
+        result, _, _ = run(json_turn(body(unsupported_constraints=asked, **home)))
+
+        assert [item.kind for item in result.unsupported_constraints] == kinds
+
+    def test_a_property_type_the_database_does_not_hold_is_a_kind_of_place(self) -> None:
+        result, _, _ = run(json_turn(body(property_types=["Castle"])))
+
+        (item,) = result.unsupported_constraints
+        assert (item.constraint, item.kind) == ("Castle", "kind_of_place")
+
     def test_a_quality_is_ranked_on_and_not_reported(self) -> None:
         """Reporting it would say Scout ignored something it searched on."""
         asked = [

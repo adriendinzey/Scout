@@ -577,14 +577,17 @@ among the listings it is sent and writes the reasons.
   filter, a room is not a main pick. When no whole one does, rooms that do are main picks.
 - **A backup** gives one thing up, and comes after the main picks under a heading that says what:
   "If you could go £12 over your £90 a night:", "If you could do without a lift:". Code works it
-  out from the filter the database says the listing breaks and the value the listing states. Three
-  of the eight listings sent are whole places when that many are on offer, so that rooms cannot
-  crowd out a dearer flat. Main picks and backups are three
-  together at most. When the model passes over every main pick, the best ranked is put first.
+  out from the filter the database says the listing breaks and the value the listing states. A
+  listing whose host's own words mention an amenity the filter did not find, such as "Tumble
+  dryer", is not offered as a backup without it.
+- **Main picks and backups are three together at most.** When the model passes over every main
+  pick, the best ranked is put first. When it picks only rooms for a guest who named no kind of
+  place, and a whole one is on offer, that has the last place. For such a guest three of the eight
+  listings sent are whole places, when that many are on offer.
 - **When nothing meets every filter** there is no main pick, and the opening says so. The listings
   that give up the fewest things are offered, with all of them in the heading.
-- **Never offered:** a listing too small for the group, or one that at least three guests rated
-  under 3.5 on average, while there is another.
+- **Never offered:** a listing too small for the group, one that cannot be booked for so short a
+  stay, or one that at least three guests rated under 3.5 on average, while there is another.
 
 The model is asked to give the last place to a backup when it has something the guest needs that
 the main picks lack. It is told which listings are backups and not what they give up, because that
@@ -595,14 +598,18 @@ None of this has met the real model.
 only when it could change what the guest books:
 
 1. How the budget was read. If the price was in another currency, that it was read as pounds.
-2. What makes this less than a complete answer, in one sentence: that nothing meets the whole
+2. What makes this less than a complete answer, in one sentence: that nothing here meets the whole
    request, that there is no whole place, that a limit ended the search, or that the reviews could
-   not be weighed. With fewer than three main picks, also that a search returned only its closest
-   matches.
+   not be weighed. With fewer than three main picks, also "I may not have seen every place that
+   fits", unless some search checked every listing and returned all that match the request or
+   something looser. Only after such a search does it say that nothing it can recommend meets
+   everything. Otherwise it says so only of the listings it shows.
 3. The asks nothing here can settle, in the guest's own words: "I can't check “free in June”". An
    amenity with no filter, and an ask of no sort Parse has a label for, are left to the reasons,
    which are asked to say what the reviews and facts show of each thing the guest needs. They are
-   said here only when no reason was kept. The label is Parse's, and can be wrong.
+   said here only when no reason was kept. A kind of place no filter has, such as a castle, is
+   always said: Parse says when the home is called by such a word, though not which ask that is, so
+   then every ask it had no label for is said. The labels are Parse's, and can be wrong.
 4. That places with no rating were left out, with fewer than three main picks and if there is room.
 
 One more search for rooms, when the guest asked for a whole place, was considered and left out. It
@@ -1208,7 +1215,8 @@ meet, and what the run took and cost. An illustrative run, with
 invented listings and figures:
 
 ```
-Answer:      I read your budget as up to £90 a night. New places with no rating yet are left out.
+Answer:      I read your budget as up to £90 a night. I may not have seen every place that fits, so
+             there may be better ones. New places with no rating yet are left out.
 
   1  Garden flat on a quiet street
      £88 a night · whole place · Hackney · sleeps 2 · 1 bedroom · 4.95 from 19 reviews ·
@@ -1538,7 +1546,7 @@ if the agent finishes without calling a tool or a limit ends the run first.
 |---|---|
 | `mode` | `agent` or `fixed`: which graph ran |
 | `parse.suggested_amenities` | Amenities the request hints at without asking for, each with a filter. None was applied by Parse, and a listing without one still meets the request |
-| `parse.unsupported_constraints[].kind` | The sort of ask, as Parse labelled it: `dates`, `named_place`, `amenity`, `currency`, `quality` or `other`. It decides what the answer says it could not check |
+| `parse.unsupported_constraints[].kind` | The sort of ask, as Parse labelled it: `dates`, `named_place`, `amenity`, `currency`, `quality` or `other`, or as code did: `kind_of_place`. It decides what the answer says it could not check |
 | `parse.ungrounded` | Names the model emitted that the vocabulary does not hold. Each one is also listed in `unsupported_constraints`, and none reaches SQL |
 | `parse.responses` | Every Parse call in order, with the model's raw output. The accepted call comes last, and a rejected one carries the `error` that was fed back to the model |
 | `attempts[].branches` | One entry per statement that ran. `branch` is the disjunction value the statement pinned, and is `{}` when there was nothing to fan out or the fan-out was capped |
@@ -1560,7 +1568,7 @@ if the agent finishes without calling a tool or a limit ends the run first.
 | `answer.recommendations[].candidate` | Which listing: its place in `candidates`, from 1 |
 | `answer.recommendations[].meets_request` | Whether it meets every filter Parse set. `true` is not "everything asked for": see `parse.unsupported_constraints` |
 | `answer.recommendations[].trade` | What the guest gives up by taking it, as its heading reads: "If you could go £12 over your £90 a night". `null` for a main pick. A backup can still have `meets_request` true: a room, when the guest named no kind of place and a whole one meets every filter |
-| `answer.recommendations[].price` | Written by code in the terms the guest asked in, with the total first when a length of stay was given. For a listing with a longer minimum stay, the total is for that stay |
+| `answer.recommendations[].price` | Written by code in the terms the guest asked in, with the total first when a length of stay was given. |
 | `answer.recommendations[].amenities_listed`, `amenities_not_listed` | What the listing lists of the amenities the request asked for or hinted at, by our name for what is there, and those it has nothing of. One it has under no name of ours is in neither |
 | `answer.recommendations[].reason` | The model's words, checked. `null` when it wrote none, or none that could stay. Left out by `--redact` |
 | `answer.recommendations[].quotes`, `facts` | What the reason rests on: sentences from the scrubbed reviews, one entry for each guest, and stored facts. `quotes` is left out by `--redact` |
