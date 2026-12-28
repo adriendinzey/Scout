@@ -245,6 +245,21 @@ def test_a_value_the_listing_does_not_state_is_not_made_up(
     }
 
 
+def test_a_price_that_is_not_stated_is_one_thing_given_up_and_not_two() -> None:
+    asked = Filters(min_price=50, max_price=90)
+    unpriced = ranked(1, "min_price", "max_price", price_gbp=None)
+    trade = "If you would take a place that does not state its price"
+    assert offered(unpriced, ranked(2), asked=asked) == {1: trade, 2: None}
+
+
+def test_an_overspend_is_not_worked_out_for_a_stay_that_cannot_be_booked() -> None:
+    asked = Filters(max_price=100, max_minimum_nights=2)
+    longer = ranked(1, "max_price", "max_minimum_nights", price_gbp=110.0, minimum_nights=5)
+    assert offered(longer, asked=asked) == {
+        1: "If you could go £10 over your £100 a night and you could stay 5 nights instead of 2"
+    }
+
+
 def test_every_filter_a_listing_can_break_has_a_trade_in_words() -> None:
     """So that a filter added later is not first noticed by a run that crashes on it."""
     everything = Filters(
@@ -292,6 +307,13 @@ def test_main_picks_from_further_down_take_the_lowest_ranked_backups_places() ->
         *map(ranked, (10, 11, 12)),
     ]
     assert ids(shortlist(found, ASKED)) == [1, 2, 3, 4, 5, 6, 10, 11]
+
+
+def test_a_whole_place_that_misses_something_is_not_crowded_out_by_rooms() -> None:
+    """The rooms are backups because of it, so the guest has to be able to see it."""
+    dearer = [ranked(n, "max_price", price_gbp=95.0) for n in (9, 10, 11, 12)]
+    found = [*map(room, range(1, 9)), *dearer]
+    assert ids(shortlist(found, ASKED)) == [1, 2, 3, 4, 5, 9, 10, 11]
 
 
 def test_only_what_may_be_offered_is_considered() -> None:

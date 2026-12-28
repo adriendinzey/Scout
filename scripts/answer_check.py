@@ -61,7 +61,7 @@ from scout.graph.build import open_services
 from scout.graph.evidence import fetch_evidence, rank_candidates
 from scout.graph.limits import ANSWER_READS_S, answer_call_s
 from scout.graph.offers import shortlist
-from scout.graph.parse import Grounding, ParseResult, UnsupportedConstraint
+from scout.graph.parse import Grounding, ParseResult, ground
 from scout.graph.state import RunStopReason, Services, gather_candidates
 from scout.graph.trace import SCHEMA_VERSION, render_answer
 from scout.llm.anthropic_backend import DEFAULT_TIMEOUT_S, AnthropicBackend, to_create_params
@@ -142,19 +142,17 @@ def from_saved_run(path: Path, grounding: Grounding) -> Ask:
         return grounded(NamedFilters.model_validate(named), grounding, str(path))
 
     parse = run["parse"]
-    # A run saved before each ask was kept with its kind has it in the model's own answer.
-    written = json.loads(parse["responses"][-1]["raw_output"])["unsupported_constraints"]
-    kinds = {item["constraint"]: item.get("kind", "other") for item in written}
     return Ask(
         name=f"run-{path.parent.name}-{path.stem}",
         query=run["query"],
         parsed=ParseResult(
             filters=filters_of(parse["filters"]),
             semantic_query=parse["semantic_query"],
-            unsupported_constraints=tuple(
-                UnsupportedConstraint(**{"kind": kinds.get(item["constraint"], "other"), **item})
-                for item in parse["unsupported_constraints"]
-            ),
+            # From the model's own answer, because a run saved before each ask was kept with
+            # its kind has it only there.
+            unsupported_constraints=ground(
+                json.loads(parse["responses"][-1]["raw_output"]), grounding
+            ).unsupported_constraints,
             ungrounded=(),
             suggested_amenities=tuple(parse["suggested_amenities"]),
         ),

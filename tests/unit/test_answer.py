@@ -22,6 +22,7 @@ from scout.graph.answer import (
     ANSWER_MAX_TOKENS,
     MOST_SAID_FIRST,
     Brief,
+    CheckedReason,
     answer_from,
     answer_without_reasons,
     budget_figures,
@@ -1015,7 +1016,9 @@ def said_first(
 ) -> tuple[str, ...]:
     asked = brief(*FOUND[found], filters=filters, **run)
     everything = in_order(range(1, len(asked.considered) + 1), asked.trades)
-    return opening(asked, everything, no_reasons=no_reasons, cut_short=cut_short)
+    reason = CheckedReason("It suits you.", quotes=(), facts=()) if no_reasons is None else None
+    reasons = dict.fromkeys(everything, reason)
+    return opening(asked, reasons, no_reasons=no_reasons, cut_short=cut_short)
 
 
 @pytest.mark.parametrize("found", FOUND)
@@ -1165,16 +1168,23 @@ def test_only_asks_the_reasons_cannot_settle_are_said_to_be_unchecked() -> None:
         ask("free in June", "dates"),
         ask("near the Tate.", "named_place"),
         ask("a piano", "amenity"),
-        ask("not too hip", "quality"),
+        ask("near the Thames", "quality"),  # Left by Parse because it looks like a name.
         ask("pay in cash", "other"),
     )
     assert unchecked_text(parse(None, *asks)) == (
-        "I can't check \u201cfree in June\u201d, \u201cnear the Tate\u201d or "
-        "\u201cpay in cash\u201d."
+        "I can't check \u201cfree in June\u201d, \u201cnear the Tate\u201d, "
+        "\u201cnear the Thames\u201d or \u201cpay in cash\u201d."
     )
     # With nobody to look for it in the reviews, a piano is one of them.
     assert "\u201ca piano\u201d" in (unchecked_text(parse(None, *asks), reasons=False) or "")
-    assert unchecked_text(parse(None, *asks[2:4])) is None
+    assert unchecked_text(parse(None, asks[2])) is None
+
+
+def test_an_amenity_is_not_left_to_reasons_that_were_all_thrown_away() -> None:
+    asked = brief(FLAT, asks=[ask("a piano", "amenity")])
+    unchecked = "I can't check \u201ca piano\u201d."
+    assert unchecked not in reply(QUIET, to=asked).opening
+    assert unchecked in reply({**QUIET, "reason": "Only £10."}, to=asked).opening
 
 
 ASKED = Filters(max_price=60, min_bedrooms=3)

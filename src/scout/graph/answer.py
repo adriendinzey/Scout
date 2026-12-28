@@ -16,7 +16,7 @@ because the reviews are written by strangers, and one may be addressed to the mo
 
 **A reason that could not be backed is dropped, not repaired**, and the listing stays
 without one. When no reply can be used at all, or none was asked for, code writes the
-answer with the same listings and facts and says why the reasons are missing.
+answer with the same listings and facts and says that the reviews were not weighed.
 
 **The model is not sent what it must not repeat.** Prices, ratings, review counts and
 minimum stays are printed by code, so they are not among the facts. Titles are not
@@ -620,22 +620,22 @@ MOST_SAID_FIRST: Final = 3
 
 def opening(
     brief: Brief,
-    picked: Sequence[int],
+    reasons: Mapping[int, CheckedReason | ReasonDropped | None],
     *,
     no_reasons: NoReasons | None = None,
     cut_short: bool = False,
 ) -> tuple[str, ...]:
-    """What is said before the first of the listings ``picked``, by number.
+    """What is said before the first of the listings recommended, whose ``reasons`` these are.
 
     At most :data:`MOST_SAID_FIRST` sentences, each only when it could change what the
     guest books. The first three always fit, and among them is everything that makes this
     less than a complete answer. The trace has the rest.
     """
     asked, attempts = brief.parsed.filters, brief.attempts
-    trades = [brief.trades[number - 1] for number in picked]
+    trades = [brief.trades[number - 1] for number in reasons]
     only_rooms = not names_a_kind(asked) and not any(is_whole(x.candidate) for x in brief.listings)
     # Three that meet everything leave nothing to add about what else there might be.
-    enough = len(picked) == RECOMMENDED and not any(trades) and not only_rooms
+    enough = len(trades) == RECOMMENDED and not any(trades) and not only_rooms
 
     said, so = [], ""
     if None not in trades:
@@ -657,7 +657,10 @@ def opening(
     sentences = (
         budget_text(brief.parsed, attempts),
         _sentence([*said, *incomplete], so),
-        unchecked_text(brief.parsed, reasons=no_reasons is None),
+        unchecked_text(
+            brief.parsed,
+            reasons=any(isinstance(reason, CheckedReason) for reason in reasons.values()),
+        ),
         None if enough else unrated_text(attempts),
     )
     return tuple(text for text in sentences if text)[:MOST_SAID_FIRST]
@@ -666,11 +669,12 @@ def opening(
 def unchecked_text(parsed: ParseResult, *, reasons: bool = True) -> str | None:
     """The asks nothing here can settle, in the guest's own words, in one sentence.
 
-    A quality is ranked by. An amenity with no filter is looked for in the reviews and in
-    what a listing lists, and a reason says what was found, when there are ``reasons``. A
-    currency is told with the budget, if one was read.
+    An amenity with no filter is looked for in the reviews and in what a listing lists, and a
+    reason says what was found, when there are ``reasons``. A currency is told with the
+    budget, if one was read. A quality is here only when Parse could not tell that the search
+    covers it (:func:`~scout.graph.parse.unmet_asks`).
     """
-    settled: set[UnsupportedKind] = {"quality"}
+    settled: set[UnsupportedKind] = set()
     if reasons:
         settled.add("amenity")
     if parsed.filters.max_price is not None or parsed.filters.min_price is not None:
@@ -848,7 +852,7 @@ def _answer(
     cut_short: bool = False,
 ) -> Answer:
     return Answer(
-        opening=opening(brief, tuple(reasons), no_reasons=no_reasons, cut_short=cut_short),
+        opening=opening(brief, reasons, no_reasons=no_reasons, cut_short=cut_short),
         recommendations=tuple(
             _recommend(brief, number, reason) for number, reason in reasons.items()
         ),

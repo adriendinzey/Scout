@@ -29,9 +29,10 @@ CONSIDERED: Final = 8
 #: The most it may recommend, main picks and backups together.
 RECOMMENDED: Final = 3
 
-#: Of those considered, how many are main picks, when that many were found. A search by
-#: distance can fill the list with rooms, and then there would be no whole place to put first.
-MAIN_PICKS_CONSIDERED: Final = 3
+#: Of those considered, how many places are kept for main picks, or when there are none for
+#: whole places. A search by distance can fill the list with rooms, and then there would be
+#: no whole place to put first, or to offer as the other choice.
+KEPT_PLACES: Final = 3
 
 #: Rated under this by at least this many guests, a place is offered only if there is no
 #: other. That is 0.66% of London's rated listings, whose median is 4.83.
@@ -84,13 +85,13 @@ def offers(ranked: Sequence[RankedListing], asked: Filters) -> tuple[Offer, ...]
 def shortlist(ranked: Sequence[RankedListing], asked: Filters) -> tuple[RankedListing, ...]:
     """The listings the model may choose from: the best ranked on offer, still in rank order.
 
-    With main picks from further down in place of the lowest-ranked backups, when fewer
-    than :data:`MAIN_PICKS_CONSIDERED` made it.
+    With main picks from further down in place of the lowest-ranked backups, when fewer than
+    :data:`KEPT_PLACES` made it. When there is no main pick, the same goes for whole places.
     """
     offered = offers(ranked, asked)
-    main = [offer for offer in offered if offer.trade is None][:MAIN_PICKS_CONSIDERED]
-    others = [offer for offer in offered if offer not in main]
-    considered = [*main, *others][:CONSIDERED]
+    main = [offer for offer in offered if offer.trade is None]
+    kept = (main or [offer for offer in offered if is_whole(offer.listing.candidate)])[:KEPT_PLACES]
+    considered = [*kept, *(offer for offer in offered if offer not in kept)][:CONSIDERED]
     return tuple(offer.listing for offer in offered if offer in considered)
 
 
@@ -129,7 +130,8 @@ def _rated_terribly(listing: Candidate) -> bool:
 def _given_up(item: RankedListing, asked: Filters, *, own_place: bool) -> list[str]:
     room = own_place and not is_whole(item.candidate)
     trades = [f"{_another_kind(item.candidate)} instead of your own place"] if room else []
-    return trades + [_trade(name, item.candidate, asked) for name in item.missed]
+    trades += [_trade(name, item.candidate, asked) for name in item.missed]
+    return list(dict.fromkeys(trades))  # A price that is not stated misses both its bounds.
 
 
 def _another_kind(listing: Candidate) -> str:
@@ -158,7 +160,9 @@ def _trade(name: str, listing: Candidate, asked: Filters) -> str:
         return f"you would take a place that does not state its {called}"
     match name:
         case "min_price" | "max_price":
+            # A night's price when the stay asked for cannot be booked.
             nights = asked.max_minimum_nights or 1
+            nights = nights if listing.minimum_nights <= nights else 1
             budget = stay_total(wanted, nights)
             apart = pounds(abs(round(has, 2) * nights - budget))
             stay = "a night" if nights == 1 else f"for {nights} nights"

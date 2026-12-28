@@ -14,7 +14,8 @@ Notable changes to Scout. Format loosely follows
   and drops a reason with nothing real behind it. Whether they support the reason is left
   to the reader. Each listing's price and its amenities are written by code. The last
   20 of a query's 60 seconds are kept for it (`SCOUT_ANSWER_TIMEOUT_S`), and when the model
-  gives nothing usable, code writes the answer without reasons and says why. `--json` has
+  gives nothing usable, code writes the answer without reasons and says that the reviews were
+  not weighed. `--json` has
   it under `answer`, and `--redact` leaves out the reasons and the guests' words.
   The first ten whole runs on the real model showed what to fix: the common amenities each
   listing lists are now among the facts sent, a reason that turns one guest into two is
