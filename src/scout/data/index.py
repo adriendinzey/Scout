@@ -3,9 +3,9 @@
 Two indexes over the same `listings` rows:
 
 - **Brindle**, the one Scout searches: the embedding as key column 1, then every
-  filter column as a further *key* column, so a `WHERE` on any of them is
-  evaluated during graph traversal (`Index Cond`) instead of after it
-  (`Filter`). `INCLUDE` columns look equivalent and are not: PostgreSQL only
+  filter column but `maximum_nights` as a further *key* column, so a `WHERE` on
+  any of them is evaluated during graph traversal (`Index Cond`) instead of after
+  it (`Filter`). `INCLUDE` columns look equivalent and are not: PostgreSQL only
   hands an index the quals on its key columns.
 - **pgvector HNSW**, the baseline: the same vectors, with the same `m` and
   `ef_construction`, so a difference in the evaluation is a difference in

@@ -149,7 +149,7 @@ Add `--mode fixed` for the hardcoded rules, `--json` for output a program can re
 ## What it cannot do
 
 - **Check availability.** It has no calendar. Asked for "free in June", the answer says it can't check that, if Claude reported it.
-- **Know the longest stay a host allows.** It does not read it, so for a stay of weeks it can suggest a place that takes only short ones.
+- **Know more about a stay than the data says.** A place whose data says it takes only shorter stays is not suggested. A host can say otherwise in words: one place suggested for two weeks takes three nights at most by its title and 365 by its data.
 - **Measure distance.** Listing locations are approximate and Scout has no map. "Near the water" only affects ranking.
 - **Search inside reviews.** A few recent review excerpts shape how a listing ranks, but the search is over listings. Something only one guest mentioned may be missed.
 - **Include listings with gaps.** A new listing with no rating is left out when you ask for a rating. The run says when a filter did this.
