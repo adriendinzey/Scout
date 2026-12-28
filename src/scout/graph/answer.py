@@ -639,9 +639,7 @@ def opening(
 
     said, so = [], ""
     if None not in trades:
-        # When something here meets every filter, it is a room beside a whole place.
-        what = "no whole place" if any(x.meets_request for x in brief.listings) else "nothing"
-        said.append(f"{what} I can recommend meets everything you asked for")
+        said.append("nothing I can recommend meets everything you asked for")
         so = "here is what comes closest"
     elif only_rooms:
         said.append("I have no whole place to recommend")
@@ -670,13 +668,12 @@ def unchecked_text(parsed: ParseResult, *, reasons: bool = True) -> str | None:
     """The asks nothing here can settle, in the guest's own words, in one sentence.
 
     An amenity with no filter is looked for in the reviews and in what a listing lists, and a
-    reason says what was found, when there are ``reasons``. A currency is told with the
-    budget, if one was read. A quality is here only when Parse could not tell that the search
-    covers it (:func:`~scout.graph.parse.unmet_asks`).
+    reason says what was found, when there are ``reasons``. So is an ask of no sort Parse
+    knows, such as somewhere to park a van. A currency is told with the budget, if one was
+    read. A quality is here only when Parse could not tell that the search covers it
+    (:func:`~scout.graph.parse.unmet_asks`).
     """
-    settled: set[UnsupportedKind] = set()
-    if reasons:
-        settled.add("amenity")
+    settled: set[UnsupportedKind] = {"amenity", "other"} if reasons else set()
     if parsed.filters.max_price is not None or parsed.filters.min_price is not None:
         settled.add("currency")
     asks = dict.fromkeys(

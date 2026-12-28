@@ -4,7 +4,7 @@ Code decides this, from the ranking and what the database says each listing brea
 only chooses among what is offered here, and is never asked what a listing gives up.
 
 - **A main pick** meets every filter. Having your own place counts as one more, so when the
-  guest named no kind of place and a whole one was found, a room is not a main pick.
+  guest named no kind of place and a whole one meets the rest, a room is not a main pick.
 - **A backup** gives one thing up. It comes after the main picks, under a heading that names
   it: "If you could go £12 over your £90 a night". When there is no main pick and nothing
   gives up so little, those that give up the fewest things are offered, and all are named.
@@ -29,10 +29,10 @@ CONSIDERED: Final = 8
 #: The most it may recommend, main picks and backups together.
 RECOMMENDED: Final = 3
 
-#: Of those considered, how many places are kept for main picks, or when there are none for
-#: whole places. A search by distance can fill the list with rooms, and then there would be
-#: no whole place to put first, or to offer as the other choice.
-KEPT_PLACES: Final = 3
+#: Of those considered, how many are whole places, when that many are on offer. A search by
+#: distance can fill the list with rooms, and then there would be none to put first, or to
+#: offer for a little more.
+WHOLE_PLACES_CONSIDERED: Final = 3
 
 #: Rated under this by at least this many guests, a place is offered only if there is no
 #: other. That is 0.66% of London's rated listings, whose median is 4.83.
@@ -41,6 +41,23 @@ TERRIBLE_REVIEWS: Final = 3
 
 #: The room type of a place the guest has to themselves, as the source data spells it.
 WHOLE_PLACE: Final = ROOM_TYPE_OF_HOME["flat_or_house"]
+
+#: What a guest does without in a listing that lacks an amenity, for each one a filter can hold.
+_DOES_WITHOUT: Final[Mapping[str, str]] = {
+    "Dedicated workspace": "a dedicated workspace",
+    "Self check-in": "self check-in",
+    "Bathtub": "a bathtub",
+    "Dryer": "a tumble dryer",
+    "Dishwasher": "a dishwasher",
+    "Patio or balcony": "a patio or balcony",
+    "Free parking on premises": "free parking on the premises",
+    "Private entrance": "a private entrance",
+    "Elevator": "a lift",
+    "Crib": "a cot",
+    "Pets allowed": "bringing a pet",
+    "Air conditioning": "air conditioning",
+    "Gym": "a gym",
+}
 
 #: For each filter on what a listing states, the field of `Candidate` it is held against and
 #: what that is called. Group size is not here, because it is never given up.
@@ -71,7 +88,9 @@ def offers(ranked: Sequence[RankedListing], asked: Filters) -> tuple[Offer, ...]
     """Every listing that may be recommended, in rank order. See the module docstring."""
     fit = [item for item in ranked if "min_accommodates" not in item.missed]
     fit = [item for item in fit if not _rated_terribly(item.candidate)] or fit
-    own_place = not names_a_kind(asked) and any(is_whole(item.candidate) for item in fit)
+    own_place = not names_a_kind(asked) and any(
+        item.meets_request and is_whole(item.candidate) for item in fit
+    )
     given_up = [_given_up(item, asked, own_place=own_place) for item in fit]
     # Beside a main pick one thing given up is enough. Without one, the least there is.
     fewest = 1 if [] in given_up else min(map(len, given_up), default=0)
@@ -85,13 +104,13 @@ def offers(ranked: Sequence[RankedListing], asked: Filters) -> tuple[Offer, ...]
 def shortlist(ranked: Sequence[RankedListing], asked: Filters) -> tuple[RankedListing, ...]:
     """The listings the model may choose from: the best ranked on offer, still in rank order.
 
-    With main picks from further down in place of the lowest-ranked backups, when fewer than
-    :data:`KEPT_PLACES` made it. When there is no main pick, the same goes for whole places.
+    With whole places from further down in place of the lowest-ranked rooms, when fewer than
+    :data:`WHOLE_PLACES_CONSIDERED` made it.
     """
     offered = offers(ranked, asked)
-    main = [offer for offer in offered if offer.trade is None]
-    kept = (main or [offer for offer in offered if is_whole(offer.listing.candidate)])[:KEPT_PLACES]
-    considered = [*kept, *(offer for offer in offered if offer not in kept)][:CONSIDERED]
+    whole = [offer for offer in offered if is_whole(offer.listing.candidate)]
+    whole = whole[:WHOLE_PLACES_CONSIDERED]
+    considered = [*whole, *(offer for offer in offered if offer not in whole)][:CONSIDERED]
     return tuple(offer.listing for offer in offered if offer in considered)
 
 
@@ -146,7 +165,7 @@ def _trade(name: str, listing: Candidate, asked: Filters) -> str:
     reaches the filters as 4.5, so that is what was looked for and not what was asked.
     """
     if name.startswith("amenity:"):
-        return f"{name.removeprefix('amenity:')} is not a must"
+        return f"you could do without {_DOES_WITHOUT[name.removeprefix('amenity:')]}"
     match name:
         case "neighbourhood_ids":
             return f"you would stay in {listing.neighbourhood} instead"

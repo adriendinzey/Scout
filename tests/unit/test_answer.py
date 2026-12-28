@@ -1064,9 +1064,8 @@ def test_at_most_three_sentences_come_first_whatever_happened(found: str) -> Non
         everything = " ".join(said)
         incomplete = stopped != "finished" or no_reasons is not None or cut_short
         assert not incomplete or "there may be better ones" in everything
-        assert ("meets everything you asked for" in everything) is (
-            found.startswith("near") or found.startswith("rooms that")
-        )
+        assert ("meets everything you asked for" in everything) is (found == "near misses")
+        assert ("no whole place" in everything) is (found == "rooms")
         assert ("I can't check " in everything) is (asked != "none")
         assert ("\u201cfree in June\u201d" in everything) is (asked != "none")
         assert ("up to £90 a night" in "".join(said[:1])) is (budget is not None)
@@ -1084,12 +1083,7 @@ def test_at_most_three_sentences_come_first_whatever_happened(found: str) -> Non
             "Nothing I can recommend meets everything you asked for, so here is what comes "
             "closest.",
         ),
-        (
-            "rooms that do, and a whole place that does not",
-            {},
-            "No whole place I can recommend meets everything you asked for, so here is what "
-            "comes closest.",
-        ),
+        ("rooms that do, and a whole place that does not", {}, None),
         ("rooms", {}, "I have no whole place to recommend."),
         (
             "three that meet everything",
@@ -1164,25 +1158,28 @@ def test_unrated_places_are_said_to_be_left_out_when_every_search_did_and_it_mat
 
 
 def test_only_asks_the_reasons_cannot_settle_are_said_to_be_unchecked() -> None:
-    asks = (
+    """In real runs a van's parking and a drum kit were called unchecked above reasons on them."""
+    settled = (ask("a piano", "amenity"), ask("somewhere to park the van", "other"))
+    unsettled = (
         ask("free in June", "dates"),
         ask("near the Tate.", "named_place"),
-        ask("a piano", "amenity"),
         ask("near the Thames", "quality"),  # Left by Parse because it looks like a name.
-        ask("pay in cash", "other"),
     )
-    assert unchecked_text(parse(None, *asks)) == (
-        "I can't check \u201cfree in June\u201d, \u201cnear the Tate\u201d, "
-        "\u201cnear the Thames\u201d or \u201cpay in cash\u201d."
+    others = "\u201cfree in June\u201d, \u201cnear the Tate\u201d"
+    assert unchecked_text(parse(None, *settled, *unsettled)) == (
+        f"I can't check {others} or \u201cnear the Thames\u201d."
     )
-    # With nobody to look for it in the reviews, a piano is one of them.
-    assert "\u201ca piano\u201d" in (unchecked_text(parse(None, *asks), reasons=False) or "")
-    assert unchecked_text(parse(None, asks[2])) is None
+    assert unchecked_text(parse(None, *settled)) is None
+    # With nobody to look for them in the reviews, they are unchecked too.
+    assert unchecked_text(parse(None, *settled), reasons=False) == (
+        "I can't check \u201ca piano\u201d or \u201csomewhere to park the van\u201d."
+    )
 
 
-def test_an_amenity_is_not_left_to_reasons_that_were_all_thrown_away() -> None:
-    asked = brief(FLAT, asks=[ask("a piano", "amenity")])
-    unchecked = "I can't check \u201ca piano\u201d."
+@pytest.mark.parametrize("kind", ["amenity", "other"])
+def test_an_ask_is_not_left_to_reasons_that_were_all_thrown_away(kind: UnsupportedKind) -> None:
+    asked = brief(FLAT, asks=[ask("a drum kit", kind)])
+    unchecked = "I can't check \u201ca drum kit\u201d."
     assert unchecked not in reply(QUIET, to=asked).opening
     assert unchecked in reply({**QUIET, "reason": "Only £10."}, to=asked).opening
 

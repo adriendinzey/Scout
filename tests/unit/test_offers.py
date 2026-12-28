@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from scout.data.amenities import INDEXED_AMENITY_NAMES
 from scout.graph.offers import (
     CONSIDERED,
     RECOMMENDED,
@@ -55,18 +56,21 @@ def test_a_listing_that_meets_everything_is_a_main_pick_and_one_that_does_not_is
     }
 
 
-def test_a_room_beside_a_whole_place_is_a_backup_even_if_the_whole_place_misses_something() -> None:
+def test_a_room_beside_a_whole_place_that_meets_everything_is_a_backup() -> None:
     """Having your own place counts as a filter, though the guest did not say it."""
-    room_trade = "If you would take a private room instead of your own place"
-    assert offered(room(1), ranked(2)) == {1: room_trade, 2: None}
-    assert offered(room(1), ranked(2, "max_price", price_gbp=100.0)) == {
-        1: room_trade,
-        2: "If you could go £10 over your £90 a night",
+    assert offered(room(1), ranked(2)) == {
+        1: "If you would take a private room instead of your own place",
+        2: None,
     }
 
 
-def test_rooms_are_main_picks_when_no_whole_place_was_found_or_a_kind_was_named() -> None:
+def test_rooms_are_main_picks_when_no_whole_place_does_or_a_kind_was_named() -> None:
+    """The guest never asked for a whole place, so a dearer one takes nothing from a room."""
     assert offered(room(1), room(2)) == {1: None, 2: None}
+    assert offered(room(1), ranked(2, "max_price", price_gbp=100.0)) == {
+        1: None,
+        2: "If you could go £10 over your £90 a night",
+    }
     for asked in (Filters(room_type_ids=(1, 2)), Filters(property_type_ids=(3,))):
         assert offered(room(1), ranked(2), asked=asked) == {1: None, 2: None}
 
@@ -84,9 +88,9 @@ def test_no_combination_of_listings_makes_a_main_pick_of_one_that_gives_somethin
             (ranked if whole else room)(n, *missed, price_gbp=100.0, rating=4.0)
             for n, (whole, missed) in enumerate(found, start=1)
         ]
-        any_whole = any(whole for whole, _ in found)
+        a_whole_one_fits = any(whole and not missed for whole, missed in found)
         gives_up = {
-            n: len(missed) + (any_whole and not whole and not kind_named)
+            n: len(missed) + (a_whole_one_fits and not whole and not kind_named)
             for n, (whole, missed) in enumerate(found, start=1)
         }
         got = offered(*listings, asked=asked)
@@ -218,7 +222,7 @@ def test_a_terrible_whole_place_does_not_make_backups_of_the_rooms() -> None:
             {},
             "you would take another kind of place",
         ),
-        ("amenity:Elevator", {"amenities": ("Elevator",)}, {}, "Elevator is not a must"),
+        ("amenity:Elevator", {"amenities": ("Elevator",)}, {}, "you could do without a lift"),
     ],
 )
 def test_a_trade_is_worked_out_from_the_request_and_the_listing(
@@ -260,6 +264,15 @@ def test_an_overspend_is_not_worked_out_for_a_stay_that_cannot_be_booked() -> No
     }
 
 
+def test_every_amenity_a_filter_can_hold_is_given_up_in_everyday_words() -> None:
+    """And never by the name the data has for it: "Pets allowed" is no thing to do without."""
+    for name in INDEXED_AMENITY_NAMES:
+        asked = Filters(amenities=(name,))
+        (trade,) = offered(ranked(1, f"amenity:{name}"), asked=asked).values()
+        assert trade is not None
+        assert re.fullmatch(r"If you could do without [a-z -]+", trade), trade
+
+
 def test_every_filter_a_listing_can_break_has_a_trade_in_words() -> None:
     """So that a filter added later is not first noticed by a run that crashes on it."""
     everything = Filters(
@@ -298,7 +311,7 @@ def test_at_most_eight_are_considered_best_ranked_first() -> None:
     assert CONSIDERED == 8
 
 
-def test_main_picks_from_further_down_take_the_lowest_ranked_backups_places() -> None:
+def test_whole_places_from_further_down_take_the_lowest_ranked_rooms_places() -> None:
     """A search by distance can fill the list with rooms, and leave no flat to put first."""
     found = [
         *map(room, (1, 2, 3, 4)),
@@ -310,7 +323,7 @@ def test_main_picks_from_further_down_take_the_lowest_ranked_backups_places() ->
 
 
 def test_a_whole_place_that_misses_something_is_not_crowded_out_by_rooms() -> None:
-    """The rooms are backups because of it, so the guest has to be able to see it."""
+    """Or a guest could be told that there is none, with one there for £5 more."""
     dearer = [ranked(n, "max_price", price_gbp=95.0) for n in (9, 10, 11, 12)]
     found = [*map(room, range(1, 9)), *dearer]
     assert ids(shortlist(found, ASKED)) == [1, 2, 3, 4, 5, 9, 10, 11]
