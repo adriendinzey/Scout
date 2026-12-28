@@ -658,6 +658,15 @@ def test_the_request_s_own_figures_are_a_price_however_they_are_written(
     assert reply({**QUIET, "reason": reason}, to=asked).dropped == dropped
 
 
+@pytest.mark.parametrize("nights", range(1, 31))
+def test_every_whole_budget_divided_into_nights_is_known_again(nights: int) -> None:
+    """£425 for 8 nights is 53.125 a night, which is out by half a penny a night exactly."""
+    for total in range(50, 2000, 25):
+        assert total in budget_figures(
+            Filters(max_price=round(total / nights, 2), max_minimum_nights=nights)
+        )
+
+
 def test_a_total_that_was_divided_into_nights_is_known_again() -> None:
     assert budget_figures(Filters(max_price=166.67, max_minimum_nights=3)) == {166.67, 500.0}
     assert budget_figures(Filters(min_price=100, max_price=1500)) == {100.0, 1500.0}
@@ -968,9 +977,21 @@ def test_a_budget_in_another_currency_is_said_to_have_been_read_as_pounds() -> N
     assert unchecked_text(parse(None, euros)) == "I can't check \u201c€450\u201d."
 
 
+def test_a_longer_stay_than_was_asked_for_is_priced_as_it_has_to_be_booked() -> None:
+    for minimum, price in (
+        (1, "£100 for 2 nights (£50 a night), estimated"),
+        (5, "£250 for 5 nights (£50 a night), estimated"),
+    ):
+        missed = ["max_minimum_nights"] if minimum > 2 else []
+        listing = Evidence(ranked(1, *missed, price_gbp=50.0, minimum_nights=minimum), ())
+        asked = brief(listing, filters=Filters(max_minimum_nights=2))
+        assert answer_without_reasons(asked, "no_time").recommendations[0].price == price
+
+
 # --- What is said before the first pick ---------------------------------------------------------
 
 LIMITS = Filters(max_price=90, min_rating=4.5)
+NOTHING_DOES = "Nothing I can recommend is sure to meet everything you asked for"
 
 
 def flat(n: int, *missed: str, **fields: Any) -> Evidence:
@@ -986,6 +1007,7 @@ FOUND: dict[str, tuple[Evidence, ...]] = {
     "three that meet everything": (flat(1), flat(2), flat(3)),
     "one that does": (flat(1),),
     "one that does, and a near miss": (flat(1), flat(2, "min_rating", rating=4.2)),
+    "two that do, and a near miss": (flat(1), flat(2), flat(3, "min_rating", rating=4.2)),
     "one that does, and a room": (flat(1), one_room(2)),
     "near misses": (flat(1, "min_rating", rating=4.2),),
     "rooms that do, and a whole place that does not": (
@@ -1064,8 +1086,8 @@ def test_at_most_three_sentences_come_first_whatever_happened(found: str) -> Non
         # Said of every listing only when each one that meets the request would have been seen.
         saw_all = search.found_all and (budget is not None or search.filters.max_price is None)
         no_main = found.startswith("near misses")
-        assert ("Nothing I can recommend meets everything" in everything) is (no_main and saw_all)
-        assert ("What follows does not meet everything" in everything) is (no_main and not saw_all)
+        assert ("Nothing I can recommend is sure to meet" in everything) is (no_main and saw_all)
+        assert ("What follows is not sure to meet" in everything) is (no_main and not saw_all)
         assert not no_main or saw_all or "there may be better ones" in everything
         assert ("no whole place" in everything) is found.endswith("rooms")
         assert ("I can't check " in everything) is (asked != "none")
@@ -1082,8 +1104,7 @@ def test_at_most_three_sentences_come_first_whatever_happened(found: str) -> Non
         (
             "near misses",
             {},
-            "Nothing I can recommend meets everything you asked for, so here is what comes "
-            "closest.",
+            f"{NOTHING_DOES}, so here is what comes closest.",
         ),
         ("rooms that do, and a whole place that does not", {}, None),
         ("rooms", {}, "I have no whole place to recommend."),
@@ -1111,14 +1132,14 @@ def test_at_most_three_sentences_come_first_whatever_happened(found: str) -> Non
         (
             "near misses",
             {"stop_reason": "cost_ceiling", "no_reasons": "cost_ceiling"},
-            "Nothing I can recommend meets everything you asked for, I had to stop searching "
-            "early, and I could not weigh the reviews, so there may be better ones.",
+            f"{NOTHING_DOES}, I had to stop searching early, and I could not weigh the reviews, so "
+            "there may be better ones.",
         ),
         (
             "near misses, all rooms",
             {},
-            "Nothing I can recommend meets everything you asked for, and I have no whole place to "
-            "recommend, so here is what comes closest.",
+            f"{NOTHING_DOES}, and I have no whole place to recommend, so here is what comes "
+            "closest.",
         ),
         ("three rooms, and a whole place that does not", {}, None),
     ],
@@ -1163,7 +1184,7 @@ def test_nothing_is_said_to_be_missing_unless_all_that_fit_were_seen(
 ) -> None:
     """A run that counted two and searched past the budget showed one, and said nothing of it."""
     unseen = "I may not have seen every place that fits, so there may be better ones."
-    for found in ("one that does, and a room", "one that does"):
+    for found in ("one that does, and a room", "one that does", "two that do, and a near miss"):
         assert (unseen in said_first(found, attempts=attempts)) is not saw_all
     assert unseen not in said_first("three that meet everything", attempts=attempts)
     rooms = "I have no whole place to recommend"
@@ -1171,9 +1192,9 @@ def test_nothing_is_said_to_be_missing_unless_all_that_fit_were_seen(
         f"{rooms}." if saw_all else f"{rooms}, and {unseen}"
     )
     assert said_first("near misses", attempts=attempts)[1] == (
-        "Nothing I can recommend meets everything you asked for, so here is what comes closest."
+        f"{NOTHING_DOES}, so here is what comes closest."
         if saw_all
-        else f"What follows does not meet everything you asked for, and {unseen}"
+        else f"What follows is not sure to meet everything you asked for, and {unseen}"
     )
     late = said_first("one that does", attempts=attempts, stop_reason="timeout")
     assert "I ran out of time, so there may be better ones." in late
@@ -1222,7 +1243,7 @@ def test_an_ask_is_not_left_to_reasons_that_were_all_thrown_away(kind: AskKind) 
 
 
 ASKED = Filters(max_price=60, min_bedrooms=3)
-CHECKED = "None of the listings I can search meets everything you asked for"
+CHECKED = "None of the listings I can search is sure to meet everything you asked for"
 SEARCHED = "My search found nothing to recommend"
 
 
@@ -1487,21 +1508,19 @@ def test_a_listing_that_vanished_is_not_said_to_lack_an_amenity() -> None:
     [
         (["Wifi"], "If you could do without a tumble dryer"),
         (["Hair dryer"], "If you could do without a tumble dryer"),
-        (["Tumble dryer"], None),
-        (["No dryer"], None),
+        (["Tumble dryer"], "If you could do without being sure of a tumble dryer"),
+        (["No dryer"], "If you could do without being sure of a tumble dryer"),
     ],
 )
-def test_a_heading_never_contradicts_the_listing_s_own_words(
-    listed: list[str], trade: str | None
-) -> None:
+def test_a_heading_never_contradicts_the_listing_s_own_words(listed: list[str], trade: str) -> None:
     """The filter does not find a dryer there, and nobody can say that it has none."""
     source = FakeListings(reads=[[(0,)], [], [stored_listing(amenities=listed)]])
-    asked = parse(Filters(amenities=("Dryer",)))
+    asked = parse(Filters(amenities=("Dryer", "Wifi")))
 
-    considered = consider([ranked(7, "amenity:Dryer")], asked, source)
+    (item,) = consider([ranked(7, "amenity:Dryer")], asked, source)
 
-    assert [item.trade for item in considered] == ([] if trade is None else [trade])
-    assert all("Dryer" in item.missing for item in considered)
+    assert item.trade == trade
+    assert ("Dryer" in item.missing) is ("sure" not in trade)
 
 
 def test_a_main_pick_is_not_lost_to_words_the_filter_did_not_need() -> None:

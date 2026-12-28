@@ -577,17 +577,18 @@ among the listings it is sent and writes the reasons.
   filter, a room is not a main pick. When no whole one does, rooms that do are main picks.
 - **A backup** gives one thing up, and comes after the main picks under a heading that says what:
   "If you could go £12 over your £90 a night:", "If you could do without a lift:". Code works it
-  out from the filter the database says the listing breaks and the value the listing states. A
-  listing whose host's own words mention an amenity the filter did not find, such as "Tumble
-  dryer", is not offered as a backup without it.
+  out from the filter the database says the listing breaks and the value the listing states. When
+  the host's own words mention an amenity the filter did not find, such as "Tumble dryer", what is
+  given up is being sure of it. A longer minimum stay than was asked for says what it costs over
+  the budget, and the price under it is for that stay.
 - **Main picks and backups are three together at most.** When the model passes over every main
   pick, the best ranked is put first. When it picks only rooms for a guest who named no kind of
   place, and a whole one is on offer, that has the last place. For such a guest three of the eight
   listings sent are whole places, when that many are on offer.
 - **When nothing meets every filter** there is no main pick, and the opening says so. The listings
   that give up the fewest things are offered, with all of them in the heading.
-- **Never offered:** a listing too small for the group, one that cannot be booked for so short a
-  stay, or one that at least three guests rated under 3.5 on average, while there is another.
+- **Never offered:** a listing too small for the group, or one that at least three guests rated
+  under 3.5 on average, while there is another.
 
 The model is asked to give the last place to a backup when it has something the guest needs that
 the main picks lack. It is told which listings are backups and not what they give up, because that
@@ -598,12 +599,13 @@ None of this has met the real model.
 only when it could change what the guest books:
 
 1. How the budget was read. If the price was in another currency, that it was read as pounds.
-2. What makes this less than a complete answer, in one sentence: that nothing here meets the whole
-   request, that there is no whole place, that a limit ended the search, or that the reviews could
-   not be weighed. With fewer than three main picks, also "I may not have seen every place that
-   fits", unless some search checked every listing and returned all that match the request or
-   something looser. Only after such a search does it say that nothing it can recommend meets
-   everything. Otherwise it says so only of the listings it shows.
+2. What makes this less than a complete answer, in one sentence: that nothing here is sure to meet
+   the whole request, that there is no whole place, that a limit ended the search, or that the
+   reviews could not be weighed. With fewer than three main picks, also "I may not have seen every
+   place that fits", unless some search checked every listing and returned all that match the
+   request or something looser. Only after such a search does it speak of everything it can
+   recommend. Otherwise it speaks only of the listings it shows. A count does not end the doubt,
+   even one of zero. "Sure", because a listing that does not state a value breaks a filter on it.
 3. The asks nothing here can settle, in the guest's own words: "I can't check “free in June”". An
    amenity with no filter, and an ask of no sort Parse has a label for, are left to the reasons,
    which are asked to say what the reviews and facts show of each thing the guest needs. They are

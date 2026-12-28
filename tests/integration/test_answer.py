@@ -229,8 +229,8 @@ def test_what_a_dearer_place_gives_up_is_its_own_price_against_the_budget(
     assert result.answer.opening == (
         "I read your budget as up to £90 a night.",
         # It never looked under £90, so it cannot say that nothing there would do.
-        "What follows does not meet everything you asked for, and I may not have seen every "
-        "place that fits, so there may be better ones.",
+        "What follows is not sure to meet everything you asked for, and I may not have seen "
+        "every place that fits, so there may be better ones.",
     )
 
 

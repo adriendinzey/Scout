@@ -160,7 +160,7 @@ def test_the_agent_finds_what_is_in_the_way_and_the_trace_shows_how(
     assert f"Not met: neighbourhoods=[{NO_PRIVATE_ROOMS}]." in shown
     assert "8 model calls: 1 to parse ($" in shown and "6 by the agent ($" in shown
     # It counted none as asked, and no search looked: so this is said of what is shown.
-    assert "What follows does not meet everything you asked for, and I may not have" in shown
+    assert "What follows is not sure to meet everything you asked for, and I may not" in shown
     # The area each one is in, and not the one that was asked for.
     for item in result.answer.recommendations:
         area = item.listing.candidate.neighbourhood

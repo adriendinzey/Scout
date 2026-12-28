@@ -193,7 +193,7 @@ def test_listings_too_small_for_the_group_are_no_answer(clock: Clock) -> None:
     update = answer(clock, backend, small)
 
     assert update["answer"].recommendations == ()
-    assert update["answer"].opening[0].startswith("None of the listings I can search meets")
+    assert update["answer"].opening[0].startswith("None of the listings I can search is")
     assert backend.calls == []
 
 

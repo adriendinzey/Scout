@@ -528,7 +528,7 @@ def ground(body: Mapping[str, Any], grounding: Grounding) -> ParseResult:
     ungrounded = tuple(UngroundedValue(item.field, item.value) for item in resolved.unknown)
     # Before the rejected names are added, so that a name mentioned only in a
     # quality that is no longer reported still gets reported itself.
-    reported = unmet_asks(output)
+    reported = unmet_asks(output, resolved.filters)
 
     moved = tuple(
         UnsupportedConstraint(constraint=item.value, kind=kind, reason=reason)
@@ -589,7 +589,7 @@ _FILLER: Final = frozenset(
 )
 
 
-def unmet_asks(output: ParseOutput) -> tuple[UnsupportedConstraint, ...]:
+def unmet_asks(output: ParseOutput, filters: Filters) -> tuple[UnsupportedConstraint, ...]:
     """The model's unsupported asks, without the qualities Scout does search on.
 
     A quality has no filter, but it is not unmet: the semantic query ranks by it,
@@ -604,7 +604,7 @@ def unmet_asks(output: ParseOutput) -> tuple[UnsupportedConstraint, ...]:
     said = _content_words(output.semantic_query)
     # The home was called by a word no filter has. Which ask that is the model does not say,
     # so any it had no label for may be it.
-    unknown_home = output.kind_of_home == "other" and not output.property_types
+    unknown_home = output.kind_of_home == "other" and not filters.property_type_ids
     unmet: list[UnsupportedConstraint] = []
     for item in output.unsupported_constraints:
         covered = _content_words(item.constraint) <= said

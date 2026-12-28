@@ -697,11 +697,24 @@ class TestUnsupportedAsks:
 
         assert [item.kind for item in result.unsupported_constraints] == kinds
 
-    def test_a_property_type_the_database_does_not_hold_is_a_kind_of_place(self) -> None:
-        result, _, _ = run(json_turn(body(property_types=["Castle"])))
+    @pytest.mark.parametrize("reported", [True, False])
+    def test_a_property_type_the_database_does_not_hold_is_a_kind_of_place(
+        self, reported: bool
+    ) -> None:
+        """Whether or not the model lists it among its own unsupported asks as well."""
+        ask = {"constraint": "a castle", "kind": "other", "reason": "no such property type"}
+        result, _, _ = run(
+            json_turn(
+                body(
+                    kind_of_home="other",
+                    property_types=["Castle"],
+                    unsupported_constraints=[ask] if reported else [],
+                )
+            )
+        )
 
         (item,) = result.unsupported_constraints
-        assert (item.constraint, item.kind) == ("Castle", "kind_of_place")
+        assert item.kind == "kind_of_place"
 
     def test_a_quality_is_ranked_on_and_not_reported(self) -> None:
         """Reporting it would say Scout ignored something it searched on."""

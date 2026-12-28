@@ -118,13 +118,11 @@ def test_two_compromises_are_offered_only_when_nothing_asks_for_fewer() -> None:
     }
 
 
-def test_a_place_too_small_or_that_cannot_be_booked_for_the_stay_is_never_offered() -> None:
-    """A longer stay hides what it costs: "5 nights instead of 2", at £500 for a £200 budget."""
-    asked = Filters(min_accommodates=4, max_minimum_nights=2)
+def test_a_place_too_small_for_the_group_is_never_offered() -> None:
+    asked = Filters(min_accommodates=4)
     small = ranked(1, "min_accommodates", accommodates=2)
-    longer = ranked(3, "max_minimum_nights", minimum_nights=5)
-    assert offered(small, ranked(2), longer, asked=asked) == {2: None}
-    assert offered(small, longer, asked=asked) == {}
+    assert offered(small, ranked(2), asked=asked) == {2: None}
+    assert offered(small, asked=asked) == {}
 
 
 @pytest.mark.parametrize(
@@ -226,44 +224,45 @@ def test_a_terrible_whole_place_does_not_make_backups_of_the_rooms() -> None:
             "host_is_superhost",
             {"host_is_superhost": False},
             {"host_is_superhost": True},
-            "you could take a superhost",
+            "you could take a chance on a superhost",
         ),
         ("neighbourhood_ids", {"neighbourhood_ids": (2,)}, {}, "you would stay in Hackney instead"),
+        ("room_type_ids", {"room_type_ids": (1,)}, ROOM, "you would take a private room instead"),
+        ("room_type_ids", {"room_type_ids": (2,)}, {}, "you would take a whole place instead"),
+        # By its room type, which can differ: this one is a room in a hotel all the same.
         (
             "room_type_ids",
-            {"room_type_ids": (1,)},
-            ROOM,
-            "you would take a private room in a home instead",
-        ),
-        (
-            "room_type_ids",
-            {"room_type_ids": (2,)},
-            {},
-            "you would take a whole rental unit instead",
-        ),
-        (
-            "property_type_ids",
-            {"property_type_ids": (2,)},
-            {"property_type": "Island"},
-            "you would take an island instead",
-        ),
-        (
-            "property_type_ids",
-            {"property_type_ids": (2,)},
-            {"property_type": "Other"},
-            "you would take a whole place instead",
-        ),
-        (
-            "property_type_ids",
-            {"property_type_ids": (2,)},
-            {**ROOM, "property_type": "Other"},
+            {"room_type_ids": (3,)},
+            {**ROOM, "property_type": "Room in hotel"},
             "you would take a private room instead",
         ),
+        *(
+            ("property_type_ids", {"property_type_ids": (2,)}, {"property_type": kind}, told)
+            for kind, told in (
+                ("Entire rental unit", "you would take a whole rental unit instead"),
+                ("Private room in home", "you would take a private room in a home instead"),
+                ("Room in aparthotel", "you would take a room in an aparthotel instead"),
+                ("Island", "you would take an island instead"),
+                ("Other", "you would take another kind of place"),
+            )
+        ),
         (
-            "property_type_ids",
-            {"property_type_ids": (2,)},
-            {},
-            "you would take a whole rental unit instead",
+            "max_minimum_nights",
+            {"max_minimum_nights": 2},
+            {"minimum_nights": 5},
+            "you could stay 5 nights instead of 2",
+        ),
+        (
+            "max_minimum_nights",
+            {"max_minimum_nights": 2, "max_price": 100},
+            {"minimum_nights": 5, "price_gbp": 100.0},
+            "you could stay 5 nights instead of 2, £300 over your £200",
+        ),
+        (
+            "max_minimum_nights",
+            {"max_minimum_nights": 2, "max_price": 100},
+            {"minimum_nights": 5, "price_gbp": 40.0},
+            "you could stay 5 nights instead of 2",
         ),
         ("amenity:Elevator", {"amenities": ("Elevator",)}, {}, "you could do without a lift"),
     ],
@@ -298,10 +297,25 @@ def test_a_price_that_is_not_stated_is_one_thing_given_up_and_not_two() -> None:
     assert offered(unpriced, ranked(2), asked=asked) == {1: trade, 2: None}
 
 
-def test_a_room_for_a_boat_is_one_thing_given_up_and_not_two() -> None:
-    asked = Filters(room_type_ids=(1,), property_type_ids=(2,))
-    other = room(1, "room_type_ids", "property_type_ids")
-    trade = "If you would take a private room in a home instead"
+@pytest.mark.parametrize(
+    ("missed", "trade"),
+    [
+        (
+            ("room_type_ids", "property_type_ids"),
+            "If you would take a private room instead",
+        ),
+        (
+            ("max_price", "max_minimum_nights"),
+            "If you could stay 5 nights instead of 2, £350 over your £200",
+        ),
+    ],
+    ids=["a room for a loft", "a longer stay at a dearer place"],
+)
+def test_two_filters_that_one_compromise_breaks_are_one_thing_given_up(
+    missed: tuple[str, ...], trade: str
+) -> None:
+    asked = Filters(room_type_ids=(1,), property_type_ids=(2,), max_price=100, max_minimum_nights=2)
+    other = room(1, *missed, price_gbp=110.0, minimum_nights=5)
     assert offered(other, ranked(2), asked=asked) == {1: trade, 2: None}
 
 
@@ -349,7 +363,7 @@ def test_every_filter_a_listing_can_break_has_a_trade_in_words() -> None:
     assert set(everything.apart()) == {*names, "amenity:Crib"}
     for name in everything.apart():
         trades = offered(ranked(987_654, name, name="Sarah's loft"), asked=everything)
-        assert bool(trades) is (name not in ("min_accommodates", "max_minimum_nights")), name
+        assert bool(trades) is (name != "min_accommodates"), name
         # And no trade says which listing it is: it is printed when a run is posted.
         assert not re.search(r"Sarah|loft|987.?654", str(trades.values())), name
 

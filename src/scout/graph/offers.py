@@ -8,8 +8,8 @@ only chooses among what is offered here, and is never asked what a listing gives
 - **A backup** gives one thing up. It comes after the main picks, under a heading that names
   it: "If you could go £12 over your £90 a night". When there is no main pick and nothing
   gives up so little, those that give up the fewest things are offered, and all are named.
-- **Never offered:** a place too small for the group, one that cannot be booked for so short a
-  stay, and one that guests rate terribly while there is another.
+- **Never offered:** a place too small for the group, and one that guests rate terribly
+  while there is another.
 """
 
 from __future__ import annotations
@@ -44,12 +44,9 @@ TERRIBLE_REVIEWS: Final = 3
 #: The room type of a place the guest has to themselves, as the source data spells it.
 WHOLE_PLACE: Final = ROOM_TYPE_OF_HOME["flat_or_house"]
 
-#: The filters that a listing may not break and still be an answer.
-_NEVER_GIVEN_UP: Final = frozenset({"min_accommodates", "max_minimum_nights"})
-
 #: What a guest does without in a listing that breaks a filter which is met or not: each
 #: amenity one can hold, and the last two.
-_DOES_WITHOUT: Final[Mapping[str, str]] = {
+DOES_WITHOUT: Final[Mapping[str, str]] = {
     "Dedicated workspace": "a dedicated workspace",
     "Self check-in": "self check-in",
     "Bathtub": "a bathtub",
@@ -67,19 +64,27 @@ _DOES_WITHOUT: Final[Mapping[str, str]] = {
     "host_is_superhost": "a superhost",
 }
 
-#: For each filter on what a listing states and may be given up, the field of `Candidate` it
-#: is held against and what that is called.
+#: For each filter on what a listing states, the field of `Candidate` it is held against and
+#: what that is called. Group size is not here, because it is never given up.
 STATED: Final[Mapping[str, tuple[str, str]]] = {
     "min_price": ("price_gbp", "price"),
     "max_price": ("price_gbp", "price"),
     "min_bedrooms": ("bedrooms", "bedrooms"),
     "min_beds": ("beds", "beds"),
     "min_bathrooms": ("bathrooms", "bathrooms"),
+    "max_minimum_nights": ("minimum_nights", "nights"),
     "min_rating": ("rating", "rating"),
     "min_location_score": ("location_score", "location score"),
     "min_reviews": ("number_of_reviews", "reviews"),
     "instant_bookable": ("instant_bookable", "instant booking"),
     "host_is_superhost": ("host_is_superhost", "superhost status"),
+}
+
+
+#: A filter whose trade says what another's would, when a listing breaks both.
+_SAID_WITH: Final[Mapping[str, str]] = {
+    "property_type_ids": "room_type_ids",
+    "max_price": "max_minimum_nights",
 }
 
 
@@ -93,7 +98,7 @@ class Offer(NamedTuple):
 
 def offers(ranked: Sequence[RankedListing], asked: Filters) -> tuple[Offer, ...]:
     """Every listing that may be recommended, in rank order. See the module docstring."""
-    fit = [item for item in ranked if _NEVER_GIVEN_UP.isdisjoint(item.missed)]
+    fit = [item for item in ranked if "min_accommodates" not in item.missed]
     fit = [item for item in fit if not _rated_terribly(item.candidate)] or fit
     own_place = not names_a_kind(asked) and any(
         item.meets_request and is_whole(item.candidate) for item in fit
@@ -162,22 +167,25 @@ def _rated_terribly(listing: Candidate) -> bool:
 
 
 def _given_up(item: RankedListing, asked: Filters, *, own_place: bool) -> list[str]:
-    trades = [_trade(name, item.candidate, asked) for name in item.missed]
+    missed = [name for name in item.missed if _SAID_WITH.get(name) not in item.missed]
+    trades = [_trade(name, item.candidate, asked) for name in missed]
     if own_place and not is_whole(item.candidate):
-        room = item.candidate.room_type.lower()
-        trades.insert(0, f"you would take a {room} instead of your own place")
-    # Two filters can be one compromise: a flat for a boat is another kind of room and of
-    # property, and a price that is not listed is over any budget and under it.
-    return list(dict.fromkeys(trades))
+        trades.insert(0, f"{_another_room(item.candidate)} of your own place")
+    return list(dict.fromkeys(trades))  # A price that is not listed misses both its bounds.
 
 
-def _kind(listing: Candidate) -> str:
-    """What kind of place it is: "a whole loft", "a private room in a home"."""
-    stated = listing.property_type
-    if stated == OTHER_PROPERTY_TYPE:
-        stated = "Entire place" if is_whole(listing) else listing.room_type
-    kind = stated.lower().replace("entire ", "whole ").replace(" in ", " in a ")
-    return f"{'an' if kind[0] in 'aeiou' else 'a'} {kind}"
+def _another_room(listing: Candidate) -> str:
+    kind = "whole place" if is_whole(listing) else listing.room_type.lower()
+    return f"you would take a {kind} instead"
+
+
+def _another_property(listing: Candidate) -> str:
+    """Such as "a whole loft" and "a private room in an earthen home"."""
+    if listing.property_type == OTHER_PROPERTY_TYPE:
+        return "you would take another kind of place"
+    parts = listing.property_type.lower().replace("entire ", "whole ").split(" in ")
+    kind = " in ".join(f"{'an' if part[0] in 'aeiou' else 'a'} {part}" for part in parts)
+    return f"you would take {kind} instead"
 
 
 def _trade(name: str, listing: Candidate, asked: Filters) -> str:
@@ -186,29 +194,38 @@ def _trade(name: str, listing: Candidate, asked: Filters) -> str:
     True of the listing and of the filter, whatever words the guest used: "well reviewed"
     reaches the filters as 4.5, so that is what was looked for and not what was asked.
     """
-    thing = _DOES_WITHOUT.get(name.removeprefix("amenity:"))
-    if thing is not None:
-        # Filters can ask for a host who is not a superhost.
-        return (
-            f"you could {'take' if getattr(asked, name, True) is False else 'do without'} {thing}"
-        )
+    if thing := DOES_WITHOUT.get(name.removeprefix("amenity:")):
+        # A filter can ask for a host who is not a superhost, and nobody may have said.
+        unwanted = getattr(asked, name, True) is False
+        return f"you could {'take a chance on' if unwanted else 'do without'} {thing}"
     match name:
         case "neighbourhood_ids":
             return f"you would stay in {listing.neighbourhood} instead"
-        case "room_type_ids" | "property_type_ids":
-            return f"you would take {_kind(listing)} instead"
+        case "room_type_ids":
+            return _another_room(listing)
+        case "property_type_ids":
+            return _another_property(listing)
     field, called = STATED[name]
     has, wanted = getattr(listing, field), getattr(asked, name)
     if not has:  # Not stated, or stated to be none.
         return f"you would take a place with no {called} listed"
+    nights = asked.max_minimum_nights or 1
     match name:
         case "min_price" | "max_price":
-            nights = asked.max_minimum_nights or 1
             budget = stay_total(wanted, nights)
             apart = pounds(abs(round(has, 2) * nights - budget))
-            stay = "a night" if nights == 1 else f"for {nights} nights"
             way = "over" if name == "max_price" else "under"
+            stay = "a night" if nights == 1 else f"for {nights} nights"
             return f"you could go {apart} {way} your {pounds(budget)} {stay}"
+        case "max_minimum_nights":
+            longer = f"you could stay {count(has, 'night')} instead of {wanted}"
+            budget = stay_total(asked.max_price or 0, nights)
+            over = round(listing.price_gbp or 0, 2) * has - budget
+            return (
+                f"{longer}, {pounds(over)} over your {pounds(budget)}"
+                if over > 0 and budget
+                else longer
+            )
         case "min_rating" | "min_location_score":
             return f"a {called} of {has:.2f} would do, under the {wanted:g} I looked for"
         case _:
@@ -242,6 +259,6 @@ def stay_total(nightly: float, nights: int) -> float:
     a penny a night over the budget for the budget itself.
     """
     total = nightly * nights
-    if abs(total - round(total)) <= 0.005 * nights:
+    if abs(total - round(total)) <= 0.005 * nights + 1e-9:
         total = round(total)
     return total

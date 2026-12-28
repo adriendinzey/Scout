@@ -51,6 +51,7 @@ from scout.graph.evidence import REVIEWS_PER_LISTING, Evidence, fetch_evidence, 
 from scout.graph.limits import ANSWER_READS_S, answer_call_s, out_of_time
 from scout.graph.offers import (
     CONSIDERED,
+    DOES_WITHOUT,
     RECOMMENDED,
     WHOLE_PLACE,
     count,
@@ -170,23 +171,24 @@ def consider(
 ) -> tuple[Evidence, ...]:
     """The shortlist, with its reviews and what taking each would give up.
 
-    Without any that would be said to lack an amenity its host's own words mention, such as
-    "Tumble dryer" to a guest who asked for a dryer. The filter does not find it there, and
-    nobody can say it is missing.
+    An amenity can be in a host's own words where the filter does not find it, as "Tumble
+    dryer". Nobody can say that it is missing, so what is given up is being sure of it.
     """
     offered = shortlist(ranked, parsed.filters)
     evidence = fetch_evidence(
         (offer.listing for offer in offered), source=source, amenities=wanted_amenities(parsed)
     )
     return tuple(
-        replace(found, trade=offer.trade)
+        replace(found, trade=offer.trade and _as_sure_as_it_is(offer.trade, found, parsed.filters))
         for offer, found in zip(offered, evidence, strict=True)
-        if all(
-            name in found.missing
-            for name in parsed.filters.amenities
-            if f"amenity:{name}" in found.listing.missed
-        )
     )
+
+
+def _as_sure_as_it_is(trade: str, found: Evidence, asked: Filters) -> str:
+    for name in {*asked.amenities} & DOES_WITHOUT.keys() - {*found.missing}:
+        thing = DOES_WITHOUT[name]
+        trade = trade.replace(f"do without {thing}", f"do without being sure of {thing}")
+    return trade
 
 
 def _document_id(listing: int, review: int | None) -> str:
@@ -652,8 +654,9 @@ def opening(
     saw_all = _saw_all_that_fit(asked, attempts)
     said, so = [], ""
     if None not in trades:
-        subject = "nothing I can recommend meets" if saw_all else "what follows does not meet"
-        said.append(f"{subject} everything you asked for")
+        # Sure, because a value that is not listed breaks a filter too.
+        subject = "nothing I can recommend is" if saw_all else "what follows is not"
+        said.append(f"{subject} sure to meet everything you asked for")
         so = "here is what comes closest"
     if only_rooms:
         said.append("I have no whole place to recommend")
@@ -715,7 +718,7 @@ def nothing_found(
     """
     early = _ended_early(stop_reason)
     if _saw_all_that_fit(parsed.filters, attempts):
-        none_does = "none of the listings I can search meets everything you asked for"
+        none_does = "none of the listings I can search is sure to meet everything you asked for"
         found = _sentence([none_does, *early])
     elif attempts:
         found = _sentence(["my search found nothing to recommend", *early])
@@ -876,12 +879,13 @@ def _recommend(
     brief: Brief, number: int, reason: CheckedReason | ReasonDropped | None
 ) -> Recommendation:
     evidence = brief.considered[number - 1]
-    nights = brief.parsed.filters.max_minimum_nights
+    listing, nights = evidence.listing.candidate, brief.parsed.filters.max_minimum_nights
     kept = reason if isinstance(reason, CheckedReason) else None
     return Recommendation(
         listing=evidence.listing,
         trade=evidence.trade,
-        price=price_text(evidence.listing.candidate.price_gbp, nights),
+        # For as long as it has to be booked for.
+        price=price_text(listing.price_gbp, nights and max(nights, listing.minimum_nights)),
         listed=evidence.amenities,
         not_listed=evidence.missing,
         reason=None if kept is None else kept.text,
