@@ -1,8 +1,9 @@
 """The Answer node: up to three of the listings a run found, each with a reason it can back up.
 
 Code decides everything but the reasons. It picks which listings the model may choose
-from, writes every price, puts the listings in their final order, and holds each reason
-the model wrote against the documents it was sent::
+from and what taking each would give up (:mod:`scout.graph.offers`), writes every price and
+everything said before the first pick, puts the listings in their final order, and holds
+each reason the model wrote against the documents it was sent::
 
     ranked listings -> shortlist -> documents -> the model -> check its evidence -> Answer
 
@@ -38,8 +39,9 @@ import logging
 import re
 import time
 import unicodedata
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import cached_property
 from typing import Any, Final, TypedDict
 
 from langgraph.runtime import Runtime
@@ -48,7 +50,20 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from scout.data.parsers import OTHER_PROPERTY_TYPE
 from scout.graph.evidence import REVIEWS_PER_LISTING, Evidence, fetch_evidence, rank_candidates
 from scout.graph.limits import ANSWER_READS_S, answer_call_s, out_of_time
-from scout.graph.parse import ROOM_TYPE_OF_HOME, ParseResult
+from scout.graph.offers import (
+    CONSIDERED,
+    RECOMMENDED,
+    WHOLE_PLACE,
+    count,
+    in_order,
+    is_whole,
+    names_a_kind,
+    offers,
+    pounds,
+    shortlist,
+    stay_total,
+)
+from scout.graph.parse import ParseResult, UnsupportedKind
 from scout.graph.passages import (
     Span,
     line_ends,
@@ -68,6 +83,7 @@ from scout.graph.state import (
     ReasonDropped,
     Recommendation,
     RunContext,
+    RunStopReason,
     ScoutState,
     loosened_filters,
 )
@@ -87,28 +103,13 @@ from scout.llm.backend import (
 from scout.llm.pricing import rate_for
 from scout.retrieval.filters import Filters
 from scout.retrieval.ranking import RankedListing
-from scout.retrieval.search import Attempt, Candidate, RetrievalError
+from scout.retrieval.search import Attempt, RetrievalError
 from scout.tools.detail import ReviewExcerpt
 
 logger = logging.getLogger(__name__)
 
 #: The label this node's call is priced under.
 USAGE_LABEL: Final = "answer"
-
-#: The most listings the model may choose from. Eight with three reviews each is a few
-#: thousand tokens, which costs under a tenth of a cent.
-CONSIDERED: Final = 8
-
-#: The most it may recommend.
-RECOMMENDED: Final = 3
-
-#: Of those considered, how many are whole places that meet the request, when that many
-#: were found and the guest named no kind of place. A search by distance can fill the
-#: list with rooms, and then there would be no whole place to put first.
-WHOLE_PLACES_CONSIDERED: Final = 3
-
-#: The room type of a place the guest has to themselves, as the source data spells it.
-WHOLE_PLACE: Final = ROOM_TYPE_OF_HOME["flat_or_house"]
 
 #: Tried against thinking turned off, on the same ten runs. Without it answers came three
 #: times as fast at half the cost, and only then were evidence and a reason thrown away.
@@ -120,71 +121,6 @@ ANSWER_EFFORT: Final[Effort] = "low"
 #: 15.8 of the 16.5 seconds the call is sure to have (`scout.graph.limits`). A larger ceiling
 #: could be cut off by the clock, which also loses what the reply cost.
 ANSWER_MAX_TOKENS: Final = 3000
-
-
-# --- Which listings are considered, and which may come first -----------------------
-
-
-def shortlist(ranked: Sequence[RankedListing], asked: Filters) -> tuple[RankedListing, ...]:
-    """The listings the model may choose from: the best ranked, still in rank order.
-
-    With whole places from further down in place of the lowest-ranked rooms, when the
-    guest named no kind of place and fewer than :data:`WHOLE_PLACES_CONSIDERED` made it.
-    """
-    best, rest = list(ranked[:CONSIDERED]), ranked[CONSIDERED:]
-    if _kind_was_asked_for(asked):
-        return tuple(best)
-    missing = WHOLE_PLACES_CONSIDERED - sum(map(_is_a_whole_place_that_fits, best))
-    promoted = [listing for listing in rest if _is_a_whole_place_that_fits(listing)]
-    for listing in promoted[: max(missing, 0)]:
-        lowest = max(i for i, kept in enumerate(best) if not _is_a_whole_place_that_fits(kept))
-        del best[lowest]
-        best.append(listing)
-    return tuple(best)
-
-
-def may_come_first(considered: Sequence[RankedListing], asked: Filters) -> tuple[int, ...]:
-    """The numbers of the listings that may be recommended first. Empty when any may.
-
-    A guest who named no kind of place is offered a whole one that meets the request
-    first, if one was considered. When none was, a room may be the best there is, and so
-    may a whole place that misses something. That is left to the model, which has read
-    what each of them is.
-    """
-    if _kind_was_asked_for(asked):
-        return ()
-    whole = [n for n, item in enumerate(considered, start=1) if _is_a_whole_place_that_fits(item)]
-    return () if len(whole) == len(considered) else tuple(whole)
-
-
-def in_order(
-    picked: Sequence[int], considered: Sequence[RankedListing], asked: Filters
-) -> tuple[int, ...]:
-    """The listings to recommend, by number, best first and at most :data:`RECOMMENDED`.
-
-    ``picked`` is in the order the model put them, and that order is kept but for two
-    rules. One that misses the request follows those that meet it. And the first is one
-    that :func:`may_come_first` allows: one the model picked is moved up, or the best
-    ranked is added.
-    """
-    order = sorted(dict.fromkeys(picked), key=lambda n: not considered[n - 1].meets_request)
-    first = may_come_first(considered, asked)
-    if first and order[0] not in first:
-        best = next((number for number in picked if number in first), first[0])
-        order = [best, *(number for number in order if number != best)]
-    return tuple(order[:RECOMMENDED])
-
-
-def _kind_was_asked_for(asked: Filters) -> bool:
-    return bool(asked.room_type_ids or asked.property_type_ids)
-
-
-def _is_whole(candidate: Candidate) -> bool:
-    return candidate.room_type == WHOLE_PLACE
-
-
-def _is_a_whole_place_that_fits(listing: RankedListing) -> bool:
-    return listing.meets_request and _is_whole(listing.candidate)
 
 
 # --- What the model is sent --------------------------------------------------------
@@ -211,6 +147,7 @@ class Brief:
     query: str
     parsed: ParseResult
     attempts: tuple[Attempt, ...]
+    stop_reason: RunStopReason
     #: Every listing the run found, best first.
     found: tuple[RankedListing, ...]
     #: The shortlist with its reviews. A listing's number is its place here, from 1.
@@ -220,6 +157,13 @@ class Brief:
     def listings(self) -> tuple[RankedListing, ...]:
         """The shortlist by itself."""
         return tuple(evidence.listing for evidence in self.considered)
+
+    @cached_property
+    def trades(self) -> tuple[str | None, ...]:
+        """What each of the shortlist gives up, in the same order. ``None`` for a main pick."""
+        offered = offers(self.found, self.parsed.filters)
+        trades = {offer.listing.candidate.id: offer.trade for offer in offered}
+        return tuple(trades[listing.candidate.id] for listing in self.listings)
 
     def sources(self) -> tuple[Source, ...]:
         """Every document that is sent, in order."""
@@ -276,17 +220,17 @@ def stored_facts(evidence: Evidence) -> tuple[str, ...]:
     if listing.property_type != OTHER_PROPERTY_TYPE:
         facts.append(f"Type of property: {listing.property_type}.")
     facts.append(f"Area: {listing.neighbourhood}.")
-    facts.append(f"Sleeps {_count(listing.accommodates, 'guest')}.")
+    facts.append(f"Sleeps {count(listing.accommodates, 'guest')}.")
     if listing.bedrooms is not None:
-        shared = not _is_whole(listing) and listing.bedrooms > 1
+        shared = not is_whole(listing) and listing.bedrooms > 1
         facts.append(
-            f"{_count(listing.bedrooms, 'bedroom')} stated"
+            f"{count(listing.bedrooms, 'bedroom')} stated"
             + (", which may count the whole home and not what the guest gets." if shared else ".")
         )
     if listing.beds is not None:
-        facts.append(f"{_count(listing.beds, 'bed')}.")
+        facts.append(f"{count(listing.beds, 'bed')}.")
     if listing.bathrooms is not None:
-        facts.append(f"{_count(listing.bathrooms, 'bathroom')}.")
+        facts.append(f"{count(listing.bathrooms, 'bathroom')}.")
     if listing.host_is_superhost:
         facts.append("The host is a superhost.")
     if listing.instant_bookable:
@@ -299,19 +243,13 @@ def stored_facts(evidence: Evidence) -> tuple[str, ...]:
     return tuple(facts)
 
 
-def _count(number: float, noun: str) -> str:
-    return f"{number:g} {noun}{'' if number == 1 else 's'}"
-
-
 def build_request(brief: Brief, *, model: str) -> LlmRequest:
     """The one call an answer makes. Everything about the query is in the user turn."""
-    listings = brief.listings
-    meeting = [n for n, listing in enumerate(listings, start=1) if listing.meets_request]
+    trades = list(enumerate(brief.trades, start=1))
     question = request_message(
         brief.query,
-        listings=len(listings),
-        meeting=meeting,
-        first=may_come_first(listings, brief.parsed.filters),
+        main=[number for number, trade in trades if trade is None],
+        backups=[number for number, trade in trades if trade is not None],
     )
     documents = [
         document(source.id, source.text, written=source.review.date if source.review else None)
@@ -631,35 +569,39 @@ def price_text(price: float | None, nights: int | None) -> str:
     if price is None:
         return "no price published"
     if nights is None:
-        return f"{_pounds(price)} a night"
-    nightly = f" ({_pounds(price)} a night)" if nights > 1 else ""
-    return f"{_pounds(round(price, 2) * nights)} for {_count(nights, 'night')}{nightly}, estimated"
+        return f"{pounds(price)} a night"
+    nightly = f" ({pounds(price)} a night)" if nights > 1 else ""
+    return f"{pounds(round(price, 2) * nights)} for {count(nights, 'night')}{nightly}, estimated"
 
 
-def budget_text(asked: Filters, attempts: Iterable[Attempt]) -> str | None:
+def budget_text(parsed: ParseResult, attempts: Iterable[Attempt]) -> str | None:
     """How the budget was read, or ``None`` when the request set no price.
 
     Parse keeps a nightly figure and not whether the guest gave a total, so this says
     only what is true either way. "Searched" holds only if some search covered all of it
-    and none went outside.
+    and none went outside. A price in another currency was used as it stood.
     """
+    asked = parsed.filters
     if asked.max_price is None and asked.min_price is None:
         return None
     nights = asked.max_minimum_nights
     if asked.max_price is None:
-        spent = f"from {_pounds(asked.min_price or 0)} a night"
+        spent = f"from {pounds(asked.min_price or 0)} a night"
     elif asked.min_price:
-        spent = f"from {_pounds(asked.min_price)} to {_pounds(asked.max_price)} a night"
+        spent = f"from {pounds(asked.min_price)} to {pounds(asked.max_price)} a night"
     else:
-        spent = f"up to {_pounds(asked.max_price)} a night"
+        spent = f"up to {pounds(asked.max_price)} a night"
     if asked.max_price is not None and nights is not None and nights > 1:
-        total = _pounds(_total_of_a_rounded_price(asked.max_price, nights))
+        total = pounds(stay_total(asked.max_price, nights))
         spent += f", which is {'at most ' if asked.min_price else ''}{total} for {nights} nights"
+    if any(item.kind == "currency" for item in parsed.unsupported_constraints):
+        return f"I read your budget as pounds without converting it: {spent}."
     searched = [attempt.filters for attempt in attempts]
-    if any({"min_price", "max_price"} & {*loosened_filters(asked, used)} for used in searched):
-        return f"I read your budget as {spent}. Some searches went outside it."
     bounds = (asked.min_price, asked.max_price)
-    if any((used.min_price, used.max_price) == bounds for used in searched):
+    outside = any(
+        {"min_price", "max_price"} & {*loosened_filters(asked, used)} for used in searched
+    )
+    if not outside and any((used.min_price, used.max_price) == bounds for used in searched):
         return f"I searched {spent}."
     return f"I read your budget as {spent}."
 
@@ -667,78 +609,128 @@ def budget_text(asked: Filters, attempts: Iterable[Attempt]) -> str | None:
 def budget_figures(asked: Filters) -> set[float]:
     """Every amount the request's budget comes to: a night, and for the stay."""
     nightly = [price for price in (asked.min_price, asked.max_price) if price]
-    stays = [_total_of_a_rounded_price(price, asked.max_minimum_nights or 1) for price in nightly]
+    stays = [stay_total(price, asked.max_minimum_nights or 1) for price in nightly]
     return {round(amount, 2) for amount in (*nightly, *stays)}
 
 
-def _total_of_a_rounded_price(nightly: float, nights: int) -> float:
-    """The nights' total, as the whole pounds it was divided from when it nearly is one.
+#: The most sentences before the first pick.
+MOST_SAID_FIRST: Final = 3
 
-    "£500 for 3 nights" reaches the filters as 166.67, which three times over is £500.01.
+
+def opening(
+    brief: Brief,
+    picked: Sequence[int],
+    *,
+    no_reasons: NoReasons | None = None,
+    cut_short: bool = False,
+) -> tuple[str, ...]:
+    """What is said before the first of the listings ``picked``, by number.
+
+    At most :data:`MOST_SAID_FIRST` sentences, each only when it could change what the
+    guest books. The first three always fit, and among them is everything that makes this
+    less than a complete answer. The trace has the rest.
     """
-    total = nightly * nights
-    if abs(total - round(total)) <= 0.01 * nights:
-        total = round(total)
-    return total
+    asked, attempts = brief.parsed.filters, brief.attempts
+    trades = [brief.trades[number - 1] for number in picked]
+    only_rooms = not names_a_kind(asked) and not any(is_whole(x.candidate) for x in brief.listings)
+    # Three that meet everything leave nothing to add about what else there might be.
+    enough = len(picked) == RECOMMENDED and not any(trades) and not only_rooms
+
+    said, so = [], ""
+    if None not in trades:
+        # When something here meets every filter, it is a room beside a whole place.
+        what = "no whole place" if any(x.meets_request for x in brief.listings) else "nothing"
+        said.append(f"{what} I can recommend meets everything you asked for")
+        so = "here is what comes close"
+    elif only_rooms:
+        said.append("I have no whole place to recommend")
+    incomplete = _ended_early(brief.stop_reason)
+    if not incomplete and not enough and _more_may_match(asked, attempts):
+        incomplete.append("I looked at only the closest matches")
+    if no_reasons is not None:
+        incomplete.append("I could not weigh the reviews")
+    elif cut_short:
+        incomplete.append("my answer was cut short")
+    if incomplete:
+        so = "there may be better ones"
+    sentences = (
+        budget_text(brief.parsed, attempts),
+        _sentence([*said, *incomplete], so),
+        unchecked_text(brief.parsed, reasons=no_reasons is None),
+        None if enough else unrated_text(attempts),
+    )
+    return tuple(text for text in sentences if text)[:MOST_SAID_FIRST]
 
 
-def _pounds(amount: float) -> str:
-    """Pence only when there are any, so that no price is rounded into the budget."""
-    pence = round(amount, 2)
-    return f"£{pence:,.0f}" if pence == int(pence) else f"£{pence:,.2f}"
+def unchecked_text(parsed: ParseResult, *, reasons: bool = True) -> str | None:
+    """The asks nothing here can settle, in the guest's own words, in one sentence.
 
-
-def found_text(
-    found: Sequence[RankedListing], recommended: Iterable[RankedListing], asked: Filters
-) -> str:
-    """How many listings were found, and how many are rooms when that may surprise.
-
-    A request that names no kind of place is met by a room in somebody's home. A guest
-    who meant a whole place has to be told when rooms are most of what there was, so it
-    is said whenever one of them is recommended.
+    A quality is ranked by. An amenity with no filter is looked for in the reviews and in
+    what a listing lists, and a reason says what was found, when there are ``reasons``. A
+    currency is told with the budget, if one was read.
     """
-    count = f"I found {_count(len(found), 'listing')}"
-    if _kind_was_asked_for(asked) or all(_is_whole(listing.candidate) for listing in recommended):
-        return f"{count}."
-    rooms = sum(not _is_whole(listing.candidate) for listing in found)
-    if len(found) == 1:
-        return f"{count}, a room and not a whole place."
-    how_many = "all" if rooms == len(found) else f"{rooms}"
-    of_them = "a room and not a whole place" if rooms == 1 else "rooms and not whole places"
-    return f"{count}, {how_many} of them {of_them}."
+    settled: set[UnsupportedKind] = {"quality"}
+    if reasons:
+        settled.add("amenity")
+    if parsed.filters.max_price is not None or parsed.filters.min_price is not None:
+        settled.add("currency")
+    asks = dict.fromkeys(
+        f"\u201c{item.constraint.strip(' .,;')}\u201d"
+        for item in parsed.unsupported_constraints
+        if item.kind not in settled
+    )
+    return f"I can't check {' or '.join(asks)}." if asks else None
 
 
-def meeting_text(found: Sequence[RankedListing]) -> str | None:
-    """How many of those found meet every filter in the request, unless all of them do.
-
-    The model may pass over one that does, and a guest shown only the others has to be
-    told that it was there.
-    """
-    meeting = sum(listing.meets_request for listing in found)
-    if meeting == len(found):
-        return None
-    if not meeting:
-        return "None meets every filter in your request."
-    return f"{meeting} {'meets' if meeting == 1 else 'meet'} every filter in your request."
+def unrated_text(attempts: Sequence[Attempt]) -> str | None:
+    """That places with no rating were left out, when every search did."""
+    ratings = {"rating", "location_score"}
+    if attempts and all(ratings & {*attempt.null_excluding_columns} for attempt in attempts):
+        return "New places with no rating yet are left out."
+    return None
 
 
-def nothing_found(parsed: ParseResult, attempts: Sequence[Attempt]) -> Answer:
+def nothing_found(
+    parsed: ParseResult, attempts: Sequence[Attempt], stop_reason: RunStopReason
+) -> Answer:
     """The answer when there is nothing to recommend, saying no more than is known.
 
     Only a search on the request's own filters that checked every listing shows that none
     meets them. Any other says that a search found nothing, which is not the same.
     """
+    early = _ended_early(stop_reason)
     if any(attempt.filters == parsed.filters and _found_none(attempt) for attempt in attempts):
-        found = (
-            "I checked every listing I can search, and none meets all the filters I took "
-            "from your request."
-        )
+        none_does = "none of the listings I can search meets everything you asked for"
+        found = _sentence([none_does, *early])
     elif attempts:
-        found = "My search found nothing."
+        found = _sentence(["my search found nothing", *early])
     else:
-        found = "No search was finished, so I have nothing to recommend."
-    budget = budget_text(parsed.filters, attempts) if attempts else None
-    return Answer(opening=(found, *([budget] if budget else [])), recommendations=())
+        found = _sentence([*early, "no search was finished"], "I have nothing to recommend")
+    budget = budget_text(parsed, attempts) if attempts else None
+    said = (found, budget, unrated_text(attempts))
+    return Answer(opening=tuple(text for text in said if text), recommendations=())
+
+
+def _ended_early(stop_reason: RunStopReason) -> list[str]:
+    if stop_reason == "finished":
+        return []
+    return ["I ran out of time" if stop_reason == "timeout" else "I had to stop searching early"]
+
+
+def _more_may_match(asked: Filters, attempts: Sequence[Attempt]) -> bool:
+    """Whether a search as strict as the request filled its limit, and none found them all."""
+    strict = [attempt for attempt in attempts if not loosened_filters(asked, attempt.filters)]
+    found_all = any(attempt.found_all and attempt.filters == asked for attempt in strict)
+    return not found_all and any(attempt.rows >= attempt.limit for attempt in strict)
+
+
+def _sentence(clauses: Sequence[str], so: str = "") -> str | None:
+    """``clauses`` as one sentence, with what follows from them. ``None`` for no clauses."""
+    if not clauses:
+        return None
+    *most, last = clauses
+    text = f"{', '.join(most)}, and {last}" if most else last
+    return f"{text[0].upper()}{text[1:]}{f', so {so}' if so else ''}."
 
 
 def _found_none(attempt: Attempt) -> bool:
@@ -756,17 +748,7 @@ def answer_from(brief: Brief, came_back: LlmResponse | LlmError) -> Answer:
     """
     why = why_no_reasons(came_back) if isinstance(came_back, LlmError) else "unreadable"
     reply = read_reply(came_back)
-    if reply is None:
-        return answer_without_reasons(brief, why)
-    answer = _checked(brief, reply, otherwise=why)
-    if why != "cut_short" or answer.no_reasons is not None:
-        return answer
-    lost_some = "third" not in reply.model_fields_set
-    if lost_some and not any(item.reason for item in answer.recommendations):
-        # One listing with nothing said for it is worse than the best three.
-        whole = answer_without_reasons(brief, why)
-        return replace(whole, dropped=answer.dropped, evidence_dropped=answer.evidence_dropped)
-    return replace(answer, cut_short=lost_some)
+    return answer_without_reasons(brief, why) if reply is None else _checked(brief, reply, why)
 
 
 def read_reply(came_back: LlmResponse | LlmError) -> Reply | None:
@@ -802,11 +784,12 @@ def _finished_part(text: str) -> Reply | None:
         return None
 
 
-def _checked(brief: Brief, reply: Reply, *, otherwise: NoReasons) -> Answer:
+def _checked(brief: Brief, reply: Reply, otherwise: NoReasons) -> Answer:
     """The answer from a reply, each reason held to its evidence.
 
     ``otherwise`` is why there are no reasons when it recommends nothing that was sent.
     """
+    lost_some = otherwise == "cut_short" and "third" not in reply.model_fields_set
     sources = brief.sources()
     checked: dict[int, CheckedReason | ReasonDropped] = {}
     dropped: list[ReasonDropped] = []
@@ -830,12 +813,13 @@ def _checked(brief: Brief, reply: Reply, *, otherwise: NoReasons) -> Answer:
             dropped.append(reason)
     if not checked:
         return answer_without_reasons(brief, otherwise)
-    order = in_order(tuple(checked), brief.listings, brief.parsed.filters)
-    return replace(
-        _answer(brief, {number: checked.get(number) for number in order}),
-        dropped=tuple(dropped),
-        evidence_dropped=tuple(evidence_dropped),
-    )
+    if lost_some and not any(isinstance(reason, CheckedReason) for reason in checked.values()):
+        # One listing with nothing said for it is worse than the best three.
+        answer = answer_without_reasons(brief, otherwise)
+    else:
+        order = in_order(tuple(checked), brief.trades)
+        answer = _answer(brief, {n: checked.get(n) for n in order}, cut_short=lost_some)
+    return replace(answer, dropped=tuple(dropped), evidence_dropped=tuple(evidence_dropped))
 
 
 def why_no_reasons(failure: LlmError) -> NoReasons:
@@ -851,44 +835,38 @@ def why_no_reasons(failure: LlmError) -> NoReasons:
 
 def answer_without_reasons(brief: Brief, why: NoReasons) -> Answer:
     """The same listings and facts with no reasons: the best ranked, in rank order."""
-    everything = range(1, len(brief.considered) + 1)
-    order = in_order(everything, brief.listings, brief.parsed.filters)
+    order = in_order(range(1, len(brief.considered) + 1), brief.trades)
     return _answer(brief, dict.fromkeys(order), no_reasons=why)
 
 
 def _answer(
     brief: Brief,
-    reasons: dict[int, CheckedReason | ReasonDropped | None],
+    reasons: Mapping[int, CheckedReason | ReasonDropped | None],
     *,
     no_reasons: NoReasons | None = None,
+    cut_short: bool = False,
 ) -> Answer:
-    asked = brief.parsed.filters
-    budget = budget_text(asked, brief.attempts)
-    meeting = meeting_text(brief.found)
-    recommended = [brief.listings[number - 1] for number in reasons]
     return Answer(
-        opening=(
-            *([budget] if budget else []),
-            found_text(brief.found, recommended, asked),
-            *([meeting] if meeting else []),
-        ),
+        opening=opening(brief, tuple(reasons), no_reasons=no_reasons, cut_short=cut_short),
         recommendations=tuple(
-            _recommend(brief.considered[number - 1], reason, asked)
-            for number, reason in reasons.items()
+            _recommend(brief, number, reason) for number, reason in reasons.items()
         ),
         no_reasons=no_reasons,
+        cut_short=cut_short,
     )
 
 
 def _recommend(
-    evidence: Evidence,
-    reason: CheckedReason | ReasonDropped | None,
-    asked: Filters,
+    brief: Brief, number: int, reason: CheckedReason | ReasonDropped | None
 ) -> Recommendation:
+    evidence = brief.considered[number - 1]
+    listing, nights = evidence.listing.candidate, brief.parsed.filters.max_minimum_nights
     kept = reason if isinstance(reason, CheckedReason) else None
     return Recommendation(
         listing=evidence.listing,
-        price=price_text(evidence.listing.candidate.price_gbp, asked.max_minimum_nights),
+        trade=brief.trades[number - 1],
+        # For as long as it has to be booked for, when that is longer than was asked.
+        price=price_text(listing.price_gbp, nights and max(nights, listing.minimum_nights)),
         listed=evidence.amenities,
         not_listed=evidence.missing,
         reason=None if kept is None else kept.text,
@@ -922,9 +900,11 @@ def answer_node(state: ScoutState, runtime: Runtime[RunContext]) -> AnswerUpdate
     context = runtime.context
     left_s = context.answer_clock()
     parsed, attempts = state["parsed"], tuple(state.get("attempts", ()))
+    # Written by now in both modes. If not, the search reads as cut short, never as complete.
+    stopped = state["stop_reason"] or "error"
     if not state["candidates"]:
         times = AnswerTimes(rank_ms=0.0, reviews_ms=0.0, write_ms=None)
-        return {"answer": nothing_found(parsed, attempts), "answer_times": times}
+        return {"answer": nothing_found(parsed, attempts, stopped), "answer_times": times}
 
     started = began = time.perf_counter()
 
@@ -946,9 +926,10 @@ def answer_node(state: ScoutState, runtime: Runtime[RunContext]) -> AnswerUpdate
         )
     reviews_ms = _elapsed_ms(started)
 
-    brief = Brief(
-        query=state["query"], parsed=parsed, attempts=attempts, found=found, considered=considered
-    )
+    brief = Brief(state["query"], parsed, attempts, stopped, found, considered)
+    if not considered:  # All of them too small for the group.
+        times = AnswerTimes(rank_ms, reviews_ms, write_ms=None)
+        return {"answer": nothing_found(parsed, attempts, stopped), "answer_times": times}
     started = time.perf_counter()
     came_back = _ask_the_model(brief, context, left_s)
     if isinstance(came_back, LlmResponse | LlmError):

@@ -35,7 +35,8 @@ from typing import Any, Final, Literal
 
 from scout import __version__
 from scout.config import SearchMode
-from scout.graph.parse import ROOM_TYPE_OF_HOME, Grounding
+from scout.graph.offers import STATED, is_whole
+from scout.graph.parse import Grounding
 from scout.graph.state import (
     Answer,
     AnswerTimes,
@@ -208,6 +209,10 @@ def render_trace(
     lines += ["", *_render_steps(run, names, redact=redact), ""]
     lines += _labelled("Stopped:", f"{_why_it_stopped(run)} ({run.stop_reason})")
     lines += _render_searches(run, names, redact=redact)
+    if run.answer.no_reasons is not None:
+        lines += _labelled("No reasons:", _NO_REASONS[run.answer.no_reasons])
+    elif run.answer.cut_short:
+        lines += _labelled("Reasons:", "the model's reply was cut short, so there may be fewer")
     if run.explanation is not None:
         label = "Agent says:" if run.mode == "agent" else "In short:"
         lines += _labelled(label, REDACTED_EXPLANATION if redact else run.explanation)
@@ -259,7 +264,7 @@ def _constrained(filters: Filters, names: LookupNames, *, redact: bool) -> dict[
 
 # --- The answer ----------------------------------------------------------------
 
-#: Why there are no reasons, as "... because" is followed.
+#: Why the answer has no reasons, for the trace. The answer only says what it means.
 _NO_REASONS: Final[Mapping[NoReasons, str]] = {
     "cost_ceiling": "the query had reached the most it may cost",
     "no_time": "too little of the query's time was left",
@@ -279,16 +284,12 @@ def render_answer(answer: Answer, *, redact: bool = False) -> str:
     ``redact`` leaves out listings' names, the reasons and guests' words, for the same
     reason :func:`render_trace` does. What is left is what code wrote and the stored facts.
     """
-    said = [*answer.opening]
-    if answer.no_reasons is not None:
-        said.append(
-            f"I could not write reasons for these, because {_NO_REASONS[answer.no_reasons]}. "
-            f"They were picked by rule, without weighing the reviews."
-        )
-    elif answer.cut_short:
-        said.append("The model's reply was cut short, so others may be worth offering too.")
-    lines = _labelled("Answer:", " ".join(said))
+    lines = _labelled("Answer:", " ".join(answer.opening))
+    under = None
     for number, item in enumerate(answer.recommendations, start=1):
+        if item.trade is not None and item.trade != under:
+            lines += ["", *textwrap.wrap(f"{item.trade}:", WIDTH, break_on_hyphens=False)]
+        under = item.trade
         lines += ["", *_render_recommendation(number, item, answer, redact=redact)]
     return "\n".join(_printable(line) for line in lines)
 
@@ -310,16 +311,13 @@ def _render_recommendation(
     ]
     if has:
         lines += _indented(f"Amenities: {'; '.join(has)}.")
-    if not item.listing.meets_request:
-        lines += _indented("It does not meet every filter in your request.")
     if item.reason is not None:
         lines += _indented(REDACTED_REASON if redact else item.reason)
     elif item.dropped is not None:
         lines += _indented("No reason: the one written did not pass the checks.")
     elif answer.no_reasons is None:
         lines += _indented(
-            "No reason was written. It is first because it is a whole place that meets every "
-            "filter in your request."
+            "No reason was written. It is first because it meets every filter in your request."
         )
     if item.quotes and redact:
         lines += _indented(REDACTED_QUOTE)
@@ -339,7 +337,7 @@ def _about(listing: Candidate) -> list[str]:
     A minimum stay is always given above one night, because a trip shorter than it
     cannot be booked, and what kind of place it is comes first.
     """
-    whole = listing.room_type == ROOM_TYPE_OF_HOME["flat_or_house"]
+    whole = is_whole(listing)
     about = [
         "whole place" if whole else f"{listing.room_type.lower()}, not the whole place",
         listing.neighbourhood,
@@ -390,16 +388,7 @@ _REFUSED: Final[Mapping[ToolErrorCode, str]] = {
 
 
 #: What a listing may not state, by its column, as "their ..." reads.
-_UNSTATED: Final[Mapping[str, str]] = {
-    "price_gbp": "price",
-    "bedrooms": "bedrooms",
-    "beds": "beds",
-    "bathrooms": "bathrooms",
-    "rating": "rating",
-    "location_score": "location score",
-    "instant_bookable": "instant booking",
-    "host_is_superhost": "superhost status",
-}
+_UNSTATED: Final[Mapping[str, str]] = dict(STATED.values())
 
 
 def _render_steps(run: RunResult, names: LookupNames, *, redact: bool) -> list[str]:
@@ -1024,7 +1013,7 @@ def run_to_json(run: RunResult, names: LookupNames) -> dict[str, Any]:
             "semantic_query": parsed.semantic_query,
             "suggested_amenities": list(parsed.suggested_amenities),
             "unsupported_constraints": [
-                {"constraint": item.constraint, "reason": item.reason}
+                {"constraint": item.constraint, "reason": item.reason, "kind": item.kind}
                 for item in parsed.unsupported_constraints
             ],
             "ungrounded": [
@@ -1148,6 +1137,7 @@ def _answer_to_json(run: RunResult) -> dict[str, Any]:
             {
                 "candidate": places[item.listing.candidate.id],
                 "meets_request": item.listing.meets_request,
+                "trade": item.trade,
                 "price": item.price,
                 "amenities_listed": list(item.listed),
                 "amenities_not_listed": list(item.not_listed),
@@ -1265,7 +1255,7 @@ POSTABLE: Final[Mapping[str, Spec]] = {
         "filters": _FILTERS,
         "semantic_query": SCALAR,
         "suggested_amenities": SCALARS,
-        "unsupported_constraints": Each({"constraint": SCALAR, "reason": SCALAR}),
+        "unsupported_constraints": Each({"constraint": SCALAR, "reason": SCALAR, "kind": SCALAR}),
         "ungrounded": Each({"field": SCALAR, "value": SCALAR}),
         "responses": Each({"raw_output": SCALAR, "error": SCALAR}),
         "latency_ms": SCALAR,
@@ -1363,9 +1353,10 @@ POSTABLE: Final[Mapping[str, Spec]] = {
     # out: the agent writes it after reading listing titles. The fixed path's is
     # written by code, and goes with it, so that one rule covers both modes.
     "unmet_filters": SCALARS,
-    # What code wrote: which candidate by its place in the list, its price as already
-    # given with the candidate, amenities and stored facts by our names for them,
-    # and the kinds of anything thrown away. Not a reason, which the model writes
+    # What code wrote: the opening, which can quote the guest's own request and no more,
+    # which candidate by its place in the list, what taking it gives up and its price, both
+    # from what is already given with the candidate, amenities and stored facts by our names
+    # for them, and the kinds of anything thrown away. Not a reason, which the model writes
     # after reading reviews, and not a guest's words or the date they were written.
     "answer": {
         "opening": SCALARS,
@@ -1373,6 +1364,7 @@ POSTABLE: Final[Mapping[str, Spec]] = {
             {
                 "candidate": SCALAR,
                 "meets_request": SCALAR,
+                "trade": SCALAR,
                 "price": SCALAR,
                 "amenities_listed": SCALARS,
                 "amenities_not_listed": SCALARS,

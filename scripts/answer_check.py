@@ -55,14 +55,14 @@ from scout.graph.answer import (
     build_request,
     check_evidence,
     read_reply,
-    shortlist,
     wanted_amenities,
 )
 from scout.graph.build import open_services
 from scout.graph.evidence import fetch_evidence, rank_candidates
 from scout.graph.limits import ANSWER_READS_S, answer_call_s
+from scout.graph.offers import shortlist
 from scout.graph.parse import Grounding, ParseResult, UnsupportedConstraint
-from scout.graph.state import Services, gather_candidates
+from scout.graph.state import RunStopReason, Services, gather_candidates
 from scout.graph.trace import SCHEMA_VERSION, render_answer
 from scout.llm.anthropic_backend import DEFAULT_TIMEOUT_S, AnthropicBackend, to_create_params
 from scout.llm.backend import (
@@ -114,6 +114,7 @@ class Ask:
     query: str
     parsed: ParseResult
     searches: tuple[tuple[Filters, str, int], ...]
+    stop_reason: RunStopReason
 
 
 def grounded(named: NamedFilters, grounding: Grounding, where: str) -> Filters:
@@ -141,6 +142,9 @@ def from_saved_run(path: Path, grounding: Grounding) -> Ask:
         return grounded(NamedFilters.model_validate(named), grounding, str(path))
 
     parse = run["parse"]
+    # A run saved before each ask was kept with its kind has it in the model's own answer.
+    written = json.loads(parse["responses"][-1]["raw_output"])["unsupported_constraints"]
+    kinds = {item["constraint"]: item.get("kind", "other") for item in written}
     return Ask(
         name=f"run-{path.parent.name}-{path.stem}",
         query=run["query"],
@@ -148,7 +152,8 @@ def from_saved_run(path: Path, grounding: Grounding) -> Ask:
             filters=filters_of(parse["filters"]),
             semantic_query=parse["semantic_query"],
             unsupported_constraints=tuple(
-                UnsupportedConstraint(**item) for item in parse["unsupported_constraints"]
+                UnsupportedConstraint(**{"kind": kinds.get(item["constraint"], "other"), **item})
+                for item in parse["unsupported_constraints"]
             ),
             ungrounded=(),
             suggested_amenities=tuple(parse["suggested_amenities"]),
@@ -157,6 +162,7 @@ def from_saved_run(path: Path, grounding: Grounding) -> Ask:
             (filters_of(attempt["filters"]), attempt["semantic_query"], attempt["limit"])
             for attempt in run["attempts"]
         ),
+        stop_reason=run["stop_reason"],
     )
 
 
@@ -169,6 +175,7 @@ def brief_for(ask: Ask, services: Services) -> Brief:
         query=ask.query,
         parsed=ask.parsed,
         attempts=tuple(search.attempt for search in searches),
+        stop_reason=ask.stop_reason,
         found=found,
         considered=fetch_evidence(
             shortlist(found, ask.parsed.filters),

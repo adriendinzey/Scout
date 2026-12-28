@@ -206,9 +206,9 @@ class Measurement:
 
     #: Cosine distance to the request's own words.
     distance: float
-    #: Whether the listing satisfies every filter it was measured against. What
-    #: a request asked for that no filter expresses is not covered.
-    meets_request: bool
+    #: The filters it breaks, by the names `Filters.apart` gives them. What a request
+    #: asked for that no filter expresses is not covered.
+    missed: tuple[str, ...]
 
 
 def merge_candidates(branches: Iterable[Iterable[Candidate]], limit: int) -> tuple[Candidate, ...]:
@@ -694,8 +694,8 @@ class Retriever:
         A distance only compares with another to the same text, and an agent
         words each of its searches differently. This gives listings gathered by
         several searches one yardstick: the exact distance to `semantic_query`,
-        and whether the listing satisfies `filters`, which a listing found by a
-        loosened search may not.
+        and which of `filters` the listing breaks, as one found by a loosened
+        search may.
 
         Every id comes back, or the call raises. No ids is no measurements,
         without touching the encoder or the database.
@@ -723,9 +723,12 @@ class Retriever:
             raise RetrievalError(
                 f"could not measure {len(wanted)} listing(s) against {semantic_query!r}: {exc}"
             ) from exc
+        names = tuple(filters.apart())
         measured = {
-            int(listing_id): Measurement(distance=distance, meets_request=meets_request)
-            for listing_id, distance, meets_request in rows
+            int(listing_id): Measurement(
+                distance, tuple(name for name, met in zip(names, each, strict=True) if not met)
+            )
+            for listing_id, distance, each in rows
         }
         gone = [listing_id for listing_id in wanted if listing_id not in measured]
         if gone:

@@ -136,6 +136,10 @@ class ParseError(Exception):
 # --- The vocabulary --------------------------------------------------------
 
 
+#: The sorts of ask the model can call unsupported, in the prompt's order. "quality"
+#: changes what Parse reports, and the others what an answer says it could not check.
+UnsupportedKind = Literal["dates", "named_place", "amenity", "currency", "quality", "other"]
+
 #: What the answer says about a name the vocabulary does not contain, by the
 #: response field it was written into. Which fields hold names, and how they
 #: become ids, is `scout.retrieval.vocabulary`'s: the agent's tools resolve
@@ -145,6 +149,10 @@ _UNGROUNDED_REASONS: Final[Mapping[str, str]] = {
     "room_types": "not a room type Scout knows",
     "property_types": "not a property type Scout knows",
     "amenities": "Scout has no filter for this amenity",
+}
+_UNGROUNDED_KINDS: Final[Mapping[str, UnsupportedKind]] = {
+    "neighbourhoods": "named_place",
+    "amenities": "amenity",
 }
 
 
@@ -281,12 +289,7 @@ class UnsupportedConstraint(BaseModel):
 
     constraint: str
     reason: str
-
-
-#: The sorts of ask the model can call unsupported, in the prompt's order. Only
-#: "quality" changes what Parse does. The rest are there so that a quality is
-#: picked over real alternatives rather than offered as the only label.
-UnsupportedKind = Literal["dates", "named_place", "amenity", "currency", "quality", "other"]
+    kind: UnsupportedKind = "other"
 
 
 class ReportedConstraint(BaseModel):
@@ -529,7 +532,11 @@ def ground(body: Mapping[str, Any], grounding: Grounding) -> ParseResult:
     reported = unmet_asks(output)
 
     moved = tuple(
-        UnsupportedConstraint(constraint=item.value, reason=_UNGROUNDED_REASONS[item.field])
+        UnsupportedConstraint(
+            constraint=item.value,
+            reason=_UNGROUNDED_REASONS[item.field],
+            kind=_UNGROUNDED_KINDS.get(item.field, "other"),
+        )
         for item in ungrounded
         if not _already_reported(item.value, reported)
     )
@@ -605,7 +612,7 @@ def unmet_asks(output: ParseOutput) -> tuple[UnsupportedConstraint, ...]:
         if item.kind == "quality" and covered and not _holds_a_name(item.constraint):
             logger.info("parse reported a quality the search covers: %r", item.constraint)
             continue
-        unmet.append(UnsupportedConstraint(constraint=item.constraint, reason=item.reason))
+        unmet.append(UnsupportedConstraint(**item.model_dump()))
     return tuple(unmet)
 
 

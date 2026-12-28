@@ -245,6 +245,9 @@ class Recommendation:
     """One listing the answer puts forward, and why."""
 
     listing: RankedListing
+    #: What the guest gives up by taking it, as the start of a sentence: "If you could go
+    #: £12 over your £90 a night". Written by code. ``None`` for a main pick.
+    trade: str | None
     #: What it costs, in the terms the guest asked in. Written by code.
     price: str
     #: What the listing lists of the amenities the request asked for or hinted at, by our
@@ -271,10 +274,11 @@ class Answer:
     (`docs/DATA.md` § 4).
     """
 
-    #: Whole sentences from the record: how the budget was read, what kind of places
-    #: were found, or that nothing was.
+    #: At most three sentences from the record, each only when it could change what the
+    #: guest books: how the budget was read, that nothing meets the request or the search
+    #: was cut short, what could not be checked. Empty when there is nothing to add.
     opening: tuple[str, ...]
-    #: Best first. Empty when nothing was found.
+    #: Main picks and then backups, each best first. Empty when nothing was found.
     recommendations: tuple[Recommendation, ...]
     #: Set when code wrote the whole answer although there were listings.
     no_reasons: NoReasons | None = None

@@ -642,23 +642,24 @@ def measure_query(
     """Compose the read that measures known listings against one request.
 
     One row per listing: its id, its cosine distance to `query_embedding`, and
-    whether it satisfies `filters`. The predicate is `where_clause`'s, so a
-    bound rounds and an amenity resolves exactly as they do in a search. It is
-    selected rather than filtered on, and a NULL -- a price ceiling against a
-    listing with no price -- comes back false, as it does in a `WHERE`.
+    whether it satisfies each of `filters.apart()`, in that order. The predicates
+    are `where_clause`'s, so a bound rounds and an amenity resolves exactly as they
+    do in a search. They are selected rather than filtered on, and a NULL -- a price
+    ceiling against a listing with no price -- comes back false, as it does in a `WHERE`.
 
     A lookup by primary key, not a ranked scan: the distance is exact, and the
     number of rows is not capped by `ef_search`. A listing with no embedding is
     left out, because it has no distance.
     """
-    where = where_clause(filters, indexed_amenities=indexed_amenities)
-    satisfied = (
-        sql.SQL("true")
-        if where.clause is None
-        else sql.SQL("COALESCE({clause}, false)").format(clause=where.clause)
+    each = [
+        where_clause(alone, indexed_amenities=indexed_amenities)
+        for alone in filters.apart().values()
+    ]
+    satisfied = sql.SQL(", ").join(
+        sql.SQL("COALESCE({clause}, false)").format(clause=where.clause) for where in each
     )
     statement = sql.SQL(
-        "SELECT {id}, {distance}, {satisfied} FROM {table} "
+        "SELECT {id}, {distance}, ARRAY[{satisfied}]::boolean[] FROM {table} "
         "WHERE {id} = ANY({ids}) AND {embedding} IS NOT NULL"
     ).format(
         id=sql.Identifier("id"),
@@ -668,4 +669,5 @@ def measure_query(
         ids=sql.Placeholder(),
         embedding=_EMBEDDING,
     )
-    return statement, (list(query_embedding), *where.params, list(listing_ids))
+    params = (param for where in each for param in where.params)
+    return statement, (list(query_embedding), *params, list(listing_ids))

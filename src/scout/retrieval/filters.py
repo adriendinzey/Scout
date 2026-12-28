@@ -146,6 +146,23 @@ class Filters(BaseModel):
             )
         return self
 
+    def apart(self) -> dict[str, Filters]:
+        """Everything asked for, each as a filter set of its own, by name.
+
+        Each amenity is one, because a listing must have them all, and is named as
+        `scout.graph.relaxation` names it: ``amenity:Crib``. The rest go by their field.
+        """
+        fields = (name for name in type(self).model_fields if name != "amenities")
+        alone = {name: getattr(self, name) for name in fields}
+        return {
+            **{
+                name: Filters(**{name: value})
+                for name, value in alone.items()
+                if value not in (None, ())
+            },
+            **{f"amenity:{name}": Filters(amenities=(name,)) for name in self.amenities},
+        }
+
     def is_empty(self) -> bool:
         """True when nothing is constrained -- a search across the whole corpus."""
         return self == Filters()
