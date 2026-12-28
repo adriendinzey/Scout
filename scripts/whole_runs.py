@@ -9,7 +9,7 @@ the `embed` extra (`uv sync --extra embed`).
 
 `--requests` takes another file. Once a batch has been read and something changed because of
 it, its requests can show that the change works and not that answers are good. So each
-round has new ones: `whole_runs_2.txt` is the second.
+round has new ones: `whole_runs_2.txt` is the second, and `whole_runs_3.txt` the third.
 
 **Without `--send` it calls nothing.** Every request goes through the same code and leaves
 the same files, with a stand-in for the model, whose choices mean nothing.

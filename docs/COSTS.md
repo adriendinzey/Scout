@@ -21,6 +21,7 @@ What a whole agent query has cost and taken, answer included, on the London inde
 |---|---|---|---|---|
 | `abf55b9`, the first with an answer | 10, one of which found nothing | $0.0027 on average, $0.0014 to $0.0041 | 10 to 26 s | $0.0012 on average, 5 to 12 s |
 | `14ba6bb`, after the fixes | 5 | $0.0038 on average, $0.0031 to $0.0053 | 19 to 23 s | $0.0018 on average, 8 to 11 s |
+| `1948fc1`, with main picks and backups | 3 | $0.0034 on average, $0.0029 to $0.0038 | 21 to 26 s | $0.0012 on average, 3 to 9 s |
 
 The versions are commits of the pull request that added the answer. The code has changed since `14ba6bb`, and no run has been paid for with it.
 

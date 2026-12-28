@@ -29,7 +29,7 @@ Notable changes to Scout. Format loosely follows
   the search was cut short, and what could not be checked. A place rated under 3.5 by three guests
   or more, or more than a quarter over the budget a night, is not offered while there is another. `--json` has
   `answer.recommendations[].trade` and `parse.unsupported_constraints[].kind`, and `--redact`
-  keeps both. Not yet tried on the real model.
+  keeps both. Tried on three requests with the real model.
 - `scripts/answer_check.py` and `scripts/whole_runs.py`, which try the answer's prompt and
   whole runs on the real model within a set budget, and call nothing without `--send`.
 - The eval set: 75 queries in `eval/queries/queries.toml`, each with the filters it

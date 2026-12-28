@@ -595,7 +595,7 @@ among the listings it is sent and writes the reasons.
 The model is asked to give the last place to a backup when it has something the guest needs that
 the main picks lack. It is told which listings are backups and not what they give up, because that
 can be a price, and because a note about the first pick was once passed on as the guest's own wish.
-None of this has met the real model.
+It has met the real model on three requests (`docs/STATUS.md`).
 
 **At most three sentences come before the first listing.** Code writes each from the record, and
 only when it could change what the guest books:

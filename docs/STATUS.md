@@ -96,12 +96,24 @@ problems, and only the third says anything about others. **Fifteen reasons from 
 few**: they show that false statements still happen, not how often. None of this measures whether
 the listings chosen were the right ones.
 
-**What has changed since has not met the real model.** After the third round, code changed how it
-names the amenities that were asked for, what it takes for a contact or a price, where a quoted
-sentence ends, how it counts guests, and how long it may read for after a late search. Then main
-picks, backups and the sentences before them were added, and the prompt was changed to match. Those are
-tested with a scripted model only, and no more paid runs are planned before the evaluation. [What was done about each
-problem](ARCHITECTURE.md#3-the-llm-boundary).
+**What has changed since has met the real model on three requests only.** After the third round, code
+changed how it names the amenities that were asked for, what it takes for a contact or a price,
+where a quoted sentence ends, how it counts guests, and how long it may read for after a late
+search. Then main picks, backups and the sentences before them were added, and the prompt was
+changed to match. [What was done about each problem](ARCHITECTURE.md#3-the-llm-boundary).
+
+On 2026-12-28 that version answered three new requests (`scripts/whole_runs_3.txt`), checked the
+same way. It wrote nine reasons. Code dropped one, which spoke of more guests than it had quoted,
+and **none of the other eight said something false**.
+
+- **Backups came where they helped.** Somebody who needs silence and a desk got a whole flat that
+  nothing calls quiet, then two rooms, one of which a guest calls quiet. Two friends with wet tennis
+  kit got two flats, then a room with a dryer. A couple who wanted a bath had three flats that fit,
+  and got no backup.
+- **One pick cannot be booked by that guest.** They need two weeks, and its title says that three
+  nights is the most. The model is not sent titles, and Scout does not read the longest stay.
+
+No more paid runs are planned before the evaluation.
 
 ## Limitations
 
@@ -119,6 +131,7 @@ These are known limits of the design.
 - **A listing can be said not to list something it has under another word or spelling.** A host's own words that mention the amenity stop that ("Tumble dryer"), and a heading then says only that a guest cannot be sure of it, but only by the names the code knows, spelled as it knows them. "Lift" and "Air-conditioning" are not among them.
 - **Some harmless reasons and quotations are thrown away.** A dot with small letters straight after it is taken for an address, and seven digits in a row for a phone number, so a missing space or a date can cost a listing its quotation. **Some contacts still get through:** an address with a capital after its dot, unless it ends in one of the commonest ways. So do some ways of making one guest into several, because code counts only guests who are plainly said to have written something. Both were left at that on purpose. The rules for them had grown with every review, and each addition opened a new gap.
 - **Answers are in English.** A request in another language is understood and answered in English. Guests are quoted in the language they wrote in, untranslated.
+- **The longest stay is not read.** The source gives one for each listing, and Scout keeps only the shortest. In the London file 4,998 of 92,638 listings take fewer than 14 nights at most, and 11,902 fewer than 30, so a long stay can be answered with a place that does not allow it.
 - **Reviews are not searchable.** They are stored so that they can be cited, and a capped excerpt feeds the listing's embedding, but the unit of search is the listing. A query about something that only a reviewer mentioned may miss.
 - **`OR` is not pushed down.** Brindle pushes equality and ranges that are combined with `AND`. Disjunctions run one retrieval per branch and then merge, up to a cap of 4 branches. Past that cap Scout post-filters instead, and records that it did.
 - **Coordinates are approximate.** Inside Airbnb offsets listing locations for privacy, and Scout has no map. "Near the water" only affects ranking: no distance or area filter is applied to it.
