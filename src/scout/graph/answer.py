@@ -653,10 +653,9 @@ def opening(
 
     saw_all = _saw_all_that_fit(asked, attempts)
     said, so = [], ""
-    if None not in trades:
+    if None not in trades and saw_all:
         # Sure, because a value that is not listed breaks a filter too.
-        subject = "nothing I can recommend is" if saw_all else "what follows is not"
-        said.append(f"{subject} sure to meet everything you asked for")
+        said.append("nothing I can recommend is sure to meet everything you asked for")
         so = "here is what comes closest"
     if only_rooms:
         said.append("I have no whole place to recommend")

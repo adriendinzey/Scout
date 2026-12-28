@@ -282,15 +282,15 @@ def test_the_question_is_the_guest_s_words_and_which_listings_are_offered_as_wha
 
 def test_what_a_backup_gives_up_is_not_sent() -> None:
     """It holds a price. And what a note said once came back as something the guest had asked."""
-    dearer = replace(FLAT, listing=ranked(44, "max_price", price_gbp=137.0))
+    dearer = replace(FLAT, listing=ranked(44, "max_price", price_gbp=107.0))
     asked = brief(ONE_ROOM, FLAT, dearer, filters=Filters(max_price=90))
     assert tuple(item.trade for item in asked.considered) == (
         "If you would take a private room instead of your own place",
         None,
-        "If you could go £47 over your £90 a night",
+        "If you could go £17 over your £90 a night",
     )
     text = sent(build_request(asked, model=MODEL)).replace(QUERY, "")
-    for said in ("£", "47", "137", "your own place", "over your"):
+    for said in ("£", "17", "107", "your own place", "over your"):
         assert said not in text
 
 
@@ -1087,7 +1087,6 @@ def test_at_most_three_sentences_come_first_whatever_happened(found: str) -> Non
         saw_all = search.found_all and (budget is not None or search.filters.max_price is None)
         no_main = found.startswith("near misses")
         assert ("Nothing I can recommend is sure to meet" in everything) is (no_main and saw_all)
-        assert ("What follows is not sure to meet" in everything) is (no_main and not saw_all)
         assert not no_main or saw_all or "there may be better ones" in everything
         assert ("no whole place" in everything) is found.endswith("rooms")
         assert ("I can't check " in everything) is (asked != "none")
@@ -1192,9 +1191,7 @@ def test_nothing_is_said_to_be_missing_unless_all_that_fit_were_seen(
         f"{rooms}." if saw_all else f"{rooms}, and {unseen}"
     )
     assert said_first("near misses", attempts=attempts)[1] == (
-        f"{NOTHING_DOES}, so here is what comes closest."
-        if saw_all
-        else f"What follows is not sure to meet everything you asked for, and {unseen}"
+        f"{NOTHING_DOES}, so here is what comes closest." if saw_all else unseen
     )
     late = said_first("one that does", attempts=attempts, stop_reason="timeout")
     assert "I ran out of time, so there may be better ones." in late

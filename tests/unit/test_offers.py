@@ -137,6 +137,23 @@ def test_a_place_guests_rate_terribly_is_offered_only_when_there_is_no_other(
     assert offered(doubtful) == {1: None}
 
 
+@pytest.mark.parametrize(("price", "is_offered"), [(112.5, True), (113.0, False), (640.0, False)])
+def test_a_place_far_over_the_budget_is_offered_only_when_there_is_no_other(
+    price: float, is_offered: bool
+) -> None:
+    """Up to a quarter over, which is £112.50 for a guest who has £90."""
+    dear = ranked(2, "max_price", price_gbp=price)
+    assert (2 in offered(ranked(1), dear)) is is_offered
+    assert offered(dear) != {}
+
+
+def test_the_last_place_does_not_go_to_a_whole_place_far_over_the_budget() -> None:
+    """Three rooms that met a £60 budget once lost one of them to a flat for £640."""
+    asked = Filters(max_price=60)
+    found = [*map(room, (1, 2, 3)), ranked(4, "max_price", price_gbp=640.0)]
+    assert considered(found, asked) == [1, 2, 3]
+
+
 def test_a_terrible_whole_place_does_not_make_backups_of_the_rooms() -> None:
     assert offered(ranked(1, rating=2.0), room(2)) == {2: None}
 
@@ -220,6 +237,19 @@ def test_a_terrible_whole_place_does_not_make_backups_of_the_rooms() -> None:
             {"instant_bookable": False},
             "you could do without instant booking",
         ),
+        # No London listing says whether it can be booked instantly.
+        (
+            "instant_bookable",
+            {"instant_bookable": True},
+            {"instant_bookable": None},
+            "you could do without being sure of instant booking",
+        ),
+        (
+            "host_is_superhost",
+            {"host_is_superhost": True},
+            {"host_is_superhost": None},
+            "you could do without being sure of a superhost",
+        ),
         (
             "host_is_superhost",
             {"host_is_superhost": False},
@@ -288,6 +318,16 @@ def test_a_value_the_listing_does_not_state_is_not_made_up(
     assert offered(ranked(1, missed, **{field: None}), asked=asked) == {
         1: f"If you would take a place with no {called} listed"
     }
+
+
+def test_a_longer_stay_does_not_hide_that_no_price_is_listed() -> None:
+    asked = Filters(max_price=90, max_minimum_nights=2)
+    missed = ("max_price", "max_minimum_nights")
+    unpriced = ranked(1, *missed, price_gbp=None, minimum_nights=5)
+    trade = offered(unpriced, asked=asked)[1]
+    assert trade is not None
+    assert "no price listed" in trade and "stay 5 nights instead of 2" in trade
+    assert offered(unpriced, ranked(2), asked=asked) == {2: None}  # Two things, beside a main pick.
 
 
 def test_a_price_that_is_not_stated_is_one_thing_given_up_and_not_two() -> None:

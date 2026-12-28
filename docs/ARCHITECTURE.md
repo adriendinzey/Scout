@@ -588,7 +588,8 @@ among the listings it is sent and writes the reasons.
 - **When nothing meets every filter** there is no main pick, and the opening says so. The listings
   that give up the fewest things are offered, with all of them in the heading.
 - **Never offered:** a listing too small for the group, or one that at least three guests rated
-  under 3.5 on average, while there is another.
+  under 3.5 on average, while there is another. The same goes for a place more than a quarter
+  over the budget a night: a little over is a trade, and £640 for a guest who has £60 is not.
 
 The model is asked to give the last place to a backup when it has something the guest needs that
 the main picks lack. It is told which listings are backups and not what they give up, because that
@@ -603,14 +604,13 @@ only when it could change what the guest books:
    the whole request, that there is no whole place, that a limit ended the search, or that the
    reviews could not be weighed. With fewer than three main picks, also "I may not have seen every
    place that fits", unless some search checked every listing and returned all that match the
-   request or something looser. Only after such a search does it speak of everything it can
-   recommend. Otherwise it speaks only of the listings it shows. A count does not end the doubt,
-   even one of zero. "Sure", because a listing that does not state a value breaks a filter on it.
+   request or something looser. Only after such a search does it say that nothing is sure to meet
+   the whole request. A count does not end the doubt, even one of zero. "Sure", because a listing that does not state a value breaks a filter on it.
 3. The asks nothing here can settle, in the guest's own words: "I can't check “free in June”". An
    amenity with no filter, and an ask of no sort Parse has a label for, are left to the reasons,
    which are asked to say what the reviews and facts show of each thing the guest needs. They are
    said here only when no reason was kept. A kind of place no filter has, such as a castle, is
-   always said: Parse says when the home is called by such a word, though not which ask that is, so
+   said whenever Parse reports it: Parse says when the home is called by such a word, though not which ask that is, so
    then every ask it had no label for is said. The labels are Parse's, and can be wrong.
 4. That places with no rating were left out, with fewer than three main picks and if there is room.
 

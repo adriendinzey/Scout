@@ -41,6 +41,10 @@ WHOLE_PLACES_CONSIDERED: Final = 3
 TERRIBLE_RATING: Final = 3.5
 TERRIBLE_REVIEWS: Final = 3
 
+#: A place that costs more a night than this many times the budget is offered only if there is
+#: no other. A little over is a trade, and £640 for a guest who has £60 is not.
+FAR_OVER_BUDGET: Final = 1.25
+
 #: The room type of a place the guest has to themselves, as the source data spells it.
 WHOLE_PLACE: Final = ROOM_TYPE_OF_HOME["flat_or_house"]
 
@@ -81,13 +85,6 @@ STATED: Final[Mapping[str, tuple[str, str]]] = {
 }
 
 
-#: A filter whose trade says what another's would, when a listing breaks both.
-_SAID_WITH: Final[Mapping[str, str]] = {
-    "property_type_ids": "room_type_ids",
-    "max_price": "max_minimum_nights",
-}
-
-
 class Offer(NamedTuple):
     """One listing that may be recommended."""
 
@@ -100,6 +97,7 @@ def offers(ranked: Sequence[RankedListing], asked: Filters) -> tuple[Offer, ...]
     """Every listing that may be recommended, in rank order. See the module docstring."""
     fit = [item for item in ranked if "min_accommodates" not in item.missed]
     fit = [item for item in fit if not _rated_terribly(item.candidate)] or fit
+    fit = [item for item in fit if not _far_over_budget(item, asked)] or fit
     own_place = not names_a_kind(asked) and any(
         item.meets_request and is_whole(item.candidate) for item in fit
     )
@@ -163,11 +161,21 @@ def _rated_terribly(listing: Candidate) -> bool:
     )
 
 
+def _far_over_budget(item: RankedListing, asked: Filters) -> bool:
+    price = item.candidate.price_gbp or 0
+    return "max_price" in item.missed and price > (asked.max_price or 0) * FAR_OVER_BUDGET
+
+
 # --- What a listing gives up, in words ----------------------------------------------
 
 
 def _given_up(item: RankedListing, asked: Filters, *, own_place: bool) -> list[str]:
-    missed = [name for name in item.missed if _SAID_WITH.get(name) not in item.missed]
+    # The trade for another room says what the property is, and the one for a longer stay what
+    # it costs, if that is known.
+    said = {"property_type_ids"} if "room_type_ids" in item.missed else set()
+    if "max_minimum_nights" in item.missed and item.candidate.price_gbp is not None:
+        said.add("max_price")
+    missed = [name for name in item.missed if name not in said]
     trades = [_trade(name, item.candidate, asked) for name in missed]
     if own_place and not is_whole(item.candidate):
         trades.insert(0, f"{_another_room(item.candidate)} of your own place")
@@ -195,9 +203,10 @@ def _trade(name: str, listing: Candidate, asked: Filters) -> str:
     reaches the filters as 4.5, so that is what was looked for and not what was asked.
     """
     if thing := DOES_WITHOUT.get(name.removeprefix("amenity:")):
-        # A filter can ask for a host who is not a superhost, and nobody may have said.
-        unwanted = getattr(asked, name, True) is False
-        return f"you could {'take a chance on' if unwanted else 'do without'} {thing}"
+        if getattr(asked, name, True) is False:  # A host who is not a superhost, say.
+            return f"you could take a chance on {thing}"
+        unknown = getattr(listing, name, False) is None
+        return f"you could do without {'being sure of ' if unknown else ''}{thing}"
     match name:
         case "neighbourhood_ids":
             return f"you would stay in {listing.neighbourhood} instead"
