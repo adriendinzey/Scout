@@ -85,7 +85,8 @@ AMENITY_COLUMNS = indexed_amenity_columns()
 # load-bearing: a NULL satisfies no comparison, so `rating >= 4.5` excludes
 # every unrated listing instead of including it. instant_bookable joined them
 # in 0002: the snapshot stopped publishing the field, and false would have been
-# an answer the source never gave.
+# an answer the source never gave. maximum_nights is the one a NULL excludes
+# nothing on, because the condition is written that way.
 NULLABLE_LISTING_COLUMNS = frozenset(
     {
         "description",
@@ -93,6 +94,7 @@ NULLABLE_LISTING_COLUMNS = frozenset(
         "bedrooms",
         "beds",
         "bathrooms",
+        "maximum_nights",
         "rating",
         "location_score",
         "cleanliness_score",
@@ -138,7 +140,7 @@ def columns_of(conn: psycopg.Connection[TupleRow], table: str) -> dict[str, tupl
 
 
 def test_migrations_create_every_expected_table(conn, migrated):
-    assert migrated == ["0001", "0002", "0003", "0004"]
+    assert migrated == ["0001", "0002", "0003", "0004", "0005"]
 
     present = {
         str(row[0])

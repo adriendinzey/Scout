@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
@@ -238,3 +238,75 @@ def test_the_json_of_either_mode_has_the_documented_shape_and_redacts_the_same_w
     assert REWORDED not in json.dumps(redacted)
     for key in ("mode", "relaxations", "stop_reason", "unmet_filters", "usage"):
         assert redacted[key] == document[key]
+
+
+# --- How long the guest is staying ----------------------------------------------------------
+
+#: Few enough places in Northside cost this little that a search returns every one.
+CHEAP = {"neighbourhoods": ["Northside"], "max_price": 48}
+
+
+def a_stay_of(nights: int | None) -> Callable[[LlmRequest], FakeTurn]:
+    """A model that parses a stay of ``nights``, then lets go of it in every way it can."""
+    stays: list[dict[str, Any]] = [{"max_minimum_nights": nights}, {"max_minimum_nights": 30}, {}]
+    # Three counts and then three searches, one for each.
+    steps = [
+        *(("count_matches", {**CHEAP, **stay}) for stay in stays),
+        *(
+            ("search_listings", {**CHEAP, **stay, "semantic_query": "flat", "limit": 20})
+            for stay in stays
+        ),
+    ]
+    parsed = {**CHEAP, "max_minimum_nights": nights, "semantic_query": "flat"}
+
+    def model(request: LlmRequest) -> FakeTurn:
+        if asks_for_an_answer(request):
+            return the_answer(request)
+        if request.response_schema is not None:
+            return json_turn({**parsed, "unsupported_constraints": []})
+        done = sum(
+            isinstance(block, ToolResultBlock)
+            for turn in request.messages
+            for block in turn.content
+        )
+        return tool_use_turn(*steps[done]) if done < len(steps) else text_turn(CLOSING)
+
+    return model
+
+
+@pytest.mark.parametrize("mode", ["agent", "fixed"])
+@pytest.mark.parametrize("nights", [14, 7, None])
+def test_a_place_that_takes_a_week_is_found_for_a_week_and_never_for_a_fortnight(
+    corpus: Connection, services: Services, mode: SearchMode, nights: int | None
+) -> None:
+    services = dataclasses.replace(services, backend=FakeBackend(router=a_stay_of(nights)))
+    # So few match that the fixed path counts every way to loosen this, and searches again.
+    settings = services.settings.model_copy(update={"thin_result_threshold": 20})
+    result = run_query(
+        "somewhere cheap in Northside",
+        in_mode(dataclasses.replace(services, settings=settings), mode),
+    )
+
+    assert result.parsed.filters.stay_nights == nights
+    assert len(result.attempts) > 1
+    found = {candidate.id for candidate in result.candidates}
+    recommended = {item.listing.candidate.id for item in result.answer.recommendations}
+    other = not_matching(corpus, list(found), sql.SQL("maximum_nights = 7"), {})
+    takes_a_week = found - set(other)
+    assert bool(takes_a_week) is (nights != 14)
+    assert recommended and recommended <= found
+
+    # The counts the model or the rules went by leave the same places out.
+    cheap = sql.SQL(
+        "neighbourhood_id = (SELECT id FROM {} WHERE name = 'Northside') AND price_gbp <= 48 "
+        "AND (maximum_nights IS NULL OR maximum_nights >= %(nights)s)"
+    ).format(sql.Identifier(SCHEMA, "neighbourhoods"))
+    if mode == "agent":
+        # With no stay in the request, a count's own is the only one there is.
+        held = [nights, nights or 30, nights or 1]
+        assert [call.result for call in result.tool_calls[:3]] == [
+            {"count": count_where(corpus, cheap, {"nights": stay or 1})} for stay in held
+        ]
+    assert {attempt.filters.stay_nights for attempt in result.attempts} == (
+        {nights} if nights or mode == "fixed" else {None, 30}
+    )

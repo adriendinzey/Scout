@@ -23,6 +23,7 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Callable, Iterator, Sequence
+from pathlib import Path
 from typing import Any, Final
 
 import psycopg
@@ -34,7 +35,7 @@ from psycopg.rows import DictRow, TupleRow
 from scout.config import Settings, get_settings
 from scout.data.amenities import indexed_amenity_columns, indexed_amenity_names
 from scout.data.index import BRINDLE_INDEX, build_indexes, plan_nodes, render_plan
-from scout.data.migrate import apply_migrations
+from scout.data.migrate import apply_migrations, default_migrations_dir
 from scout.retrieval import search as search_module
 from scout.retrieval.filters import Filters, NearFilter
 from scout.retrieval.pool import APPLICATION_NAME, Pool, open_pool
@@ -126,22 +127,29 @@ def _schema_exists(conn: Connection, schema: str) -> bool:
     return row == (True,)
 
 
-def _migrate(conn: Connection, schema: str) -> None:
+def _migrate(conn: Connection, schema: str, directory: Path | None = None) -> None:
     conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
     conn.execute(_search_path(schema))
-    apply_migrations(conn)
+    apply_migrations(conn, directory)
 
 
 @pytest.fixture(scope="module")
-def corpus(admin: Connection) -> Connection:
+def corpus(admin: Connection, tmp_path_factory: pytest.TempPathFactory) -> Connection:
     """`LISTINGS` embedded listings with every filterable column varied, indexed.
 
     Read-only once built, so one build serves the module. Every 9th rating,
     11th price and 13th bedroom count is NULL, so NULL exclusion has something
     to exclude; every 7th listing allows pets -- not every 5th, which would
     put them all in one neighbourhood -- and every 2nd has wifi.
+
+    Its longest stays are not filled in: the rows and the indexes are here before the
+    column is, as in a database loaded before Scout read it.
     """
-    _migrate(admin, TEST_SCHEMA)
+    before = tmp_path_factory.mktemp("migrations")
+    for migration in default_migrations_dir().glob("*.sql"):
+        if migration.name < "0005":
+            (before / migration.name).write_bytes(migration.read_bytes())
+    _migrate(admin, TEST_SCHEMA, before)
     admin.execute(
         "INSERT INTO neighbourhoods (name) SELECT 'Area ' || g FROM generate_series(1, 5) g"
     )
@@ -203,6 +211,7 @@ def corpus(admin: Connection) -> Connection:
     )
     admin.execute("ANALYZE listings")
     build_indexes(admin, dims=DIMS, ef_search=EF_SEARCH)
+    assert apply_migrations(admin) == ["0005"]
     return admin
 
 
@@ -758,6 +767,33 @@ def test_a_post_filter_shows_in_the_plan_as_exactly_that(
     assert "price_gbp" in str(scan.get("Index Cond", "")), text
     assert "amenities" in str(scan.get("Filter", "")), text
     assert "price_gbp" not in str(scan.get("Filter", "")), text
+
+
+@pytest.mark.parametrize("nights", [1, 3, 400])
+def test_a_database_migrated_and_not_filled_in_searches_as_it_did(
+    corpus: Connection,
+    retriever: Retriever,
+    executed_plans: list[dict[str, Any]],
+    nights: int,
+) -> None:
+    """No listing states a longest stay, so none is left out, and the index still serves."""
+    assert corpus.execute(
+        sql.SQL("SELECT count(maximum_nights) FROM {}").format(
+            sql.Identifier(TEST_SCHEMA, "listings")
+        )
+    ).fetchone() == (0,)
+    before = retriever.search(Filters(max_minimum_nights=nights), "quiet flat", limit=20)
+    after = retriever.search(
+        Filters(max_minimum_nights=nights, stay_nights=nights), "quiet flat", limit=20
+    )
+
+    assert len(after.candidates) == 20
+    assert after.candidates == before.candidates
+    assert (after.attempt.index_rows, after.attempt.exact) == (20, False)
+    scan = _brindle_scan(executed_plans[-1])
+    assert "minimum_nights" in str(scan["Index Cond"])
+    assert "maximum_nights" in str(scan["Filter"])
+    assert after.attempt.post_filter_columns == ("maximum_nights",)
 
 
 def test_a_listing_exactly_on_a_float4_bound_is_kept(

@@ -173,8 +173,9 @@ def _insert_listings(conn: Connection) -> None:
     """Every filterable column varied, with NULLs where the source has them.
 
     One in eleven has no price, one in thirteen no bedroom count, one in nine
-    no rating. Ratings step by 0.1 from 3.5, so many sit exactly on 4.7 -- the
-    value a `float4` bound once silently dropped. Vectors are md5-random, so
+    no rating. One in eight does not state a longest stay, and as many take 7, 14
+    and 28 nights at most. Ratings step by 0.1 from 3.5, so many sit exactly on 4.7 --
+    the value a `float4` bound once silently dropped. Vectors are md5-random, so
     Brindle's filtered traversal is not confounded by a curve.
     """
     conn.execute(
@@ -182,8 +183,9 @@ def _insert_listings(conn: Connection) -> None:
         INSERT INTO listings (
             source_listing_id, name, neighbourhood_id, room_type_id, property_type_id,
             latitude, longitude, price_gbp, accommodates, bedrooms, beds, bathrooms,
-            minimum_nights, rating, location_score, cleanliness_score, number_of_reviews,
-            instant_bookable, host_is_superhost, amenities, has_pets_allowed, embedding
+            minimum_nights, maximum_nights, rating, location_score, cleanliness_score,
+            number_of_reviews, instant_bookable, host_is_superhost, amenities,
+            has_pets_allowed, embedding
         )
         SELECT 700000 + g,
                'Listing ' || (g + 1) || CASE WHEN g = 0 THEN ' &amp; garden' ELSE '' END,
@@ -199,6 +201,8 @@ def _insert_listings(conn: Connection) -> None:
                (g %% 5)::int2,
                (1 + g %% 3)::float4,
                1 + g %% 7,
+               CASE g %% 8 WHEN 0 THEN NULL WHEN 1 THEN 7 WHEN 2 THEN 14 WHEN 3 THEN 28
+                    ELSE 365 END,
                CASE WHEN g %% 9 = 0 THEN NULL ELSE (3.5 + (g %% 16) / 10.0)::float4 END,
                (4.0 + (g %% 11) / 10.0)::float4,
                (4.2 + (g %% 8) / 10.0)::float4,
@@ -312,6 +316,7 @@ COUNTED: dict[str, dict[str, Any]] = {
     "an indexed amenity": {"amenities": [PETS], "min_bedrooms": 1},
     "a zero bound that still excludes unknowns": {"min_bedrooms": 0},
     "booleans and a stay": {"host_is_superhost": True, "max_minimum_nights": 3},
+    "a stay that some places do not take": {"max_minimum_nights": 14},
     "nothing at all": {"neighbourhoods": ["Riverside"], "min_price": 10_000},
 }
 
@@ -395,6 +400,80 @@ def test_a_listing_rated_exactly_on_the_bound_is_counted(
     assert on_the_bound is not None and on_the_bound[0] > 0
     assert at_least is not None
     assert _ok(call_tool("count_matches", {"min_rating": 4.7}, tools))["count"] == at_least[0]
+
+
+# ------------------------------------------------- how long a place can be had --
+
+
+def _that_take(conn: Connection, nights: int, *, asked: int | None = None) -> set[int]:
+    """Who can be booked for that long, by a query that shares nothing with the search.
+
+    ``asked`` is the shortest stay allowed, when it is not ``nights``.
+    """
+    rows = conn.execute(
+        "SELECT id FROM listings WHERE minimum_nights <= %s "
+        "AND (maximum_nights IS NULL OR maximum_nights >= %s)",
+        (nights if asked is None else asked, nights),
+    )
+    return {int(row[0]) for row in rows}
+
+
+@pytest.mark.parametrize("nights", [6, 7, 8, 14, 15, 28, 29, 365, 366])
+def test_a_place_is_counted_for_a_stay_only_if_it_takes_one_that_long(
+    corpus: Connection, tools: ToolContext, nights: int
+) -> None:
+    """On the longest stay each listing states, and a night either side of it."""
+    counted = _ok(call_tool("count_matches", {"max_minimum_nights": nights}, tools))
+    stats = _ok(call_tool("field_stats", {"field": "price", "max_minimum_nights": nights}, tools))
+
+    assert counted["count"] == stats["matches"] == len(_that_take(corpus, nights)) > 0
+    # One stating no longest stay takes any, and is not said to have been left out.
+    assert "excludes_unknown" not in counted
+
+
+@pytest.mark.parametrize("sent", [{"max_minimum_nights": 30}, {}], ids=["raised", "left out"])
+def test_loosening_the_shortest_stay_does_not_bring_back_a_place_that_takes_less(
+    corpus: Connection, retriever: Retriever, vocabulary: Grounding, sent: dict[str, Any]
+) -> None:
+    asked = _context(retriever, vocabulary, stay_nights=14)
+    bookable = _that_take(corpus, 14, asked=sent.get("max_minimum_nights", 1_000))
+    assert _ok(call_tool("count_matches", sent, asked))["count"] == len(bookable)
+
+    # Half of Harbour takes a week at most, and few listings meet the rest, so all are found.
+    narrow = {"neighbourhoods": ["Harbour"], "min_rating": 4.4, "max_price": 55}
+    harbour = _ids_matching(
+        corpus,
+        retriever,
+        resolve_names(NamedFilters.model_validate(narrow), vocabulary).filters,
+    )
+    arguments = {**sent, **narrow, "semantic_query": "flat", "limit": 20}
+    found = {row["id"] for row in _ok(call_tool("search_listings", arguments, asked))["listings"]}
+    assert found == harbour & bookable
+    assert found and harbour - bookable
+
+
+def test_a_search_the_stay_leaves_short_still_finds_every_place_that_matches(
+    corpus: Connection, pool: Pool, retriever: Retriever
+) -> None:
+    """It is tested on what the scan returned, so the index alone comes back short."""
+    asked = Filters(max_minimum_nights=14, stay_nights=14)
+    index_alone = Retriever.from_pool(
+        pool, UnitEncoder(), settings=SETTINGS.model_copy(update={"exact_when_short": False})
+    )
+    alone = index_alone.search(asked, "flat", limit=EF_SEARCH)
+    assert 0 < alone.attempt.rows < EF_SEARCH
+
+    checked = retriever.search(asked, "flat", limit=EF_SEARCH)
+    assert (checked.attempt.exact, checked.attempt.rows) == (True, EF_SEARCH)
+    assert checked.candidates == retriever.search_exact(asked, "flat", limit=EF_SEARCH)
+
+    few = asked.model_copy(update={"min_price": 330.0})
+    result = retriever.search(few, "flat", limit=EF_SEARCH)
+    dear = corpus.execute("SELECT id FROM listings WHERE price_gbp >= 330::real")
+    matching = _that_take(corpus, 14) & {int(row[0]) for row in dear}
+    assert result.attempt.found_all
+    assert {candidate.id for candidate in result.candidates} == matching
+    assert 0 < len(matching) < EF_SEARCH
 
 
 class _OnConnection:
