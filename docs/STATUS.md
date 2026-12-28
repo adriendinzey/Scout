@@ -110,8 +110,9 @@ and **none of the other eight said something false**.
   nothing calls quiet, then two rooms, one of which a guest calls quiet. Two friends with wet tennis
   kit got two flats, then a room with a dryer. A couple who wanted a bath had three flats that fit,
   and got no backup.
-- **One pick cannot be booked by that guest.** They need two weeks, and its title says that three
-  nights is the most. The model is not sent titles, and Scout does not read the longest stay.
+- **One pick probably cannot be booked by that guest.** They need two weeks, and its title says that
+  three nights is the most. The model is not sent titles. The source's own field for the longest
+  stay says 365 there, so reading it, which Scout does not do, would not have caught this one.
 
 No more paid runs are planned before the evaluation.
 
