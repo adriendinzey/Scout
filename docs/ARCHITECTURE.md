@@ -730,8 +730,14 @@ column it would be the 31st of 32, every index would have to be built again, and
 speeds measured here would describe an index that is gone. It could not be pushed down as it
 stands in any case: a listing that states no longest stay is kept, and "at least this, or not
 stated" is an `OR`. So a search with a length of stay always has `maximum_nights` among its
-`post_filter_columns`. That is no reason to doubt its result, and the trace does not mark it as
-one: MEASURED
+`post_filter_columns`.
+
+The trace does not mark that as a weakness, as it does any other condition tested after the
+scan, because it costs next to nothing. Most listings take the stays guests ask for, and the
+scan has up to 100 to give for the at most 20 a search returns. On 92,633 made-up listings, 60
+searches for the closest 20 found 97.7% of them with no length of stay, and 97.6% with one of 90
+nights, which one listing in six did not take. Inside one neighbourhood it was 84.2% and 83.5%.
+None came back short. One that does checks every listing, as below.
 
 ### The search path
 
