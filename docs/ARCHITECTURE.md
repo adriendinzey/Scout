@@ -356,14 +356,12 @@ which can jump. Earlier than that, both raise. So does a Parse that runs out of
 time, since there is nothing yet to hand on.
 
 **An answer to a search that was cut short must not read like a complete one.** That is the
-worst output this system can produce, and **the answer does not prevent it yet.** Code
-writes in it how much was found, that a search went outside the budget, and which picks do
-not meet every filter. It does not say that a limit stopped the search, which filters were
-loosened, or which asks no filter could express. Only the trace under it says those. That is
-the next task. What it needs is on the state however the run ended: `unmet_filters` names
-each of the request's filters that some search behind the candidates loosened or dropped,
-worked out by code from the searches themselves, and is every filter asked for when nothing
-was found.
+worst output this system can produce, so code says it before the first listing: "I ran out of
+time, so there may be better ones" (§ 3). A test holds that to every stop reason, combined with
+everything else a run can have to say. Which filters were loosened is in the trace, and on the
+state as `unmet_filters`: each of the request's filters that some search behind the candidates
+loosened or dropped, worked out by code from the searches themselves, and every filter asked
+for when nothing was found. The answer says instead what taking each listing would give up.
 
 When it finishes, the model says in a few sentences why it searched as it did and
 what the numbers showed. That text goes on the state as `explanation`, for the trace.
@@ -523,7 +521,8 @@ real evidence under every one. It is printed so that the reader can judge.
 
 **What went wrong in those five is now ruled out where code can do it.** Four told the guest
 that they had asked for a whole place. They had not: a note to the model said that the first
-pick had to be one. The note now says only which listings the first place is kept for. Three
+pick had to be one. The note now says only which listings are main picks and which are
+backups, and not what a backup gives up. Three
 of the four also said that nothing mentions a kitchen, which all three listings list. No
 filter has kitchens, so nothing had told the model. The common amenities a listing lists are
 now among its facts, by names from a fixed list, because an amenity can be any text a host
@@ -570,21 +569,57 @@ length of a string, so the most passages and the shortest one are held to in cod
 a listing has each amenity the request asked for or hinted at is printed by code as well,
 because a reason can forget to say.
 
+**Code decides what may be offered, and as what** (`scout.graph.offers`). The model chooses
+among the listings it is sent and writes the reasons.
+
+- **A main pick** meets every filter. Having a place to yourself counts as one more, by the
+  project owner's decision: when the guest named no kind of place and a whole one was found, a
+  room is not a main pick.
+- **A backup** gives one thing up, and comes after the main picks under a heading that says what:
+  "If you could go £12 over your £90 a night:". Code works it out from the filter the database
+  says the listing breaks and the value the listing states. Main picks and backups are three
+  together at most. When the model passes over every main pick, the best ranked is put first.
+- **When nothing meets every filter** there is no main pick, and the opening says so. The listings
+  that give up the fewest things are offered, with all of them in the heading.
+- **Never offered:** a listing too small for the group, or one that at least three guests rated
+  under 3.5 on average, while there is another.
+
+The model is asked to give the last place to a backup when it has something the guest needs that
+the main picks lack. It is told which listings are backups and not what they give up, because that
+can be a price, and because a note about the first pick was once passed on as the guest's own wish.
+None of this has met the real model.
+
+**At most three sentences come before the first listing.** Code writes each from the record, and
+only when it could change what the guest books:
+
+1. How the budget was read. If the price was in another currency, that it was read as pounds.
+2. What makes this less than a complete answer, in one sentence: that nothing meets the whole
+   request, that there is no whole place, that a limit ended the search, or that the reviews could
+   not be weighed. With fewer than three main picks, also that a search returned only its closest
+   matches.
+3. The asks nothing here can settle, in the guest's own words: "I can't check “free in June”". An
+   amenity with no filter is left to the reasons, which are asked to say what the reviews show of
+   it. Which sort an ask is, is Parse's label, and can be wrong.
+4. That places with no rating were left out, with fewer than three main picks and if there is room.
+
+One more search for rooms, when the guest asked for a whole place, was considered and left out. It
+would add a search to every such query to offer something the guest ruled out by asking.
+
 **Once the search has ended, there is always an answer, unless the database fails.** What
 the model does not write, code does:
 
 | What happened | What the answer is |
 |---|---|
-| Nothing was found | That none meets the filters, if every listing was checked, or else that the search found nothing, and the budget searched. No call is made |
-| The reply was cut short after at least one whole recommendation whose reason can be kept | What it had finished, held to the same checks, and that there may be others |
-| The model timed out, refused, had finished nothing or replied in another shape, or the API failed | The best three by rank, with what code prints of each and no reasons, and why there are none |
+| Nothing was found | That none meets the request, if every listing was checked, or else that the search found nothing, and the budget searched. No call is made |
+| The reply was cut short after at least one whole recommendation whose reason can be kept | What it had finished, held to the same checks, and that there may be better ones |
+| The model timed out, refused, had finished nothing or replied in another shape, or the API failed | The best three by rank, main picks first, with what code prints of each and no reasons. The answer says that the reviews were not weighed, and the trace says why |
 | The query had reached its cost ceiling, or under 5 seconds were left | The same, and no call is made |
 | A reason could not be kept | Its listing is still recommended, without it |
 | Ranking or the reviews could not be read, or took over 3 seconds | An error. An order nobody measured would look like any other |
 
-Each listing's price, which of the amenities asked for it lists, how many were found and whether
-a listing meets every filter are always written by code from what is stored. A reason that names
-a price is dropped. A guest's quoted words can name one.
+Each listing's price, which of the amenities asked for it lists and what it gives up are always
+written by code from what is stored. A reason that names a price is dropped. A guest's quoted words
+can name one.
 
 Every model setting defaults to Claude Haiku 5.5, which thinks before it answers unless
 told not to. Both kinds of thinking block the API returns, `thinking` and
@@ -777,10 +812,10 @@ its own. The Answer node calls both.
 **Every listing is measured against the request.** A distance only compares with
 another to the same text, and the agent words each search itself. So
 `Retriever.measure` reads the distance from every listing found to Parse's semantic
-query, and whether the listing satisfies Parse's own filters, in one lookup by
+query, and which of Parse's own filters the listing breaks, in one lookup by
 primary key. It is not a ranked scan, so it is exact and `ef_search` does not cap
-it. The filter test is `where_clause`, the predicate `count_matches` uses, and a
-test compares it with the search's own statements over every row. A listing that
+it. Each filter is tested by `where_clause`, the predicate `count_matches` uses, and a
+test compares them with the search's own statements over every row. A listing that
 has vanished since it was found raises.
 
 The order, in `scout.retrieval.ranking`:
@@ -789,7 +824,7 @@ The order, in `scout.retrieval.ranking`:
    loosened, the closest listings can all break it. On London, a search for four
    guests under £60 followed by one with no ceiling gathered 200 listings, 100 of
    them under £60, and the five closest were all over it or had no price. Each
-   listing carries the flag, so an answer can say which is a compromise. It covers
+   listing carries what it breaks, so an answer can say what taking it gives up. It covers
    only what Parse could express as a filter; the rest of the request is in
    `unsupported_constraints`.
 2. **Closer first, where the difference means something.** Listings within 0.02 of
@@ -1157,9 +1192,9 @@ there: LangGraph would upload the raw state by itself if the environment had
 
 `scout ask "<query>"` runs one query in the configured mode and prints how it went.
 The mode is `SCOUT_MODE`, `agent` unless it is set, and `--mode agent` or
-`--mode fixed` overrides it. The answer comes first (§ 3): how the budget was read, up to
-three listings, what a guest wrote or the listing states behind each reason, and which of
-the amenities asked for each one has.
+`--mode fixed` overrides it. The answer comes first (§ 3): at most three sentences, up to
+three listings with any backup under what it gives up, what a guest wrote or the listing states
+behind each reason, and which of the amenities asked for each one has.
 
 Under it is how it was found. The trace says what Parse understood, what it could
 not express, and any amenity the request only hinted at. Then it lists every tool call
@@ -1170,8 +1205,7 @@ meet, and what the run took and cost. An illustrative run, with
 invented listings and figures:
 
 ```
-Answer:      I read your budget as up to £90 a night. Some searches went outside it. I found 5
-             listings. 1 meets every filter in your request.
+Answer:      I read your budget as up to £90 a night. New places with no rating yet are left out.
 
   1  Garden flat on a quiet street
      £88 a night · whole place · Hackney · sleeps 2 · 1 bedroom · 4.95 from 19 reviews ·
@@ -1181,11 +1215,12 @@ Answer:      I read your budget as up to £90 a night. Some searches went outsid
        Guest, May 2026: “A calm street, and we slept with the windows open.”
        Stored facts: Sleeps 2 guests.
 
+If you could go £7 over your £90 a night:
+
   2  Bright flat by the park
      £97 a night · whole place · Hackney · sleeps 2 · 1 bedroom · 4.90 from 62 reviews ·
      minimum stay 2 nights
      Amenities: does not list Dedicated workspace.
-     It does not meet every filter in your request.
      One guest could hear the main road in the morning, but found the bedroom at the back very
      quiet.
        Guest, May 2026: “You can hear the main road in the morning, but the bedroom is at the back
@@ -1500,6 +1535,7 @@ if the agent finishes without calling a tool or a limit ends the run first.
 |---|---|
 | `mode` | `agent` or `fixed`: which graph ran |
 | `parse.suggested_amenities` | Amenities the request hints at without asking for, each with a filter. None was applied by Parse, and a listing without one still meets the request |
+| `parse.unsupported_constraints[].kind` | The sort of ask, as Parse labelled it: `dates`, `named_place`, `amenity`, `currency`, `quality` or `other`. It decides what the answer says it could not check |
 | `parse.ungrounded` | Names the model emitted that the vocabulary does not hold. Each one is also listed in `unsupported_constraints`, and none reaches SQL |
 | `parse.responses` | Every Parse call in order, with the model's raw output. The accepted call comes last, and a rejected one carries the `error` that was fed back to the model |
 | `attempts[].branches` | One entry per statement that ran. `branch` is the disjunction value the statement pinned, and is `{}` when there was nothing to fan out or the fan-out was capped |
@@ -1516,11 +1552,12 @@ if the agent finishes without calling a tool or a limit ends the run first.
 | `stop_reason` | Why the run ended: `finished`, `tool_budget`, `search_budget`, `cost_ceiling`, `timeout` or `error` (§ 2). `finished` does not mean that enough was found |
 | `explanation` | The run's closing words. In agent mode the agent's own, and `null` when a limit or an error ended the run first. In fixed mode written by code, and always there. Left out by `--redact` in both |
 | `unmet_filters` | The request's filters, by name, that some candidate may not meet, whatever the `stop_reason`. All of them when there are no candidates |
-| `answer.opening` | Whole sentences written by code: how the budget was read, how many listings were found, how many are rooms when that may surprise, and how many meet every filter. When nothing was found, only that and the budget |
-| `answer.recommendations` | At most three, the best first. `[]` when nothing was found |
+| `answer.opening` | What comes before the first listing: at most three sentences written by code (§ 3). It can quote the request. `[]` when there is nothing to add |
+| `answer.recommendations` | At most three: main picks, then backups, each best first. `[]` when nothing was found |
 | `answer.recommendations[].candidate` | Which listing: its place in `candidates`, from 1 |
 | `answer.recommendations[].meets_request` | Whether it meets every filter Parse set. `true` is not "everything asked for": see `parse.unsupported_constraints` |
-| `answer.recommendations[].price` | Written by code in the terms the guest asked in, with the total first when a length of stay was given |
+| `answer.recommendations[].trade` | What the guest gives up by taking it, as its heading reads: "If you could go £12 over your £90 a night". `null` for a main pick. A backup can still have `meets_request` true: a room, when the guest named no kind of place and a whole one was found |
+| `answer.recommendations[].price` | Written by code in the terms the guest asked in, with the total first when a length of stay was given. For a listing with a longer minimum stay, the total is for that stay |
 | `answer.recommendations[].amenities_listed`, `amenities_not_listed` | What the listing lists of the amenities the request asked for or hinted at, by our name for what is there, and those it has nothing of. One it has under no name of ours is in neither |
 | `answer.recommendations[].reason` | The model's words, checked. `null` when it wrote none, or none that could stay. Left out by `--redact` |
 | `answer.recommendations[].quotes`, `facts` | What the reason rests on: sentences from the scrubbed reviews, one entry for each guest, and stored facts. `quotes` is left out by `--redact` |

@@ -10,11 +10,11 @@ Scout turns a request into filters, then lets Claude choose its own next step ov
 
 Python 3.12 · LangGraph · Claude · PostgreSQL · vector search with [Brindle](https://github.com/adriendinzey/Brindle) and pgvector
 
-> **Where it stands, 26 December 2026.** The agent runs end to end on real data and finishes with a written answer. **How good its results and answers are has not been measured.** In its first ten real runs that ended in an answer, at least 5 of 24 reasons said something untrue of the listing, the request or a guest's words. After fixes, 2 of 15 did on five new requests, too few to show an improvement. Claude checked them, and no person has. More has been fixed since, and not tried on the real model. Built with AI assistance (Claude Code). [Everything that works, and the test or run behind it](docs/STATUS.md).
+> **Where it stands, 27 December 2026.** The agent runs end to end on real data and finishes with a written answer. **How good its results and answers are has not been measured.** In its first ten real runs that ended in an answer, at least 5 of 24 reasons said something untrue of the listing, the request or a guest's words. After fixes, 2 of 15 did on five new requests, too few to show an improvement. Claude checked them, and no person has. What the answer says and offers has changed since, and has not been tried on the real model. Built with AI assistance (Claude Code). [Everything that works, and the test or run behind it](docs/STATUS.md).
 
 ## What a run looks like
 
-A real search from before answers were added, shortened. Among what is left out: a last count, the notes under each search, the agent's closing words, why it stopped, its time and cost, and the listings. This repository holds no listing data.
+A real search from before answers were added, shortened: the listings, the agent's closing words, a last count, notes, time and cost are among what is left out. This repository holds no listing data.
 
 ```
 Query:       3-bed in Hackney under £60 a night, 5-star, good for working remotely
@@ -33,13 +33,12 @@ This request was made hard on purpose. Dropping a filter is not typical: in 15 l
 
 **What it did well.** Only one listing meets this request, and eight do without the rating. The agent counted both before it searched, then dropped only the rating.
 
-**What it did badly.** Seven of the eight results are private rooms for one guest, which is probably not what "3-bed" meant, and it did not say so. The day before, on the same request, its summary was wrong in three ways. Its instructions were then rewritten to rule those out, so one better run does not prove they are gone. [This run's trace, and what changed since the one before](docs/FIRST_RUNS.md).
+**What it did badly.** Seven of the eight results are private rooms for one guest, probably not what "3-bed" meant, and it did not say so. The day before, its summary was wrong in three ways. Its instructions were then rewritten, and one better run does not prove those are gone. [This run's trace, and what changed since the one before](docs/FIRST_RUNS.md).
 
-**A run now starts with its answer.** This one is made up, listing, guest and all, and cut to its first pick. A test keeps it to what the code prints:
+**A run now starts with its answer.** This one is made up, listings, guests and all. A test keeps it to what the code prints:
 
 ```
-Answer:      I read your budget as up to £90 a night. Some searches went outside it. I found 5
-             listings. 1 meets every filter in your request.
+Answer:      I read your budget as up to £90 a night. New places with no rating yet are left out.
 
   1  Garden flat on a quiet street
      £88 a night · whole place · Hackney · sleeps 2 · 1 bedroom · 4.95 from 19 reviews ·
@@ -48,13 +47,24 @@ Answer:      I read your budget as up to £90 a night. Some searches went outsid
      One guest called the street calm and slept with the windows open. It sleeps the two of you.
        Guest, May 2026: “A calm street, and we slept with the windows open.”
        Stored facts: Sleeps 2 guests.
+
+If you could go £7 over your £90 a night:
+
+  2  Bright flat by the park
+     £97 a night · whole place · Hackney · sleeps 2 · 1 bedroom · 4.90 from 62 reviews ·
+     minimum stay 2 nights
+     Amenities: does not list Dedicated workspace.
+     One guest could hear the main road in the morning, but found the bedroom at the back very
+     quiet.
+       Guest, May 2026: “You can hear the main road in the morning, but the bedroom is at the back
+       and very quiet.”
 ```
 
 ## How it works
 
 1. **Parse.** Claude turns the request into filters and a phrase to rank by. Names are checked against the database, and an invented one never reaches SQL.
 2. **Search.** Claude picks tools one at a time until it has enough or a limit stops it.
-3. **Answer.** Claude recommends up to three, with a guest's words or a stored fact behind each reason. Code checks they are real, not that they support it.
+3. **Answer.** Claude recommends up to three, with a guest's words or a stored fact behind each reason. Code checks they are real, not that they support it. Code names what a listing gives up, if anything, and what could not be checked.
 4. **Report.** Code, not the model, writes down every step, why the run stopped, what it cost, and which of your filters the results may not meet.
 
 This is a sketch of the search step:
@@ -88,7 +98,7 @@ A limit that lives only in the prompt is a suggestion. Each of these has a test 
 - **The agent loop is written out in full**, with no prebuilt agent helper anywhere, so its control flow can be read and tested. [`agent.py`](src/scout/graph/agent.py), [`limits.py`](src/scout/graph/limits.py)
 - **It has a rival.** `--mode fixed` answers the same request with hardcoded rules and the same tools. It uses the model only to parse and, as the agent does, to write the answer. If it turns out as good for less money, this page will say so. [What the two share, and what they do not](docs/STATUS.md#the-baseline---mode-fixed)
 - **A failure is never an empty result.** If the database breaks, the run stops with an error. Otherwise an agent would read "no results" and loosen filters to fix a broken connection.
-- **The vector index misses matches when few exist, and Scout checks for that.** For one strict filter it found 4 of 8 on average, and for another usually none of 1. A search that comes back short now reads every listing, unless the query's time runs out first. That took about 60 ms and found all 8. In the real run above, the index alone missed the one listing that fits. [The details](docs/ARCHITECTURE.md#4-retrieval)
+- **The vector index misses matches when few exist, and Scout checks for that.** For one strict filter it found 4 of 8 on average. A search that comes back short now reads every listing, unless time runs out first. That took about 60 ms and found all 8. In the real run above, the index alone missed the one listing that fits. [The details](docs/ARCHITECTURE.md#4-retrieval)
 - **The name and id columns are dropped as the files are read**, for hosts and reviewers alike. Names that people typed into reviews, titles and descriptions are still stored as written. A filter removes names from review text before it is embedded, shown or sent to Claude. That is best effort: it catches 96.5% of mentions of the host's name, and about one word in five that it removes is not a name. [How that was measured](docs/DATA.md)
 - **Nothing is spent by default.** Until you choose the real model, `scout ask` refuses to run. Tests use a scripted fake, and CI has no API key.
 
@@ -137,7 +147,7 @@ Add `--mode fixed` for the hardcoded rules, `--json` for output a program can re
 
 ## What it cannot do
 
-- **Check availability.** It has no calendar. Claude is told to report "free in June" as something Scout cannot filter on.
+- **Check availability.** It has no calendar. Asked for "free in June", the answer says it can't check that, if Claude reported it.
 - **Measure distance.** Listing locations are approximate and Scout has no map. "Near the water" only affects ranking.
 - **Search inside reviews.** A few recent review excerpts shape how a listing ranks, but the search is over listings. Something only one guest mentioned may be missed.
 - **Include listings with gaps.** A new listing with no rating is left out when you ask for a rating. The run says when a filter did this.

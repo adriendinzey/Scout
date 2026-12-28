@@ -1783,13 +1783,12 @@ def test_the_documented_output_is_what_the_code_prints() -> None:
 
 
 def test_the_readme_s_made_up_answer_is_what_the_code_prints() -> None:
-    """Its first pick only, and the page says that it is invented."""
+    """All of it, and the page says that it is invented."""
     readme = ARCHITECTURE.parents[1].joinpath("README.md").read_text(encoding="utf-8")
     said, shown = readme.split("```\nAnswer:", 1)
     assert "This one is made up" in said.rsplit("\n\n", 2)[-2]
 
-    first_pick, _ = render_answer(documented_run().answer).split("\n\n  2  ")
-    assert "Answer:" + shown.split("\n```", 1)[0] == first_pick
+    assert "Answer:" + shown.split("\n```", 1)[0] == render_answer(documented_run().answer)
 
 
 def test_the_documented_example_states_the_current_schema_version() -> None:
