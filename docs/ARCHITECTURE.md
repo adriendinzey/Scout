@@ -932,7 +932,19 @@ column a filter reads without leaving out the listings that do not state it, bec
 condition is `(maximum_nights < nights) IS NOT TRUE`. So a database that is migrated and
 not loaded again answers as it did before.
 
-**To fill it in where the listings are already loaded**, RUNBOOK
+**Where the listings are already loaded, it has to be filled in:**
+
+```bash
+uv run scout data migrate                                # adds the column, empty
+uv run python scripts/fill_longest_stays.py              # says what there is to fill in
+uv run python scripts/fill_longest_stays.py --write      # fills it in, and drops both vector indexes
+uv run scout data index                                  # builds them again
+```
+
+The script reads the listings file again and writes that one column, in one transaction. On
+92,633 made-up listings it took 3 seconds. The build is the rest, about 6 minutes on London (§ 6),
+and a search refuses to run until it is done. Loading the snapshot again would do as well, but
+it builds every document again too, and one that comes out different loses its embedding.
 
 ## 6. What gets embedded
 

@@ -125,8 +125,8 @@ def record(folder: Path, number: int = 1) -> dict[str, Any]:
     return cast(dict[str, Any], json.loads((folder / f"{number:02}-quiet.json").read_text()))
 
 
-def test_a_run_saved_before_asks_had_a_kind_still_has_each_one_s(tmp_path: Path) -> None:
-    """The model's own answer has it, and the names no filter knows are sorted by code."""
+def saved_before_asks_had_a_kind(folder: Path, asked: Filters, *searched: Filters) -> Path:
+    names = LookupNames.from_grounding(VOCABULARY)
     parsed_as = {
         "semantic_query": "quiet",
         "amenities": ["Piano"],
@@ -138,7 +138,7 @@ def test_a_run_saved_before_asks_had_a_kind_still_has_each_one_s(tmp_path: Path)
         "schema_version": SCHEMA_VERSION,
         "query": "somewhere quiet, free in June, with a piano",
         "parse": {
-            "filters": filters_to_json(Filters(), LookupNames.from_grounding(VOCABULARY)),
+            "filters": filters_to_json(asked, names),
             "semantic_query": "quiet",
             "suggested_amenities": [],
             "unsupported_constraints": [
@@ -147,17 +147,35 @@ def test_a_run_saved_before_asks_had_a_kind_still_has_each_one_s(tmp_path: Path)
             ],
             "responses": [{"raw_output": json.dumps(parsed_as), "error": None}],
         },
-        "attempts": [],
+        "attempts": [
+            {"filters": filters_to_json(filters, names), "semantic_query": "quiet", "limit": 20}
+            for filters in searched
+        ],
         "stop_reason": "timeout",
     }
-    path = tmp_path / "old.json"
+    path = folder / "old.json"
     path.write_text(json.dumps(old))
+    return path
 
-    ask = from_saved_run(path, VOCABULARY)
+
+def test_a_run_saved_before_asks_had_a_kind_still_has_each_one_s(tmp_path: Path) -> None:
+    """The model's own answer has it, and the names no filter knows are sorted by code."""
+    ask = from_saved_run(saved_before_asks_had_a_kind(tmp_path, Filters()), VOCABULARY)
 
     kinds = [(item.constraint, item.kind) for item in ask.parsed.unsupported_constraints]
     assert kinds == [("free in June", "dates"), ("Piano", "amenity")]
     assert ask.stop_reason == "timeout"
+
+
+def test_a_saved_search_is_held_to_the_request_s_stay_when_it_is_run_again(tmp_path: Path) -> None:
+    """A saved run gives the stay once, and its searches may have loosened the filter on it."""
+    asked = Filters(max_minimum_nights=14, stay_nights=14)
+    searched = (asked, Filters(max_minimum_nights=30, stay_nights=14), Filters(stay_nights=14))
+
+    ask = from_saved_run(saved_before_asks_had_a_kind(tmp_path, asked, *searched), VOCABULARY)
+
+    assert ask.parsed.filters == asked
+    assert tuple(filters for filters, _, _ in ask.searches) == searched
 
 
 def test_a_dry_run_writes_the_request_and_calls_nothing(tmp_path: Path) -> None:
