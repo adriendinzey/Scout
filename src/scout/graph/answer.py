@@ -642,7 +642,7 @@ def opening(
         # When something here meets every filter, it is a room beside a whole place.
         what = "no whole place" if any(x.meets_request for x in brief.listings) else "nothing"
         said.append(f"{what} I can recommend meets everything you asked for")
-        so = "here is what comes close"
+        so = "here is what comes closest"
     elif only_rooms:
         said.append("I have no whole place to recommend")
     incomplete = _ended_early(brief.stop_reason)
@@ -704,7 +704,7 @@ def nothing_found(
         none_does = "none of the listings I can search meets everything you asked for"
         found = _sentence([none_does, *early])
     elif attempts:
-        found = _sentence(["my search found nothing", *early])
+        found = _sentence(["my search found nothing to recommend", *early])
     else:
         found = _sentence([*early, "no search was finished"], "I have nothing to recommend")
     budget = budget_text(parsed, attempts) if attempts else None

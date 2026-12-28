@@ -227,7 +227,7 @@ def test_what_a_dearer_place_gives_up_is_its_own_price_against_the_budget(
     assert backup.trade == f"If you could go £{price - 90:g} over your £90 a night"
     assert result.answer.opening == (
         "I read your budget as up to £90 a night.",
-        "Nothing I can recommend meets everything you asked for, so here is what comes close.",
+        "Nothing I can recommend meets everything you asked for, so here is what comes closest.",
     )
 
 

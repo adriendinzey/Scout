@@ -1078,13 +1078,14 @@ def test_at_most_three_sentences_come_first_whatever_happened(found: str) -> Non
         (
             "near misses",
             {},
-            "Nothing I can recommend meets everything you asked for, so here is what comes close.",
+            "Nothing I can recommend meets everything you asked for, so here is what comes "
+            "closest.",
         ),
         (
             "rooms that do, and a whole place that does not",
             {},
             "No whole place I can recommend meets everything you asked for, so here is what "
-            "comes close.",
+            "comes closest.",
         ),
         ("rooms", {}, "I have no whole place to recommend."),
         (
@@ -1178,7 +1179,7 @@ def test_only_asks_the_reasons_cannot_settle_are_said_to_be_unchecked() -> None:
 
 ASKED = Filters(max_price=60, min_bedrooms=3)
 CHECKED = "None of the listings I can search meets everything you asked for"
-SEARCHED = "My search found nothing"
+SEARCHED = "My search found nothing to recommend"
 
 
 @pytest.mark.parametrize(
