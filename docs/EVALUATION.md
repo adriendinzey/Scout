@@ -28,10 +28,10 @@ and difficulties. Each carries:
   filters and text, without Parse and at no API cost.
 
 **Relevance is judged separately: by me, the project's author, for 10 queries, and by
-Claude for 61.** What is judged is the ten nearest listings that match a query's expected filters, found by exact
-search, so relevance is judged against what is in the corpus rather than from
-imagination. They come in an order unrelated to rank, and neither rank nor distance is
-shown. Every label records whether a person or Claude made it.
+Claude for 61.** What is judged is the ten nearest listings that match a query's expected
+filters, found by exact search, so relevance is judged against what is in the corpus
+rather than from imagination. They come in an order unrelated to rank, and neither rank
+nor distance is shown. Every label records whether a person or Claude made it.
 
 | Judged by | Queries | Listings | Relevant |
 |---|---|---|---|
