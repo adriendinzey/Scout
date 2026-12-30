@@ -103,7 +103,7 @@ A limit that lives only in the prompt is a suggestion. Each of these has a test 
 - **The name and id columns are dropped as the files are read**, for hosts and reviewers alike. Names that people typed into reviews, titles and descriptions are still stored as written. A filter removes names from review text before it is embedded, shown or sent to Claude. That is best effort: it catches 96.5% of mentions of the host's name, and about one word in five that it removes is not a name. [How that was measured](docs/DATA.md)
 - **Nothing is spent by default.** Until you choose the real model, `scout ask` refuses to run. Tests use a scripted fake, and CI has no API key.
 
-Over 3,200 tests run on every pull request, against a real PostgreSQL database where it matters, with `mypy --strict` and `ruff` clean.
+Over 3,300 tests run on every pull request, against a real PostgreSQL database where it matters, with `mypy --strict` and `ruff` clean.
 
 ## Measured so far
 
