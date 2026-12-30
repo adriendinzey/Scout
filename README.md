@@ -103,7 +103,7 @@ A limit that lives only in the prompt is a suggestion. Each of these has a test 
 - **The name and id columns are dropped as the files are read**, for hosts and reviewers alike. Names that people typed into reviews, titles and descriptions are still stored as written. A filter removes names from review text before it is embedded, shown or sent to Claude. That is best effort: it catches 96.5% of mentions of the host's name, and about one word in five that it removes is not a name. [How that was measured](docs/DATA.md)
 - **Nothing is spent by default.** Until you choose the real model, `scout ask` refuses to run. Tests use a scripted fake, and CI has no API key.
 
-Over 3,100 tests run on every pull request, against a real PostgreSQL database where it matters, with `mypy --strict` and `ruff` clean.
+Over 3,200 tests run on every pull request, against a real PostgreSQL database where it matters, with `mypy --strict` and `ruff` clean.
 
 ## Measured so far
 
@@ -149,7 +149,7 @@ Add `--mode fixed` for the hardcoded rules, `--json` for output a program can re
 ## What it cannot do
 
 - **Check availability.** It has no calendar. Asked for "free in June", the answer says it can't check that, if Claude reported it.
-- **Know the longest stay a host allows.** It does not read it, so for a stay of weeks it can suggest a place that takes only short ones.
+- **Know more about a stay than the data says.** A place whose data says it takes only shorter stays is not suggested. A host can say otherwise in words: one place suggested for two weeks takes three nights at most by its title and 365 by its data.
 - **Measure distance.** Listing locations are approximate and Scout has no map. "Near the water" only affects ranking.
 - **Search inside reviews.** A few recent review excerpts shape how a listing ranks, but the search is over listings. Something only one guest mentioned may be missed.
 - **Include listings with gaps.** A new listing with no rating is left out when you ask for a rating. The run says when a filter did this.

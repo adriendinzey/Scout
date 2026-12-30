@@ -19,6 +19,7 @@ from typing import Any, get_args
 
 import psycopg
 import pytest
+from psycopg import sql
 
 from scout.retrieval.filters import Filters
 from scout.retrieval.query import _DISJUNCTIVE_FILTERS, _SCALAR_FILTERS
@@ -432,6 +433,51 @@ class TestGuestFloor:
         )
         assert outcome.error is None
         assert listings.searches
+
+
+# --- The length of the stay -------------------------------------------------------
+
+
+class TestLengthOfStay:
+    """One number from the guest, held against the longest stay a listing takes as well."""
+
+    @staticmethod
+    def _longest_stay_held(tool: str, sent: int | None, stay_nights: int | None) -> int | None:
+        """The nights a call's own statement holds the longest stay to."""
+        listings = FakeListings(reads=list(ANSWERS[tool]))
+        arguments = {**FILTER_TOOLS[tool], "max_minimum_nights": sent}
+        outcome = call_tool(tool, arguments, context(listings, stay_nights=stay_nights))
+        assert outcome.error is None
+        assert outcome.arguments is not None and "stay_nights" not in outcome.arguments
+        if listings.searches:
+            return listings.searches[0][0].stay_nights
+        ((statement, params),) = listings.transactions[0].statements
+        assert isinstance(statement, sql.Composed) and isinstance(params, tuple)
+        # Last of the conditions, so its value is the last bound.
+        return params[-1] if '"maximum_nights" < ' in statement.as_string() else None
+
+    @pytest.mark.parametrize("tool", sorted(FILTER_TOOLS))
+    @pytest.mark.parametrize("sent", [14, 15, 90, 7, None])
+    def test_the_request_s_stay_is_held_whatever_the_call_does_with_the_shortest_one(
+        self, tool: str, sent: int | None
+    ) -> None:
+        assert self._longest_stay_held(tool, sent, stay_nights=14) == 14
+
+    @pytest.mark.parametrize("tool", sorted(FILTER_TOOLS))
+    @pytest.mark.parametrize("sent", [21, None])
+    def test_with_no_stay_in_the_request_the_call_s_own_counts_if_it_has_one(
+        self, tool: str, sent: int | None
+    ) -> None:
+        assert self._longest_stay_held(tool, sent, stay_nights=None) == sent
+
+    def test_a_stay_of_no_nights_is_refused_naming_only_the_argument_there_is(self) -> None:
+        error = refused(call_tool("count_matches", {"max_minimum_nights": 0}, context()))
+        assert error.fields == ("max_minimum_nights",)
+
+    def test_no_tool_takes_the_longest_stay_as_an_argument(self) -> None:
+        for tool, arguments in FILTER_TOOLS.items():
+            error = refused(call_tool(tool, {**arguments, "stay_nights": 3}, context()))
+            assert error.fields == (UNEXPECTED_ARGUMENT,)
 
 
 # --- field_stats' allowlist ------------------------------------------------------

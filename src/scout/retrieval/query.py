@@ -16,7 +16,8 @@ Everything below follows from that one constraint:
   that it did. That weakens recall, and a silent fallback would quietly corrupt
   every number measured on top of it.
 * **Some conditions can only ever be post-filters.** An amenity with no indexed
-  boolean column is an array containment test. It is recorded the same way.
+  boolean column is an array containment test, and the longest stay a listing
+  takes is not in the index. Both are recorded the same way.
 
 Nothing here performs I/O: a filter set goes in, composed SQL and its parameters
 come out. The schema facts it needs -- which amenities have boolean columns --
@@ -79,6 +80,9 @@ FLOAT4_COLUMNS: Final[frozenset[str]] = frozenset(
     {"price_gbp", "bathrooms", "rating", "location_score"}
 )
 _SMALLEST_POSITIVE_FLOAT4: Final = float(np.nextafter(np.float32(0), np.float32(1)))
+
+#: The longest stay a listing takes. In no index, so always tested after the scan.
+LONGEST_STAY: Final = "maximum_nights"
 
 # Enough to rank a result and show it without a second round trip, and no
 # large text: `description`, `doc_text` and the amenity array are fetched per
@@ -281,12 +285,29 @@ def _any_of(column: str, values: Sequence[int]) -> Condition:
     )
 
 
+def _takes_a_stay_of(nights: int) -> Condition:
+    """Leaves out the listings known to take only shorter stays.
+
+    One that states no longest stay is kept, because unknown is not a refusal.
+    """
+    return Condition(
+        clause=sql.SQL("({column} < {nights}) IS NOT TRUE").format(
+            column=sql.Identifier(LONGEST_STAY), nights=sql.Placeholder()
+        ),
+        params=(nights,),
+        column=LONGEST_STAY,
+        pushed_down=False,
+    )
+
+
 def _scalar_conditions(filters: Filters) -> list[Condition]:
     conditions = []
     for field, spec in _SCALAR_FILTERS.items():
         value = getattr(filters, field)
         if value is not None:
             conditions.append(_compare(spec.column, spec.operator, value))
+    if filters.stay_nights is not None:
+        conditions.append(_takes_a_stay_of(filters.stay_nights))
     return conditions
 
 

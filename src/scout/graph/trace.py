@@ -593,7 +593,7 @@ def _caveats(attempt: Attempt, names: LookupNames) -> list[str]:
 
 def _checked_after(attempt: Attempt) -> str:
     """The filters the index could not take, as the arguments a tool is called with."""
-    columns = attempt.post_filter_columns
+    columns = attempt.weakened_by
     return listed(filter_arguments(columns, attempt.filters) or list(columns), "and")
 
 
@@ -1047,11 +1047,14 @@ def filters_to_json(filters: Filters, names: LookupNames) -> dict[str, Any]:
     """Every filter field, constrained or not, with lookups as names.
 
     An unconstrained field is ``null`` or ``[]``, never absent, so a consumer
-    reads the same keys from every run.
+    reads the same keys from every run. ``stay_nights`` is left out: it is the
+    ``max_minimum_nights`` of the request, or of the search if the request had none.
     """
     out: dict[str, Any] = {}
     for field in Filters.model_fields:
         value = getattr(filters, field)
+        if field == "stay_nights":
+            continue
         if field in _ID_FIELDS:
             out[_ID_FIELDS[field].names_key] = names.names(field, value)
         elif field == "amenities":

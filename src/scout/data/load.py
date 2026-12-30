@@ -89,6 +89,7 @@ _LISTING_COLUMNS = (
     "beds",
     "bathrooms",
     "minimum_nights",
+    "maximum_nights",
     "rating",
     "location_score",
     "cleanliness_score",
@@ -119,6 +120,7 @@ CREATE TEMP TABLE listings_staging (
     beds              int2,
     bathrooms         float4,
     minimum_nights    int4   NOT NULL,
+    maximum_nights    int4,
     rating            float4,
     location_score    float4,
     cleanliness_score float4,
@@ -152,13 +154,13 @@ _UPSERT_LISTINGS = """
 INSERT INTO listings (
     source_listing_id, name, description, neighbourhood_id, room_type_id,
     property_type_id, latitude, longitude, price_gbp, accommodates, bedrooms, beds,
-    bathrooms, minimum_nights, rating, location_score, cleanliness_score,
+    bathrooms, minimum_nights, maximum_nights, rating, location_score, cleanliness_score,
     number_of_reviews, instant_bookable, host_is_superhost, amenities
 )
 SELECT DISTINCT ON (source_listing_id)
     source_listing_id, name, description, neighbourhood_id, room_type_id,
     property_type_id, latitude, longitude, price_gbp, accommodates, bedrooms, beds,
-    bathrooms, minimum_nights, rating, location_score, cleanliness_score,
+    bathrooms, minimum_nights, maximum_nights, rating, location_score, cleanliness_score,
     number_of_reviews, instant_bookable, host_is_superhost, amenities
 FROM listings_staging
 ORDER BY source_listing_id, ctid
@@ -176,6 +178,7 @@ ON CONFLICT (source_listing_id) DO UPDATE SET
     beds              = EXCLUDED.beds,
     bathrooms         = EXCLUDED.bathrooms,
     minimum_nights    = EXCLUDED.minimum_nights,
+    maximum_nights    = EXCLUDED.maximum_nights,
     rating            = EXCLUDED.rating,
     location_score    = EXCLUDED.location_score,
     cleanliness_score = EXCLUDED.cleanliness_score,
@@ -276,6 +279,7 @@ class LoadReport:
     property_types_collapsed: int
     amenities: int
     documents_changed: int
+    longest_stays_unread: int
     elapsed_s: float
 
 
@@ -290,6 +294,8 @@ class _RowStats:
     # that are in the file but could not be stored, which is not the same thing
     # as a listing that has left the snapshot.
     rejected_ids: set[int] = field(default_factory=set)
+    # Rows kept with a longest stay that could not be read, so stored as unknown.
+    longest_stays_unread: int = 0
 
     def record(self, exc: RowParseError, source_id: int | None = None) -> None:
         self.rejected += 1
@@ -470,6 +476,7 @@ def load_into(
         property_types_collapsed=vocabulary.collapsed_property_types,
         amenities=len(vocabulary.amenities),
         documents_changed=documents.changed,
+        longest_stays_unread=listing_stats.longest_stays_unread,
         elapsed_s=time.monotonic() - started,
     )
 
@@ -583,6 +590,7 @@ def _copy_listings(
                     listing.beds,
                     listing.bathrooms,
                     listing.minimum_nights,
+                    listing.maximum_nights,
                     listing.rating,
                     listing.location_score,
                     listing.cleanliness_score,
@@ -637,6 +645,8 @@ def _parsed_listings(path: Path, stats: _RowStats) -> Iterator[ListingRow]:
             stats.record(exc, _readable_source_id(raw))
             logger.debug("listing row %d rejected: %s", stats.seen, exc)
             continue
+        if listing.maximum_nights is None and (raw["maximum_nights"] or "").strip():
+            stats.longest_stays_unread += 1
         yield listing
 
 

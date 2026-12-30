@@ -674,6 +674,8 @@ def data_load(
     if report.listings_rejected:
         reasons = ", ".join(f"{column}: {count}" for column, count in report.listing_rejections)
         print(f"  rejected       : {report.listings_rejected:,} ({reasons})")
+    if report.longest_stays_unread:
+        print(f"  longest stays  : {report.longest_stays_unread:,} not readable, kept as unknown")
     if report.listings_duplicated:
         print(f"  duplicates     : {report.listings_duplicated:,} repeated ids, first kept")
     if report.listings_removed:

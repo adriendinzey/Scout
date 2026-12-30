@@ -125,6 +125,17 @@ def test_a_place_too_small_for_the_group_is_never_offered() -> None:
     assert offered(small, asked=asked) == {}
 
 
+def test_a_place_that_does_not_take_the_stay_is_never_offered() -> None:
+    """One that insists on a longer stay is a backup, because the guest could stay longer."""
+    asked = Filters(max_minimum_nights=14, stay_nights=14)
+    too_short = ranked(1, "stay_nights")
+    assert offered(too_short, ranked(2), asked=asked) == {2: None}
+    assert offered(too_short, asked=asked) == {}
+    assert offered(ranked(3, "max_minimum_nights", minimum_nights=21), asked=asked) == {
+        3: "If you could stay 21 nights instead of 14"
+    }
+
+
 @pytest.mark.parametrize(
     ("rating", "reviews", "kept"),
     [(3.49, 3, False), (1.0, 300, False), (3.5, 3, True), (1.0, 2, True), (None, 0, True)],

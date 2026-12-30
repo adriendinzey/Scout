@@ -215,8 +215,8 @@ def test_every_declared_filter_field_is_mapped_to_sql() -> None:
     constraint the user asked for. Nothing else in the suite would catch it,
     because every other test names the fields it exercises.
     """
-    handled = set(_SCALAR_FILTERS) | set(_DISJUNCTIVE_FILTERS) | {"amenities", "near"}
-    assert set(Filters.model_fields) == handled
+    in_tables = set(_SCALAR_FILTERS) | set(_DISJUNCTIVE_FILTERS)
+    assert set(Filters.model_fields) == in_tables | {"amenities", "near", "stay_nights"}
 
 
 def test_scalar_conditions_combine_with_and_in_a_stable_order() -> None:
@@ -285,6 +285,31 @@ def test_both_price_bounds_become_two_conditions_on_one_column() -> None:
     query = only(plan_for(Filters(min_price=50, max_price=200)))
     assert where_of(query) == '"price_gbp" >= %s AND "price_gbp" <= %s'
     assert query.params == (EMBEDDING, 50.0, 200.0, EMBEDDING, 10)
+
+
+# ----------------------------------------------------------- the longest stay --
+
+
+def test_a_stay_leaves_out_only_the_listings_known_to_take_shorter_ones() -> None:
+    """Not `>=`, which a listing stating no longest stay would fail."""
+    plan = plan_for(Filters(stay_nights=14))
+    assert where_of(only(plan)) == '("maximum_nights" < %s) IS NOT TRUE'
+    assert only(plan).params == (EMBEDDING, 14, EMBEDDING, 10)
+    assert plan.null_excluding_columns == ()
+
+
+def test_the_longest_stay_is_recorded_as_tested_after_the_scan() -> None:
+    plan = plan_for(Filters(max_minimum_nights=14, stay_nights=14))
+    assert plan.post_filter_columns == ("maximum_nights",)
+    assert where_of(only(plan)).startswith('"minimum_nights" <= %s AND ("maximum_nights" < ')
+
+
+def test_the_two_ends_of_a_stay_are_measured_apart() -> None:
+    """A listing that insists on more nights is a trade. One that takes fewer is not."""
+    assert Filters(max_minimum_nights=14, stay_nights=14).apart() == {
+        "max_minimum_nights": Filters(max_minimum_nights=14),
+        "stay_nights": Filters(stay_nights=14),
+    }
 
 
 # ---------------------------------------------------------------- the box --

@@ -18,11 +18,14 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from typing import Any, ClassVar
 
 import psycopg
 import pytest
 from psycopg import sql
 from psycopg.rows import TupleRow
+from scripts import fill_longest_stays
+from scripts.fill_longest_stays import Filled, fill
 
 from scout.config import get_settings
 from scout.data import document as document_module
@@ -32,6 +35,7 @@ from scout.data.document import (
     read_document,
     write_documents,
 )
+from scout.data.index import BRINDLE_INDEX, PGVECTOR_INDEX
 from scout.data.load import LoadError, LoadReport, load_into
 from scout.data.migrate import apply_migrations
 from scout.data.parsers import MIN_PROPERTY_TYPE_LISTINGS, OTHER_PROPERTY_TYPE
@@ -42,6 +46,7 @@ TEST_SCHEMA = "scout_load_test"
 
 SNAPSHOT_DATE = date(2026, 6, 19)
 MAX_REVIEWS = 2
+INDEXES = (BRINDLE_INDEX, PGVECTOR_INDEX)
 
 # The columns the snapshot ships, in its order. The personal ones are here on
 # purpose: a loader can only be shown dropping them if they were present.
@@ -70,6 +75,7 @@ LISTING_HEADER = (
     "amenities",
     "price",
     "minimum_nights",
+    "maximum_nights",
     "number_of_reviews",
     "review_scores_rating",
     "review_scores_location",
@@ -127,6 +133,7 @@ def listing(source_id: int, **overrides: str) -> dict[str, str]:
         "amenities": '["Wifi", "Kitchen"]',
         "price": "$150.00",
         "minimum_nights": "2",
+        "maximum_nights": "365",
         "number_of_reviews": "0",
         "review_scores_rating": "4.80",
         "review_scores_location": "4.70",
@@ -158,6 +165,7 @@ def default_listings() -> list[dict[str, str]]:
             host_is_superhost="t",
             amenities='["Wifi", "Kitchen", "Dedicated workspace"]',
             price="$1,234.00",
+            maximum_nights="7",
             number_of_reviews="4",
         ),
         listing(
@@ -179,6 +187,7 @@ def default_listings() -> list[dict[str, str]]:
             property_type="Lighthouse",
             bathrooms_text="Shared half-bath",
             price="$300.00",
+            maximum_nights="",
         ),
         # NOT NULL in the schema, missing in the file: five real London listings
         # look like this, and half a listing is not stored.
@@ -279,6 +288,15 @@ def embed(conn: psycopg.Connection[TupleRow], source_id: int) -> None:
     )
 
 
+def longest_stays(conn: psycopg.Connection[TupleRow]) -> dict[int, int | None]:
+    """Of the three listings written by hand, by their ids in the file."""
+    rows = conn.execute(
+        "SELECT source_listing_id, maximum_nights FROM listings WHERE source_listing_id = ANY(%s)",
+        ([CANAL, PARK_ROOM, LIGHTHOUSE],),
+    )
+    return {int(source_id): nights for source_id, nights in rows}
+
+
 def scalar(conn: psycopg.Connection[TupleRow], query: str, *args: object) -> object:
     row = conn.execute(query, args or None).fetchone()
     assert row is not None
@@ -344,6 +362,12 @@ class TestWhatOneLoadWrites:
     ) -> None:
         """The snapshot stopped publishing the column; NULL is what it now says."""
         assert scalar(conn, "SELECT count(*) FROM listings WHERE instant_bookable IS NOT NULL") == 0
+
+    def test_the_longest_stay_is_kept_and_unknown_where_the_file_says_none(
+        self, conn: psycopg.Connection[TupleRow], loaded: tuple[LoadReport, Snapshot]
+    ) -> None:
+        assert longest_stays(conn) == {CANAL: 7, PARK_ROOM: 365, LIGHTHOUSE: None}
+        assert loaded[0].longest_stays_unread == 0, "none is not one that could not be read"
 
     def test_a_half_bath_is_half_a_bathroom(
         self, conn: psycopg.Connection[TupleRow], loaded: tuple[LoadReport, Snapshot]
@@ -576,6 +600,15 @@ class TestReloading:
             "SELECT embedding IS NOT NULL FROM listings WHERE source_listing_id = %s",
             CANAL,
         )
+
+    def test_a_reload_fills_in_a_longest_stay_the_database_did_not_have(
+        self, conn: psycopg.Connection[TupleRow], loaded: tuple[LoadReport, Snapshot]
+    ) -> None:
+        conn.execute("UPDATE listings SET maximum_nights = NULL")
+
+        load(conn, loaded[1])
+
+        assert longest_stays(conn) == {CANAL: 7, PARK_ROOM: 365, LIGHTHOUSE: None}
 
     def test_an_embedding_is_dropped_when_the_document_it_was_built_from_changed(
         self, conn: psycopg.Connection[TupleRow], loaded: tuple[LoadReport, Snapshot]
@@ -875,6 +908,170 @@ class TestReloading:
         assert scalar(conn, "SELECT indexed_column FROM amenities WHERE name = 'Wifi'") is None
 
 
+class TestFillingInTheLongestStays:
+    """`scripts/fill_longest_stays.py`, on a database loaded before the column was."""
+
+    WRITTEN: ClassVar[dict[int, int | None]] = {CANAL: 7, PARK_ROOM: 365, LIGHTHOUSE: None}
+
+    @pytest.fixture
+    def before(
+        self, conn: psycopg.Connection[TupleRow], loaded: tuple[LoadReport, Snapshot]
+    ) -> Iterator[Snapshot]:
+        """Loaded, with stand-ins for the embeddings and the two indexes, and no stay stored."""
+        conn.execute("UPDATE listings SET maximum_nights = NULL")
+        conn.execute("UPDATE listings SET embedding = ARRAY[0.1, id]::real[]::brindle_vector")
+        self._drop_indexes(conn)
+        self._build_indexes(conn, TEST_SCHEMA)
+        yield loaded[1]
+        self._drop_indexes(conn)
+
+    @staticmethod
+    def _build_indexes(conn: psycopg.Connection[TupleRow], schema: str) -> None:
+        for index in INDEXES:
+            conn.execute(
+                sql.SQL("CREATE INDEX {} ON {} (id)").format(
+                    sql.Identifier(index), sql.Identifier(schema, "listings")
+                )
+            )
+
+    @staticmethod
+    def _drop_indexes(conn: psycopg.Connection[TupleRow]) -> None:
+        """In this schema only: `public` is on the path too, and may hold the real ones."""
+        for index in INDEXES:
+            name = sql.Identifier(TEST_SCHEMA, index)
+            conn.execute(sql.SQL("DROP INDEX IF EXISTS {}").format(name))
+
+    @staticmethod
+    def _everything_else(conn: psycopg.Connection[TupleRow]) -> list[TupleRow]:
+        """Every column of every listing but the one that is filled in."""
+        return conn.execute(
+            "SELECT to_jsonb(l) - 'maximum_nights' - 'embedding', l.embedding::real[] "
+            "FROM listings l ORDER BY id"
+        ).fetchall()
+
+    @staticmethod
+    def _indexes_there(conn: psycopg.Connection[TupleRow], schema: str = TEST_SCHEMA) -> object:
+        return scalar(
+            conn,
+            "SELECT count(*) FROM pg_indexes WHERE schemaname = %s AND indexname = ANY(%s)",
+            schema,
+            list(INDEXES),
+        )
+
+    def _fill(
+        self, conn: psycopg.Connection[TupleRow], snapshot: Snapshot, **changed: Any
+    ) -> Filled:
+        asked = {"snapshot_date": SNAPSHOT_DATE, "write": True, **changed}
+        return fill(conn, snapshot.listings_csv, **asked)
+
+    def test_it_writes_that_column_and_no_other_and_drops_the_indexes(
+        self, conn: psycopg.Connection[TupleRow], before: Snapshot
+    ) -> None:
+        rest = self._everything_else(conn)
+        listings = len(default_listings()) - 1
+
+        found = self._fill(conn, before)
+
+        # The lighthouse states none, so there is nothing to write for it.
+        assert found == Filled(listings=listings, to_fill=listings - 1)
+        assert longest_stays(conn) == self.WRITTEN
+        assert self._everything_else(conn) == rest
+        assert self._indexes_there(conn) == 0
+
+    def test_a_second_run_finds_nothing_to_do_and_leaves_the_indexes(
+        self, conn: psycopg.Connection[TupleRow], before: Snapshot
+    ) -> None:
+        self._fill(conn, before)
+        self._build_indexes(conn, TEST_SCHEMA)
+
+        assert self._fill(conn, before).to_fill == 0
+        assert self._indexes_there(conn) == 2
+
+    def test_it_never_touches_an_index_outside_its_own_schema(
+        self, conn: psycopg.Connection[TupleRow], before: Snapshot
+    ) -> None:
+        """`DROP INDEX IF EXISTS` walks the search path, and `public` is on this one. With none
+        of its own left to find, a bare name would drop the real ones."""
+        self._drop_indexes(conn)
+        decoy = "scout_fill_decoy"
+        drop = sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(decoy))
+        path = sql.SQL("SET search_path TO {}, {}, public")
+        mine = sql.Identifier(TEST_SCHEMA)
+        conn.execute(drop)
+        conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(decoy)))
+        try:
+            conn.execute(
+                sql.SQL("CREATE TABLE {} (id int4)").format(sql.Identifier(decoy, "listings"))
+            )
+            self._build_indexes(conn, decoy)
+            conn.execute(path.format(mine, sql.Identifier(decoy)))
+
+            assert self._fill(conn, before).to_fill
+            assert self._indexes_there(conn, decoy) == 2
+        finally:
+            conn.execute(sql.SQL("SET search_path TO {}, public").format(mine))
+            conn.execute(drop)
+
+    def test_it_gives_up_on_a_lock_somebody_else_holds(
+        self,
+        conn: psycopg.Connection[TupleRow],
+        before: Snapshot,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Every later reader would queue behind it. The statement timeout is this test's own, so
+        that waiting for ever fails it rather than hanging it."""
+        monkeypatch.setattr(fill_longest_stays, "LOCK_TIMEOUT", "100ms")
+        with psycopg.connect(get_settings().database_url) as reader:
+            reader.execute(
+                sql.SQL("SELECT 1 FROM {} LIMIT 1").format(sql.Identifier(TEST_SCHEMA, "listings"))
+            )
+            conn.execute("SET statement_timeout = '3s'")
+            try:
+                with pytest.raises(psycopg.errors.LockNotAvailable):
+                    self._fill(conn, before)
+            finally:
+                conn.execute("RESET statement_timeout")
+            reader.rollback()
+
+        assert set(longest_stays(conn).values()) == {None}
+        assert self._indexes_there(conn) == 2
+
+    def test_a_longest_stay_nobody_can_read_stays_unknown_as_a_load_leaves_it(
+        self, conn: psycopg.Connection[TupleRow], before: Snapshot
+    ) -> None:
+        rows = [
+            row | ({"maximum_nights": "9999999999"} if row["id"] == str(CANAL) else {})
+            for row in default_listings()
+        ]
+        before.write(rows, default_reviews())
+
+        self._fill(conn, before)
+
+        assert longest_stays(conn) == {CANAL: None, PARK_ROOM: 365, LIGHTHOUSE: None}
+
+    def test_without_write_it_only_counts(
+        self, conn: psycopg.Connection[TupleRow], before: Snapshot
+    ) -> None:
+        assert self._fill(conn, before, write=False).to_fill == len(default_listings()) - 2
+        assert set(longest_stays(conn).values()) == {None}
+        assert self._indexes_there(conn) == 2
+
+    def test_another_snapshot_s_file_changes_nothing(
+        self, conn: psycopg.Connection[TupleRow], before: Snapshot
+    ) -> None:
+        with pytest.raises(LoadError, match="listing ids differ"):
+            self._fill(conn, before, snapshot_date=date(2026, 9, 1))
+        before.write(default_listings()[1:], default_reviews())
+        with pytest.raises(LoadError, match=r"^1 of \d+ listings are not in"):
+            self._fill(conn, before)
+        before.write([*default_listings(), listing(CANAL)], default_reviews())
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            self._fill(conn, before)
+
+        assert set(longest_stays(conn).values()) == {None}
+        assert self._indexes_there(conn) == 2
+
+
 class TestSnapshotsThatWouldOtherwiseKillTheLoad:
     """Shapes London does not have, which a reload or another city may.
 
@@ -941,6 +1138,24 @@ class TestSnapshotsThatWouldOtherwiseKillTheLoad:
         assert second.listings_loaded == first.listings_loaded
         assert second.listings_rejected == 3
         assert dict(second.listing_rejections) == {"minimum_nights": 1, "name": 1, "bedrooms": 1}
+
+    def test_a_longest_stay_nobody_can_read_costs_no_listing_and_is_counted(
+        self, conn: psycopg.Connection[TupleRow], loaded: tuple[LoadReport, Snapshot]
+    ) -> None:
+        """Such as one too large for the column. Unknown is not a refusal."""
+        first, snapshot = loaded
+        unread = {str(CANAL): "9999999999", str(PARK_ROOM): "0"}
+        rows = [
+            row | {"maximum_nights": unread.get(row["id"], row["maximum_nights"])}
+            for row in default_listings()
+        ]
+        snapshot.write(rows, default_reviews())
+
+        second = load(conn, snapshot)
+
+        assert second.listings_loaded == first.listings_loaded
+        assert second.longest_stays_unread == 2
+        assert longest_stays(conn) == {CANAL: None, PARK_ROOM: None, LIGHTHOUSE: None}
 
     def test_a_truncated_download_is_a_load_error_not_a_traceback(
         self, conn: psycopg.Connection[TupleRow], loaded: tuple[LoadReport, Snapshot]
