@@ -77,6 +77,7 @@ LEVEL: Final = 1e-6
 EF_SWEEP: Final = (40, 100, 200, 400, 1_000)
 
 _SEED: Final = 20_261_230
+_EXIT_S: Final = 0.02
 
 
 # ---------------------------------------------------------------- the methods --
@@ -544,7 +545,7 @@ def measure_retrieval(
             "builds": read_builds(watching),
         }
         watch = LoadWatch(watching, limit_cores=max_busy_cores)
-        # Before minutes of reading plans, as well as before anything is timed.
+        # Each round is watched as well. This saves the minute of reading plans before them.
         watch.check("at the start")
         on_stage("building ordinary indexes on the filter columns, to be rolled back")
         with new_backend(database_url) as apart, filter_indexes(apart) as size:
@@ -560,7 +561,6 @@ def measure_retrieval(
                         connection(name), searches[at][name], case, ef_search=effort
                     )
                     scored[at].runs.setdefault(name, {})[effort] = run
-            watch.check("before the timed searches")
             for number in range(1, cold_rounds + 1):
                 on_stage(f"cold, round {number} of {cold_rounds}: a new connection each time")
                 with watch.during(f"cold (round {number})") as own:
@@ -569,6 +569,9 @@ def measure_retrieval(
                             run, ms = timed(conn, own, *turn)
                             run.cold_ms.append(ms)
                             run.connection_bytes.append(read_backend_memory(conn).private)
+                        # The server's process for it takes a moment to go, and beside the
+                        # next one it would read as other work.
+                        time.sleep(_EXIT_S)
             for number in range(1, warm_rounds + 1):
                 on_stage(f"warm, round {number} of {warm_rounds}")
                 with watch.during(f"warm (round {number})") as own:

@@ -216,12 +216,19 @@ def test_one_command_measures_every_method_on_every_query_and_writes_one_file(
     workspace: Path, corpus: Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     opened: list[str] = []
+    ran_on: dict[int, set[str]] = {}
+    really = retrieval.run_search
 
     def counted(url: str) -> Any:
         opened.append(url)
         return new_backend(url)
 
+    def noted(conn: Connection, search: retrieval.Search, **options: Any) -> Any:
+        ran_on.setdefault(conn.info.backend_pid, set()).add(search.method.name)
+        return really(conn, search, **options)
+
     monkeypatch.setattr(retrieval, "new_backend", counted)
+    monkeypatch.setattr(retrieval, "run_search", noted)
     indexes = "SELECT indexrelid::regclass::text FROM pg_index WHERE indrelid = %s::regclass"
     table = (in_schema("listings").as_string(corpus),)
     before = set(corpus.execute(indexes, table).fetchall())
@@ -268,6 +275,11 @@ def test_one_command_measures_every_method_on_every_query_and_writes_one_file(
     # Everything it built is gone again.
     assert set(corpus.execute(indexes, table).fetchall()) == before
 
+    # The ordinary indexes are on one connection, and only the methods that say so met them.
+    ordinary = {method.name for method in METHODS if method.ordinary}
+    (apart,) = [names for names in ran_on.values() if FILTERS_INDEXED.name in names]
+    assert apart == ordinary
+    assert any(query["runs"][FILTERS_INDEXED.name]["100"]["chosen"] for query in run["queries"])
     # A search is cold once, so each one had a connection of its own, beside three others.
     assert len(opened) == 3 + 4 * len([method for method in METHODS if not method.ordinary])
 
@@ -291,6 +303,7 @@ def test_a_busy_machine_stops_it_before_anything_is_timed_or_written(workspace: 
     result = _run("--max-busy-cores", "-1")
     assert result.exit_code == 1
     assert "when the machine is idle" in result.stderr
+    assert "reading the plans" not in result.stderr
     assert list((workspace / "eval" / "runs").iterdir()) == []
 
 
@@ -331,6 +344,15 @@ def test_labels_for_another_snapshot_stop_it(workspace: Path) -> None:
     assert "2025-06-01 Synthetic City snapshot" in result.stderr
 
 
+def test_labels_that_belong_to_no_query_stop_it(workspace: Path) -> None:
+    """A renamed query would lose its labels, and its precision with them, unnoticed."""
+    labels = workspace / "eval" / "labels"
+    (labels / "two-areas.json").rename(labels / "three-areas.json")
+    result = _run()
+    assert result.exit_code == 1
+    assert "three-areas.json belongs to no query" in result.stderr
+
+
 def test_a_query_nobody_judged_stops_it(workspace: Path) -> None:
     (workspace / "eval" / "labels" / "two-areas.json").unlink()
     result = _run()
@@ -338,25 +360,49 @@ def test_a_query_nobody_judged_stops_it(workspace: Path) -> None:
     assert "two-areas matches listings, and eval/labels has none judged" in result.stderr
 
 
-@pytest.mark.parametrize(
-    ("change", "restore"),
-    [
-        (
-            "UPDATE {} SET listing_count = listing_count + 1",
-            "UPDATE {} SET listing_count = listing_count - 1",
-        ),
-    ],
-)
 def test_an_index_over_other_listings_than_were_loaded_stops_it(
-    workspace: Path, corpus: Connection, change: str, restore: str
+    workspace: Path, corpus: Connection
 ) -> None:
-    corpus.execute(sql.SQL(change).format(in_schema("data_snapshot")))
+    grow = sql.SQL("UPDATE {} SET listing_count = listing_count + %s").format(
+        in_schema("data_snapshot")
+    )
+    corpus.execute(grow, (1,))
     try:
         result = _run("--max-busy-cores", "99")
     finally:
-        corpus.execute(sql.SQL(restore).format(in_schema("data_snapshot")))
+        corpus.execute(grow, (-1,))
     assert result.exit_code == 1
     assert "the indexes were built over [3000, 3000]" in result.stderr
+
+
+def test_a_missing_rival_stops_it(conn: Connection, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without its index pgvector is an exact scan, and its line would look perfect."""
+    built = retrieval.read_build_records(conn)
+    only = {name: record for name, record in built.items() if name == BRINDLE.index}
+    monkeypatch.setattr(retrieval, "read_build_records", lambda _conn: only)
+    with pytest.raises(MeasurementError, match="there is no listings_embedding_hnsw"):
+        retrieval.read_builds(conn)
+
+
+def test_data_loaded_again_during_the_run_spoils_it(
+    workspace: Path, corpus: Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    really = eval_cli.measure_retrieval
+
+    def reloaded(*args: Any, **options: Any) -> Any:
+        measured = really(*args, **options)
+        corpus.execute(
+            sql.SQL("UPDATE {} SET loaded_at = loaded_at + interval '1 second'").format(
+                in_schema("data_snapshot")
+            )
+        )
+        return measured
+
+    monkeypatch.setattr(eval_cli, "measure_retrieval", reloaded)
+    result = _run("--max-busy-cores", "99")
+    assert result.exit_code == 1
+    assert "reloaded meanwhile" in result.stderr
+    assert list((workspace / "eval" / "runs").iterdir()) == []
 
 
 def test_an_answer_that_changes_during_the_run_stops_it(
@@ -384,15 +430,25 @@ def test_an_answer_that_changes_during_the_run_stops_it(
 def test_brindle_s_line_is_scouts_search_without_its_check_and_scouts_line_is_with_it(
     corpus: Connection, conn: Connection, retriever: Retriever, settings: Settings
 ) -> None:
-    alone = settings.model_copy(update={"exact_when_short": False})
+    # One listing in seven says nothing of its longest stay, so few of the forty that a scan
+    # returns can take one of 400 nights, and the search comes back short.
+    long_stay = Filters(stay_nights=400)
+    effort = {"ef_search": 40, "candidate_pool": 40}
+    returned = {}
     with open_pool(settings.database_url, max_size=1) as pool:
-        unchecked = Retriever.from_pool(pool, TextEncoder(), settings=alone)
-        for filters in _filter_sets(corpus):
-            searches = _searches(retriever, _case(retriever, filters))
-            for name, scouts in ((BRINDLE.name, unchecked), (SCOUT.name, retriever)):
-                listings, _ = run_search(conn, searches[name], ef_search=100)
+        for method, checks in ((BRINDLE, False), (SCOUT, True)):
+            scouts = Retriever.from_pool(
+                pool,
+                TextEncoder(),
+                settings=settings.model_copy(update={**effort, "exact_when_short": checks}),
+            )
+            for filters in (*_filter_sets(corpus), long_stay):
+                searches = _searches(retriever, _case(retriever, filters))
+                listings, _ = run_search(conn, searches[method.name], ef_search=40)
                 found = scouts.search(filters, TEXT, limit=10).candidates
-                assert listings == [candidate.source_listing_id for candidate in found], name
+                assert listings == [candidate.source_listing_id for candidate in found]
+                returned[method.name] = len(listings)
+    assert returned[BRINDLE.name] < returned[SCOUT.name] == 10
 
 
 def test_every_method_returns_only_listings_that_meet_the_filters(
@@ -426,6 +482,12 @@ def test_a_search_answered_some_other_way_is_caught_both_ways_round(
         )
         _, run = check_search(conn, astray, case, ef_search=100)
         assert (run.other_plan, run.chosen, run.recall) == ("read every listing", False, 1.0)
+
+    # Steered, pgvector's index serves a search that few listings pass. Left alone, Postgres
+    # reads the table for it, and the run counts that.
+    rare = _case(retriever, Filters(max_price=60, min_accommodates=5, min_rating=4.5))
+    _, steered = check_search(conn, _searches(retriever, rare)[ITERATIVE.name], rare, ef_search=100)
+    assert (steered.other_plan, steered.chosen) == (None, False)
 
     unguarded = replace(searches[EXACT.name], method=replace(EXACT, settings={}))
     with pytest.raises(MeasurementError, match="Exact scan used listings_embedding_brindle"):

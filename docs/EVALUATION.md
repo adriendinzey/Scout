@@ -202,7 +202,9 @@ conditions, and no model is called. Each is asked for its ten nearest listings.
   matches is scored on those. So a method that returns too few loses recall for it, and how
   often that happened is printed beside it.
 - **Time, p50 and p95, cold and warm apart,** from sending a statement to its last row, added up
-  where a method needs several. Cold is the first search on a new connection.
+  where a method needs several. Cold is the first search on a new connection. At the pinned
+  version Brindle decodes its whole index then, so warm figures alone would flatter it, and cold
+  ones alone its rivals. Both are always given.
 - **What a connection holds in memory** once it has searched. At the pinned version Brindle keeps
   a copy of its index for each connection, and pgvector does not.
 - **Precision@5** against the labels, for the queries a person judged and for Claude's apart,
@@ -218,7 +220,7 @@ down with whom it could favour:
 
 | Choice | Why, and which way it tilts |
 |---|---|
-| **In the first group Postgres is steered to the vector index.** | Left alone, it answers a search that few listings pass by reading the table, which finds everything. To count that as pgvector's index at work would flatter it, and to leave those searches out would hide where the methods differ most. Steering makes pgvector look worse than it is in use, so the page says how many searches Postgres would have answered another way, and the third group lets it choose |
+| **In the first group Postgres is steered to the vector index.** | Left alone, it may answer a search that few listings pass by reading the table, which finds everything. To count that as an index at work would flatter the index, and to leave those searches out would hide where the methods differ most. Steering makes an index look worse than it is in use, and that falls on the one Postgres would choose less often. So the page says how many searches it would have answered another way, and the third group lets it choose |
 | **The third group has ordinary indexes on the filters.** | That is pgvector's own first advice for a filtered search. It favours pgvector over a database set up as Scout's is, at the price of 29 more indexes. They cover the columns Brindle's index does, so nobody picked them to suit the queries |
 | **"Either of two areas" is one statement for pgvector and one for each area for Brindle,** up to four. | It is how Scout runs Brindle, which at the pinned version cannot test a list in its index. Past four, Scout tests the list afterwards. pgvector tests a list as easily as one value, and somebody using it would write one statement. It favours Brindle on what is found, since it gets up to four times the search effort, and pgvector on time, since Brindle's counts every statement. Those queries have a column of their own |
 | **Both indexes at the same `ef_search`.** | It does not mean the same amount of work for both. That is why the page has the whole range, where recall can be read against time |
