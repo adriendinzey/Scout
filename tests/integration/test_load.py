@@ -1036,6 +1036,19 @@ class TestFillingInTheLongestStays:
         assert set(longest_stays(conn).values()) == {None}
         assert self._indexes_there(conn) == 2
 
+    def test_a_longest_stay_nobody_can_read_stays_unknown_as_a_load_leaves_it(
+        self, conn: psycopg.Connection[TupleRow], before: Snapshot
+    ) -> None:
+        rows = [
+            row | ({"maximum_nights": "9999999999"} if row["id"] == str(CANAL) else {})
+            for row in default_listings()
+        ]
+        before.write(rows, default_reviews())
+
+        self._fill(conn, before)
+
+        assert longest_stays(conn) == {CANAL: None, PARK_ROOM: 365, LIGHTHOUSE: None}
+
     def test_without_write_it_only_counts(
         self, conn: psycopg.Connection[TupleRow], before: Snapshot
     ) -> None:
