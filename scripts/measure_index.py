@@ -50,6 +50,7 @@ from scout.data.measure import (
     MeasurementError,
     Probe,
     Sample,
+    describe_server,
     explain_probe,
     index_size_pages,
     measure_cached_mb,
@@ -58,12 +59,9 @@ from scout.data.measure import (
     measure_uncached,
     measure_warm,
     new_backend,
-    parse_status,
     pool_ceiling,
     pushed_condition,
     read_build_records,
-    read_memory_limit,
-    read_server_file,
     summarize,
 )
 from scout.retrieval.filters import Filters
@@ -87,17 +85,6 @@ QUERIES = (
 #: What docs/DEVELOPMENT.md predicted per listing before anything was measured:
 #: Brindle's 887 bytes at 128 dimensions, with the vector scaled to 384.
 PREDICTED_BYTES_PER_LISTING = 1_900
-
-#: Server settings that change what these numbers mean.
-SERVER_SETTINGS = (
-    "server_version",
-    "shared_buffers",
-    "work_mem",
-    "maintenance_work_mem",
-    "max_connections",
-    "jit",
-    "brindle.cache_max_mb",
-)
 
 
 def say(line: str = "") -> None:
@@ -169,48 +156,14 @@ def build_probes(settings: Settings, encoder: Encoder) -> tuple[list[Probe], dic
     return probes, matching
 
 
-def describe_server(conn: Connection) -> dict[str, Any]:
-    """The machine, versions, settings and snapshot the numbers belong to."""
-    conn.execute("LOAD 'brindle'")  # so that its settings exist to be read
-    cpuinfo = read_server_file(conn, "/proc/cpuinfo").splitlines()
-    models = [line.partition(":")[2].strip() for line in cpuinfo if line.startswith("model name")]
-    snapshot = conn.execute("SELECT city, snapshot_date, listing_count FROM data_snapshot")
-    city, snapshot_date, listings = snapshot.fetchone() or (None, None, None)
-    if listings is None:
-        raise MeasurementError("data_snapshot is empty: run `scout data load` first")
-    return {
-        "machine": {
-            "cpu": models[0] if models else "unknown",
-            "cores": len(models),
-            "memory_bytes": parse_status(read_server_file(conn, "/proc/meminfo"))["MemTotal"],
-            "kernel": read_server_file(conn, "/proc/sys/kernel/osrelease").strip(),
-        },
-        "memory_limit_bytes": read_memory_limit(conn),
-        "server": {
-            name: (conn.execute("SELECT current_setting(%s)", (name,)).fetchone() or (None,))[0]
-            for name in SERVER_SETTINGS
-        },
-        # What has to fit in the server's memory beside its connections: the
-        # shared buffers, and an index rebuild, which runs while searches go on.
-        "reserved_bytes": (
-            conn.execute(
-                "SELECT pg_size_bytes(current_setting('shared_buffers')) "
-                "+ pg_size_bytes(current_setting('maintenance_work_mem'))"
-            ).fetchone()
-            or (0,)
-        )[0],
-        "extensions": dict(
-            conn.execute(
-                "SELECT extname, extversion FROM pg_extension WHERE extname IN ('brindle','vector')"
-            ).fetchall()
-        ),
-        "brindle_commit": read_server_file(conn, "/etc/brindle-commit.txt").strip(),
-        "snapshot": {
-            "city": city,
-            "date": snapshot_date.isoformat(),
-            "listings": listings,
-        },
-    }
+def reserved_bytes(conn: Connection) -> int:
+    """What has to fit in the server's memory beside its connections: the shared
+    buffers, and an index rebuild, which runs while searches go on."""
+    row = conn.execute(
+        "SELECT pg_size_bytes(current_setting('shared_buffers')) "
+        "+ pg_size_bytes(current_setting('maintenance_work_mem'))"
+    ).fetchone()
+    return int(row[0]) if row else 0
 
 
 def by_filters(samples: Sequence[Sample]) -> dict[str, Latency]:
@@ -224,7 +177,9 @@ def measure(settings: Settings, encoder: Encoder, args: argparse.Namespace) -> d
     probes, matching = build_probes(settings, encoder)
     with new_backend(url) as conn:
         size_pages = index_size_pages(conn)
-        manifest = describe_server(conn)
+        manifest = {**describe_server(conn), "reserved_bytes": reserved_bytes(conn)}
+        if manifest["server"]["brindle.cache_max_mb"] is None:
+            raise MeasurementError("this version of Brindle keeps no decoded copy to measure")
         builds = read_build_records(conn)
         conditions = {
             probe.filters: pushed_condition(explain_probe(conn, probe, ef_search=ef_search))
