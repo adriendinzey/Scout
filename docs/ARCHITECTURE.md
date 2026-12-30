@@ -746,7 +746,7 @@ trace names the condition.
 **That was measured for stays of up to 90 nights, and no further.** The longer the stay, the fewer
 listings take it, and the more of what the scan returns is thrown away: two London listings in
 three do not take one of over a year. On another set of made-up listings, a full search inside one
-neighbourhood began to miss closer matches from a stay of about 200 nights. The trace does not say
+neighbourhood began to miss more closer matches from a stay of about 200 nights. The trace does not say
 so: for a stay of more than 90 nights, a full search with no note under it may still have missed
 one.
 
@@ -946,9 +946,9 @@ recomputes them from the amenity array in the same transaction, and
 
 `0005` adds `maximum_nights`, the longest stay a listing takes. It is the one nullable
 column a filter reads without leaving out the listings that do not state it, because the
-condition is `(maximum_nights < nights) IS NOT TRUE`. A value the load cannot read, one below 1 and
-one too large for the column are stored as unknown, and the load says how many. So a database that is migrated and
-not loaded again answers as it did before.
+condition is `(maximum_nights < nights) IS NOT TRUE`. So a database that is migrated and not
+loaded again answers as it did before. A value the load cannot read, one below 1 and one too
+large for the column are stored as unknown, and the load says how many.
 
 **Where the listings are already loaded, it has to be filled in:**
 
