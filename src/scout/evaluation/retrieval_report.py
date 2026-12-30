@@ -8,6 +8,7 @@ for a difference: the same words whichever way it falls.
 from __future__ import annotations
 
 import textwrap
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any, Final
@@ -42,7 +43,13 @@ _WIDTH: Final = 100
 #: What is compared, like with like: the index by itself against everything else that could
 #: have answered, and then the two extensions with Postgres choosing.
 _RIVALS: Final[Mapping[str, Sequence[str]]] = {
-    BRINDLE.name: [ITERATIVE.name, AFTERWARDS.name, EXACT.name, FILTERS_INDEXED.name],
+    BRINDLE.name: [
+        ITERATIVE.name,
+        UNCAPPED.name,
+        AFTERWARDS.name,
+        EXACT.name,
+        FILTERS_INDEXED.name,
+    ],
     BRINDLE_FREE.name: [ITERATIVE_FREE.name, AFTERWARDS_FREE.name],
 }
 
@@ -113,7 +120,11 @@ def precision(run: Run) -> tuple[float, float]:
 
 
 def precision_difference(ours: Sequence[Run], theirs: Sequence[Run]) -> Difference:
-    """As wide as the interval gets, whatever the listings nobody judged turn out to be."""
+    """As wide as the interval gets, whatever the listings nobody judged turn out to be.
+
+    Wider than it need be where both returned the same one, so this can miss a difference
+    that is there. It cannot find one that is not.
+    """
     (low, high), (their_low, their_high) = (
         [*zip(*map(precision, runs), strict=True)] for runs in (ours, theirs)
     )
@@ -156,6 +167,12 @@ def summarize_run(scored: Sequence[Scored], *, ef_search: int) -> dict[str, Any]
     return {
         "queries": len(fair),
         "left_out": len(scored) - len(fair),
+        "answered_otherwise": Counter(
+            method.name
+            for query in scored
+            for method in ALONE
+            if query.runs[method.name][ef_search].other_plan is not None
+        ),
         "either_or": sum(query.either_or for query in fair),
         "has_stay": sum(query.has_stay for query in fair),
         "groups": {
@@ -182,7 +199,7 @@ def summarize_run(scored: Sequence[Scored], *, ef_search: int) -> dict[str, Any]
                 "queries": len(queries),
                 "methods": {
                     method.name: _figures([query.runs[method.name][effort] for query in queries])
-                    for method in (*ALONE, UNCAPPED)
+                    for method in ALONE
                     if queries and effort in fair[0].runs[method.name]
                 },
             }
@@ -213,7 +230,11 @@ def _answered(scored: Sequence[Scored], effort: int) -> list[Scored]:
     return [
         query
         for query in scored
-        if all(query.runs[method.name][effort].other_plan is None for method in ALONE)
+        if all(
+            query.runs[method.name][effort].other_plan is None
+            for method in ALONE
+            if effort in query.runs[method.name]
+        )
     ]
 
 
@@ -363,7 +384,7 @@ def report(run: dict[str, Any]) -> Iterator[str]:
                 ["", *efforts],
                 counts(efforts),
                 *_titled(
-                    {title: [*names, UNCAPPED.name] for title, names in [*groups.items()][:1]},
+                    dict([*groups.items()][:1]),
                     lambda _, name: found_and_took(efforts, name),
                 ),
             ],
@@ -403,9 +424,10 @@ def _notes(run: dict[str, Any]) -> list[str]:
     summary, cap, ordinary = run["summary"], run["fanout_cap"], run["ordinary_indexes"]
     ours, theirs = run["builds"][BRINDLE_INDEX], run["builds"][PGVECTOR_INDEX]
     rows_scanned = int(run["server"]["hnsw.max_scan_tuples"])
+    refused = ", ".join(f"{name} {n}" for name, n in summary["answered_otherwise"].items())
     left_out = (
-        f"Left out of every row: {summary['left_out']} of the searches. Postgres would not answer "
-        "them from one of the vector indexes even when steered to it. The run's file says which."
+        f"Left out of every row: {summary['left_out']} of the searches. Even when steered to it, "
+        f"Postgres did not answer them from the index, for {refused}. The run's file says which."
     )
     return [
         *([left_out] if summary["left_out"] else []),
@@ -419,23 +441,26 @@ def _notes(run: dict[str, Any]) -> list[str]:
         "it would write.",
         f"{summary['has_stay']} give a length of stay. The longest stay a listing takes is in no "
         "index, so Brindle and pgvector both test it on the rows they have found.",
-        f"pgvector's iterative scan stops after {rows_scanned:,} rows, its default. The table by "
-        "search effort has a line without that cap.",
+        f"pgvector's iterative scan stops after {rows_scanned:,} rows, its default. The line "
+        "without a cap has the most rows and memory that pgvector accepts.",
         f"The filters indexed: {ordinary['number']} ordinary indexes, one for each column in "
         f"Brindle's, {format_bytes(ordinary['size_bytes'])} together. They were built for this run "
         "in a transaction that was rolled back, so a new connection never has them, and there is "
         "no cold figure.",
         "The vectors are stored in Brindle's type. An exact scan compares them as they are, but "
-        "pgvector converts each one it compares outside its index, which slows it under any plan.",
-        "The exact scan after a short search is Scout's own, and not Brindle's. It would help "
-        f"pgvector too. An exact scan used up to {1 + summary['methods'][EXACT.name]['workers']} "
+        "pgvector converts each one it returns or compares outside its index. That slows it under "
+        "any plan, where it may compare thousands.",
+        "Scout's line is for a search of ten, the agent's default. Fixed mode asks for twenty, so "
+        "it falls short, and pays for the exact scan, more often. That scan is Scout's own and not "
+        "Brindle's, and would help pgvector too.",
+        f"An exact scan used up to {1 + summary['methods'][EXACT.name]['workers']} "
         "processes at once, and a search of a vector index one.",
         "Cold is the first search on a new connection, to a server with the data already in "
         "memory. The methods took turns, so none had the processor's caches to itself.",
         f"Brindle's index took {ours['build_seconds']:.0f} s to build and "
         f"{format_bytes(ours['size_bytes'])}, with {ours['key_columns']} columns. pgvector's took "
         f"{theirs['build_seconds']:.0f} s and {format_bytes(theirs['size_bytes'])}, with one. Both "
-        "had the same settings and one core.",
+        "had the same settings, and both were held to one core, though pgvector can use several.",
         "One city, one snapshot, one machine, and queries that Claude wrote. No person has checked "
         "the labels Claude made. Ten queries judged by a person are too few for a reliable "
         "interval.",

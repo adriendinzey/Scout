@@ -20,7 +20,6 @@ from scout.data.measure import MeasurementError
 from scout.evaluation.labels import QueryLabels
 from scout.evaluation.retrieval import (
     AFTERWARDS,
-    ALONE,
     BRINDLE,
     EF_SWEEP,
     EXACT,
@@ -28,13 +27,15 @@ from scout.evaluation.retrieval import (
     GROUPS,
     ITERATIVE,
     METHODS,
-    UNCAPPED,
+    SWEPT,
+    Answer,
     Found,
     Method,
     Run,
     Scored,
     compose,
     judged,
+    late_filters,
     other_plan,
     recall,
     turns,
@@ -208,12 +209,6 @@ READ_IT_ALL = {"Node Type": "Sort", "Plans": [{"Node Type": "Seq Scan", "Filter"
 ORDERED = {"Order By": ["(embedding <=> '[1]')"]}
 
 
-def plan_of(method: Method, plan: dict[str, Any], filters: Filters | None = None) -> str | None:
-    searches = compose(filters or Filters(), [1.0], indexed_amenities={}, fanout_cap=1)
-    (query,) = searches[method.name].queries
-    return other_plan(method, query, plan)
-
-
 @pytest.mark.parametrize(
     ("method", "mine", "rival"),
     [(BRINDLE, BRINDLE_INDEX, PGVECTOR_INDEX), (ITERATIVE, PGVECTOR_INDEX, BRINDLE_INDEX)],
@@ -221,35 +216,47 @@ def plan_of(method: Method, plan: dict[str, Any], filters: Filters | None = None
 def test_an_index_is_credited_only_with_an_order_that_came_from_it(
     method: Method, mine: str, rival: str
 ) -> None:
-    assert plan_of(method, scan(mine, **ORDERED)) is None
-    assert plan_of(method, READ_IT_ALL) == "read every listing"
-    assert plan_of(method, scan(rival, **ORDERED)) == f"used {rival}"
+    assert other_plan(method, scan(mine, **ORDERED)) is None
+    assert other_plan(method, READ_IT_ALL) == "read every listing"
+    assert other_plan(method, scan(rival, **ORDERED)) == f"used {rival}"
     # Rows fetched through it and sorted afterwards are an exact scan's.
-    assert plan_of(method, scan(mine)) == f"used {mine}"
+    assert other_plan(method, scan(mine)) == f"used {mine}"
 
 
 @pytest.mark.parametrize("method", [EXACT, FILTERS_INDEXED])
 @pytest.mark.parametrize("index", [BRINDLE_INDEX, PGVECTOR_INDEX])
 def test_an_exact_method_may_not_be_answered_by_a_vector_index(method: Method, index: str) -> None:
-    assert plan_of(method, READ_IT_ALL) is None
-    assert plan_of(method, scan("listings_price_gbp_idx")) is None
-    assert plan_of(method, scan(index, **ORDERED)) == f"used {index}"
+    assert other_plan(method, READ_IT_ALL) is None
+    assert other_plan(method, scan("listings_price_gbp_idx")) is None
+    assert other_plan(method, scan(index, **ORDERED)) == f"used {index}"
+
+
+def late(filter_after: str, asked: Filters | None = None, index: str = BRINDLE_INDEX) -> list[str]:
+    searches = compose(asked or Filters(), [1.0], indexed_amenities={}, fanout_cap=1)
+    (query,) = searches[BRINDLE.name].queries
+    return late_filters(query, scan(index, **ORDERED, Filter=filter_after))
 
 
 def test_brindle_is_held_to_testing_the_filter_in_the_index() -> None:
     """Afterwards it would return the same kind of rows, under a name that says otherwise."""
-    late = scan(BRINDLE_INDEX, **ORDERED, Filter="((price_gbp <= '90'::real) AND (beds >= 2))")
-    assert plan_of(BRINDLE, late) == "tested beds, price_gbp after the scan"
+    assert late("((price_gbp <= '90'::real) AND (beds >= 2))") == ["beds", "price_gbp"]
+    # It cannot do it for the longest stay, or for more areas than Scout fans out to, and
+    # Scout's own statement says so.
+    assert late("((maximum_nights < 9) IS NOT TRUE)", Filters(stay_nights=9)) == []
+    areas = "(neighbourhood_id = ANY ('{1,2}'::integer[]))"
+    assert late(areas, Filters(neighbourhood_ids=(1, 2))) == []
+    assert late(areas) == ["neighbourhood_id"]
     # pgvector never claimed to.
-    assert plan_of(ITERATIVE, {**late, "Plans": [{**late["Plans"][0]}]}) is not None
-    pgvector = scan(PGVECTOR_INDEX, **ORDERED, Filter="(price_gbp <= '90'::real)")
-    assert plan_of(ITERATIVE, pgvector) is None
-    # Nor can Brindle do it for the longest stay, or for more areas than Scout fans out to.
-    stay = scan(BRINDLE_INDEX, **ORDERED, Filter="((maximum_nights < 9) IS NOT TRUE)")
-    assert plan_of(BRINDLE, stay, Filters(stay_nights=9)) is None
-    areas = scan(BRINDLE_INDEX, **ORDERED, Filter="(neighbourhood_id = ANY ('{1,2}'::integer[]))")
-    assert plan_of(BRINDLE, areas, Filters(neighbourhood_ids=(1, 2))) is None
-    assert plan_of(BRINDLE, areas) == "tested neighbourhood_id after the scan"
+    assert late("(price_gbp <= '90'::real)", index=PGVECTOR_INDEX) == []
+
+
+def test_an_answer_is_the_same_when_it_is_as_long_and_as_near() -> None:
+    """Which of two listings at one distance comes tenth is chance, under a parallel scan."""
+    answer = Answer([Found(1, 0.1), Found(2, 0.2)], ms=1.0)
+    assert answer.same_as(Answer([Found(1, 0.1), Found(3, 0.2)], ms=9.0))
+    assert not answer.same_as(Answer([Found(1, 0.1), Found(3, 0.3)], ms=1.0))
+    assert not answer.same_as(Answer([Found(1, 0.1)], ms=1.0))
+    assert not Answer([], ms=1.0).same_as(answer)
 
 
 def test_every_method_is_asked_the_same() -> None:
@@ -299,9 +306,9 @@ def scored(slug: str = "q", *, matches: int = 500, **runs: Run) -> Scored:
         runs={
             method.name: {
                 effort: replace(given.get(method.name, run()))
-                for effort in (EF_SWEEP if method in ALONE else (100,))
+                for effort in (EF_SWEEP if method in SWEPT else (100,))
             }
-            for method in (*METHODS, UNCAPPED)
+            for method in METHODS
         },
     )
 
@@ -350,7 +357,9 @@ def test_a_query_one_index_did_not_answer_is_in_nobodys_figures_and_is_counted()
     summary = summarize_run([kept, dropped], ef_search=100)
     assert (summary["queries"], summary["left_out"]) == (1, 1)
     assert summary["methods"][ITERATIVE.name]["recall"] == 0.5
-    assert "Left out of every row: 1 of the searches" in "\n".join(page([kept, dropped]))
+    printed = " ".join(" ".join(page([kept, dropped])).split())
+    assert "Left out of every row: 1 of the searches" in printed
+    assert "from the index, for pgvector, iterative scan 1." in printed
     with pytest.raises(MeasurementError, match="nothing can be compared"):
         summarize_run([dropped], ef_search=100)
 
@@ -407,7 +416,7 @@ def test_the_page_says_of_one_index_what_it_would_say_of_the_other() -> None:
     assert theirs[0] == rows(behind, BRINDLE.name)[0]
     first = next(iter(GROUPS))
     for lines, winner in ((ahead, BRINDLE.name), (behind, ITERATIVE.name)):
-        group = lines[lines.index(first) + 1 :][:3]
+        group = lines[lines.index(first) + 1 :][: len(GROUPS[first])]
         names = [line.split("  ")[1] for line in group]
         assert names.index(winner) < names.index(
             ITERATIVE.name if winner == BRINDLE.name else BRINDLE.name

@@ -191,10 +191,11 @@ conditions, and no model is called. Each is asked for its ten nearest listings.
 | **Each vector index by itself** | Brindle | The statements Scout sends, with the filter tested inside the index |
 | | pgvector, filtered afterwards | Its HNSW index, with the filter tested on what the scan returns. pgvector's default |
 | | pgvector, iterative scan | The same, going on until enough rows pass (`hnsw.iterative_scan = relaxed_order`), then put in order |
+| | pgvector, iterative, no cap | The same with the most rows and memory it accepts, where the default stops at 20,000 rows |
 | **No vector index** | Exact scan | Every listing that meets the filter is compared. It is **the truth recall is measured against**, and a contender |
 | | Exact scan, filters indexed | The same answer, reached through ordinary PostgreSQL indexes on the 29 filter columns |
 | **Postgres choosing, with the filters indexed as well** | Brindle, and pgvector both ways | For each search Postgres picks the vector index, the ordinary ones or a full scan |
-| **What Scout runs** | Brindle, then exact if short | An exact scan follows a search that comes back short (`docs/ARCHITECTURE.md` § 4) |
+| **What Scout runs, for a search of ten** | Brindle, then exact if short | An exact scan follows a search that comes back short (`docs/ARCHITECTURE.md` § 4) |
 
 **What is reported**
 
@@ -209,7 +210,8 @@ conditions, and no model is called. Each is asked for its ten nearest listings.
   a copy of its index for each connection, and pgvector does not.
 - **Precision@5** against the labels, for the queries a person judged and for Claude's apart,
   with the most that any method could have scored. A listing nobody judged is never counted as
-  a bad one: the score is then a range.
+  a bad one: the score is then a range, and a difference as uncertain as that range allows. So
+  "unclear" there does not mean that there is no difference.
 - **Differences, query by query, with a 95% interval** (a paired bootstrap over the queries).
   One method is said to do better only when the interval leaves out zero.
 - The same split **by how many listings match**, and at **`ef_search` 40 to 1,000**, which run
@@ -220,16 +222,18 @@ down with whom it could favour:
 
 | Choice | Why, and which way it tilts |
 |---|---|
-| **In the first group Postgres is steered to the vector index.** | Left alone, it may answer a search that few listings pass by reading the table, which finds everything. To count that as an index at work would flatter the index, and to leave those searches out would hide where the methods differ most. Steering makes an index look worse than it is in use, and that falls on the one Postgres would choose less often. So the page says how many searches it would have answered another way, and the third group lets it choose |
+| **In the first group Postgres is steered to the vector index.** | Left alone, it may answer a search that few listings pass by reading the table, which finds everything. To count that as an index at work would flatter the index, and to leave those searches out would hide where the methods differ most. Steering makes an index look worse than it is in use, and that falls on the one Postgres would choose less often. So the page says how many searches it would have answered another way, and the third group lets it choose. A search it will not answer from an index even when steered is left out of every row, because rows over different searches do not compare, and the page counts those too |
 | **The third group has ordinary indexes on the filters.** | That is pgvector's own first advice for a filtered search. It favours pgvector over a database set up as Scout's is, at the price of 29 more indexes. They cover the columns Brindle's index does, so nobody picked them to suit the queries |
 | **"Either of two areas" is one statement for pgvector and one for each area for Brindle,** up to four. | It is how Scout runs Brindle, which at the pinned version cannot test a list in its index. Past four, Scout tests the list afterwards. pgvector tests a list as easily as one value, and somebody using it would write one statement. It favours Brindle on what is found, since it gets up to four times the search effort, and pgvector on time, since Brindle's counts every statement. Those queries have a column of their own |
 | **Both indexes at the same `ef_search`.** | It does not mean the same amount of work for both. That is why the page has the whole range, where recall can be read against time |
-| **pgvector's iterative scan keeps its cap of 20,000 rows.** | It is the default. One more line shows the scan without it |
 | **Two distances within 0.000001 count as the same.** | The extensions round differently, and the truth is computed with Brindle's arithmetic. Without this, a tie for tenth place would go Brindle's way |
-| **PostgreSQL's just-in-time compilation is off for every method.** | PostgreSQL turns it on for plans it thinks expensive, and an index it was steered to looks expensive. It would add time to pgvector's side only, for plans PostgreSQL would not have chosen |
-| **Vectors are stored in Brindle's type.** | pgvector's index holds its own copy, so its scans do not notice. But where Postgres picks an exact plan for a pgvector search, every vector compared is converted first. **That counts against pgvector in the third group,** and a table made for pgvector would not have it |
+| **PostgreSQL's just-in-time compilation is off for every method.** | PostgreSQL turns it on for plans it thinks expensive, and an index it was steered to looks expensive. It would add time to pgvector's side only, for plans PostgreSQL would not have chosen. Scout's own searches leave it on |
+| **Vectors are stored in Brindle's type.** | pgvector's index holds its own copy, so its scans do not notice. But it converts the ten vectors it returns, which costs little, and where Postgres picks an exact plan it converts every one it compares, which costs a lot over thousands. **That counts against pgvector, mostly in the third group,** and a table made for pgvector would not have it |
+| **Both indexes are built on one core.** | It makes the two build times comparable and favours Brindle, which at the pinned version can use no more. pgvector can, and would normally finish sooner |
+| **Neither extension is compiled for this processor.** | Both are built to run on any of its kind. Either may be faster when built for one |
 | **Methods take turns, in an order drawn afresh for each query.** | An exact scan empties the processor's caches for whatever runs next, so none may always follow it |
 | **An exact scan may use several processes,** as Postgres decides. | It is what a person would get. The page says how many. An index search uses one |
+| **Scout's line is for a search of ten,** which is the agent's default. | Fixed mode asks for twenty, so it falls short, and pays for the exact scan, more often than this line says. The exact scan is Scout's and not Brindle's |
 | **The longest stay is in no index,** so Brindle and pgvector test it on the rows they found. | The same for both |
 
 In each group the method that found the most is printed first, whichever it is.
@@ -242,8 +246,9 @@ server that has only just started.
 
 **It stops rather than measure something else:** when other work uses more than half a core, when
 an index was not built over the listings that are loaded, when labels belong to another snapshot
-or a query has none, when an exact method does not find the exact answer, and when a search gives
-another answer while it is timed than when its plan was read. It writes one file to `eval/runs/`,
+or a query has none, when an exact method does not find the exact answer, when Brindle tests a
+condition after its scan that belongs inside it, and when a search gives another answer while it
+is timed than when its plan was read. It writes one file to `eval/runs/`,
 with the manifest of § 1 and no listing in it, neither id nor title.
 
 **What the numbers will not show.** Whether Brindle is better in general: they are one city, one

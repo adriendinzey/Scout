@@ -106,12 +106,14 @@ _ITERATIVE: Final = {"hnsw.iterative_scan": "relaxed_order"}
 BRINDLE: Final = Method("Brindle", BRINDLE_INDEX, _STEERED)
 AFTERWARDS: Final = Method("pgvector, filtered afterwards", PGVECTOR_INDEX, _STEERED | _AFTERWARDS)
 ITERATIVE: Final = Method("pgvector, iterative scan", PGVECTOR_INDEX, _STEERED | _ITERATIVE)
-#: An iterative scan gives up after 20,000 rows unless told otherwise, and raising that is
-#: pgvector's own answer to a filter that few rows pass.
+#: An iterative scan gives up after 20,000 rows, or once it has used `work_mem`, unless told
+#: otherwise. Raising both is pgvector's own answer to a filter that few rows pass. These are
+#: the most it accepts, and the number of listings bounds what it can really use.
 UNCAPPED: Final = Method(
-    "pgvector, iterative, no row cap",
+    "pgvector, iterative, no cap",
     PGVECTOR_INDEX,
-    ITERATIVE.settings | {"hnsw.max_scan_tuples": str(2**31 - 1)},
+    ITERATIVE.settings
+    | {"hnsw.max_scan_tuples": str(2**31 - 1), "hnsw.scan_mem_multiplier": "1000"},
 )
 EXACT: Final = Method("Exact scan", settings=_NO_VECTOR_INDEX | {"enable_bitmapscan": "off"})
 #: pgvector's own first advice for a filtered search ("A good place to start is creating an
@@ -128,10 +130,13 @@ AFTERWARDS_FREE: Final = Method(
 ITERATIVE_FREE: Final = Method(
     "pgvector iterative, any plan", PGVECTOR_INDEX, _ITERATIVE, ordinary=True
 )
-#: What a person using Scout gets, in the database as Scout sets it up.
+#: What Scout sends for a search of ten, which is what the agent asks for unless it says
+#: otherwise, in the database as Scout sets it up.
 SCOUT: Final = Method("Brindle, then exact if short", BRINDLE_INDEX)
 
-ALONE: Final = (BRINDLE, AFTERWARDS, ITERATIVE)
+#: The ones whose search effort is `ef_search`, and nothing else.
+SWEPT: Final = (BRINDLE, AFTERWARDS, ITERATIVE)
+ALONE: Final = (*SWEPT, UNCAPPED)
 #: The page's groups, by what it calls them.
 GROUPS: Final[Mapping[str, tuple[Method, ...]]] = {
     "Each vector index by itself": ALONE,
@@ -141,7 +146,7 @@ GROUPS: Final[Mapping[str, tuple[Method, ...]]] = {
         AFTERWARDS_FREE,
         ITERATIVE_FREE,
     ),
-    "What Scout runs": (SCOUT,),
+    "What Scout runs, for a search of ten": (SCOUT,),
 }
 METHODS: Final = tuple(method for group in GROUPS.values() for method in group)
 
@@ -170,19 +175,20 @@ def pgvector_query(
     one `= ANY`. pgvector tests it on the rows it has found, whatever its shape. So filtering
     afterwards, a statement for each area would walk the same graph twice for the same rows.
 
-    The distance it hands back is Brindle's, from the column as it is stored. Converting
-    ten vectors to pgvector's type just to print a distance would be time added to pgvector
-    alone.
+    The distance it hands back is the one it orders by. Postgres works that out for every
+    row a plan returns whether it is asked for or not, so any other would be extra work.
     """
     where = where_clause(filters, indexed_amenities=indexed_amenities)
+    distance = sql.SQL("{} <=> %s::real[]::vector({})").format(
+        pgvector_embedding(len(vector)), sql.Literal(len(vector))
+    )
     statement = sql.SQL(
-        "SELECT {columns}, embedding <=> %s::real[]::brindle_vector AS distance "
-        "FROM listings WHERE {where} ORDER BY {embedding} <=> %s::real[]::vector({dims}) LIMIT %s"
+        "SELECT {columns}, {distance} AS distance FROM listings WHERE {where} "
+        "ORDER BY {distance} LIMIT %s"
     ).format(
         columns=sql.SQL(", ").join(map(sql.Identifier, DEFAULT_SELECT_COLUMNS)),
+        distance=distance,
         where=where.clause or sql.SQL("true"),
-        embedding=pgvector_embedding(len(vector)),
-        dims=sql.Literal(len(vector)),
     )
     return RetrievalQuery(
         statement=statement,
@@ -212,9 +218,7 @@ def compose(
     )
     pgvector = pgvector_query(filters, vector, indexed_amenities=indexed_amenities)
     queries = {None: (exact,), BRINDLE_INDEX: brindle, PGVECTOR_INDEX: (pgvector,)}
-    searches = {
-        method.name: Search(method, queries[method.index]) for method in (*METHODS, UNCAPPED)
-    }
+    searches = {method.name: Search(method, queries[method.index]) for method in METHODS}
     searches[SCOUT.name] = Search(SCOUT, brindle, if_short=(exact,))
     return searches
 
@@ -224,7 +228,7 @@ def compose(
 
 @dataclass(frozen=True, slots=True)
 class Found:
-    """One listing of the exact ranking."""
+    """One listing in a ranking, by Airbnb's id."""
 
     listing: int
     distance: float
@@ -284,7 +288,7 @@ class Run:
     #: Whether Postgres answers from an index when nothing steers it: the method's own, or
     #: any for a method without one.
     chosen: bool
-    #: The most processes it would put on a statement beside the connection's own.
+    #: The most processes it put on a statement beside the connection's own.
     workers: int
     warm_ms: list[float] = field(default_factory=list)
     cold_ms: list[float] = field(default_factory=list)
@@ -341,75 +345,117 @@ def _set_for(conn: Connection, method: Method, ef_search: int) -> Iterator[None]
         yield
 
 
-def run_search(conn: Connection, search: Search, *, ef_search: int) -> tuple[list[int], float]:
-    """The listings found, nearest first by Airbnb's id, and the milliseconds it took.
+@dataclass(frozen=True, slots=True)
+class Answer:
+    """What a search returned, nearest first, and the time it took."""
 
-    Timed from sending each statement to its last row, added up over the statements.
-    """
-    found: dict[int, tuple[float, int]] = {}
+    found: list[Found]
+    #: From sending each statement to its last row, added up over the statements.
+    ms: float
+    #: Whether `Search.if_short` ran.
+    fell_back: bool = False
+
+    @property
+    def listings(self) -> list[int]:
+        return [found.listing for found in self.found]
+
+    def same_as(self, other: Answer) -> bool:
+        """Whether both hold as many listings, as near. Not which: an index method says
+        nothing of the order of two at one distance, and a parallel scan may change it."""
+        pairs = zip(self.found, other.found, strict=False)
+        near = all(abs(one.distance - two.distance) <= LEVEL for one, two in pairs)
+        return near and len(self.found) == len(other.found)
+
+
+def run_search(conn: Connection, search: Search, *, ef_search: int) -> Answer:
+    """Send the search's statements one after another, and merge what they return."""
+    rows: dict[int, dict[str, Any]] = {}
     seconds = 0.0
     with _set_for(conn, search.method, ef_search), conn.cursor(row_factory=dict_row) as cursor:
         for query in search.queries:
             started = time.perf_counter()
             cursor.execute(query.statement, query.params)
-            rows = cursor.fetchall()
+            fetched = cursor.fetchall()
             seconds += time.perf_counter() - started
-            found |= {r["source_listing_id"]: (r["distance"], r["id"]) for r in rows}
-    nearest = sorted(found, key=found.__getitem__)[:TOP]
-    if search.if_short and len(nearest) < TOP:
-        nearest, more_ms = run_search(conn, Search(EXACT, search.if_short), ef_search=ef_search)
-        return nearest, seconds * 1000 + more_ms
-    return nearest, seconds * 1000
+            rows |= {row["id"]: row for row in fetched}
+    if search.if_short and len(rows) < TOP:
+        exact = run_search(conn, Search(EXACT, search.if_short), ef_search=ef_search)
+        return Answer(exact.found, seconds * 1000 + exact.ms, fell_back=True)
+    nearest = sorted(rows.values(), key=lambda row: (row["distance"], row["id"]))[:TOP]
+    return Answer([Found(r["source_listing_id"], r["distance"]) for r in nearest], seconds * 1000)
 
 
-def other_plan(method: Method, query: RetrievalQuery, plan: PlanNode) -> str | None:
-    """How Postgres answered, if not in the way the method claims; None if it did.
+def other_plan(method: Method, plan: PlanNode) -> str | None:
+    """How Postgres answered, if its order is not from where the method claims; else None.
 
-    A vector index has to give the order itself, and Brindle's has to test every condition
-    Scout expects it to. The exact methods may not take their order from either.
+    A vector index has to give the order itself. The exact methods may not take theirs from
+    either one.
     """
     used = {str(node["Index Name"]): node for node in plan_nodes(plan) if "Index Name" in node}
     if method.index is None:
         wrong = sorted(used.keys() & {BRINDLE_INDEX, PGVECTOR_INDEX})
         return f"used {', '.join(wrong)}" if wrong else None
-    scan = used.get(method.index)
-    if scan is None or "Order By" not in scan:
-        return f"used {', '.join(sorted(used))}" if used else "read every listing"
-    tested_after = set(re.findall(r"\w+", str(scan.get("Filter", "")))) & set(filter_columns())
-    late = sorted(tested_after - set(query.post_filter_columns))
-    return f"tested {', '.join(late)} after the scan" if late else None
+    if "Order By" in used.get(method.index, {}):
+        return None
+    return f"used {', '.join(sorted(used))}" if used else "read every listing"
+
+
+def late_filters(query: RetrievalQuery, plan: PlanNode) -> list[str]:
+    """The conditions Brindle's index should have tested itself, and that were tested after it."""
+    after = " ".join(
+        str(node.get("Filter", ""))
+        for node in plan_nodes(plan)
+        if node.get("Index Name") == BRINDLE_INDEX
+    )
+    tested = set(re.findall(r"\w+", after)) & set(filter_columns())
+    return sorted(tested - set(query.post_filter_columns))
 
 
 def check_search(
     conn: Connection, search: Search, case: Case, *, ef_search: int
-) -> tuple[list[int], Run]:
-    """Run the search once untimed, score it, and read the plan of every statement in it.
+) -> tuple[Answer, Run]:
+    """Run the search once untimed, score it, and read the plan of every statement it ran.
 
     Raises:
-        MeasurementError: if an exact method did not find the exact answer. They are the
-            yardstick as well, so they may not be off by one listing.
+        MeasurementError: if an exact method did not find the exact answer, since the others
+            are measured against it, or if Brindle did not test its filter in the index,
+            since that is what it is here to show.
     """
-    listings, _ = run_search(conn, search, ef_search=ef_search)
     method = search.method
-    plans = _plans(conn, method, (*search.queries, *search.if_short), ef_search)
-    other = _first_other(plans, search)
-    if method.index is None and (other or listings != [f.listing for f in case.truth[:TOP]]):
+    answer = run_search(conn, search, ef_search=ef_search)
+    plans = _plans(conn, method, search.queries, ef_search)
+    other = _first_other(method, plans)
+    if method.index is None and (
+        other or answer.listings != [found.listing for found in case.truth[:TOP]]
+    ):
         raise MeasurementError(
             f"{method.name} {other or 'did not find what exact search ranks first'} for "
             f"{case.query.slug}, so there is nothing to measure the others against"
         )
-    nodes = [node for plan in plans for node in plan_nodes(plan)]
+    late = {
+        column
+        for query, plan in zip(search.queries, plans, strict=True)
+        for column in late_filters(query, plan)
+    }
+    if late:
+        raise MeasurementError(
+            f"{method.name} tested {', '.join(sorted(late))} after the scan for "
+            f"{case.query.slug}, which its index should have done. Run `scout data index`"
+        )
     settings = {name: to for name, to in method.settings.items() if name not in _STEERED}
     unsteered = _plans(conn, replace(method, settings=settings), search.queries, ef_search)
-    relevant, unjudged = judged(listings, case.labels)
-    return listings, Run(
-        returned=len(listings),
-        recall=recall(listings, case.truth),
+    if answer.fell_back:
+        plans += _plans(conn, EXACT, search.if_short, ef_search)
+    nodes = [node for plan in plans for node in plan_nodes(plan)]
+    relevant, unjudged = judged(answer.listings, case.labels)
+    return answer, Run(
+        returned=len(answer.found),
+        recall=recall(answer.listings, case.truth),
         relevant=relevant,
         unjudged=unjudged,
         other_plan=other,
         chosen=(
-            _first_other(unsteered, search) is None
+            _first_other(method, unsteered) is None
             if method.index
             else any("Index Name" in node for node in nodes)
         ),
@@ -429,10 +475,8 @@ def _plans(
         ]
 
 
-def _first_other(plans: Sequence[PlanNode], search: Search) -> str | None:
-    """The first of the search's plans that is not what its method claims."""
-    others = map(partial(other_plan, search.method), search.queries, plans)
-    return next(filter(None, others), None)
+def _first_other(method: Method, plans: Sequence[PlanNode]) -> str | None:
+    return next(filter(None, map(partial(other_plan, method), plans)), None)
 
 
 @contextmanager
@@ -512,8 +556,8 @@ def measure_retrieval(
         MeasurementError: if the machine is busy, an index does not match the listings, an
             exact method did not find the exact answer, or a search changed its answer.
     """
-    warm = [(method.name, ef_search) for method in (*METHODS, UNCAPPED)]
-    warm += [(m.name, effort) for m in ALONE for effort in EF_SWEEP if effort != ef_search]
+    warm = [(method.name, ef_search) for method in METHODS]
+    warm += [(m.name, effort) for m in SWEPT for effort in EF_SWEEP if effort != ef_search]
     # The ordinary indexes exist in one connection's transaction, so no new one has them.
     ordinary = {method.name for method in METHODS if method.ordinary}
     cold = [(method.name, ef_search) for method in METHODS if not method.ordinary]
@@ -524,19 +568,19 @@ def measure_retrieval(
         )
         for case in cases
     ]
-    answers: dict[tuple[int, str, int], list[int]] = {}
+    answers: dict[tuple[int, str, int], Answer] = {}
     scored = [_unscored(case) for case in cases]
 
     def timed(conn: Connection, own: OwnWork, at: int, name: str, effort: int) -> tuple[Run, float]:
         run = scored[at].runs[name][effort]
-        listings, ms = run_search(conn, searches[at][name], ef_search=effort)
-        if listings != answers[at, name, effort]:
+        answer = run_search(conn, searches[at][name], ef_search=effort)
+        if not answer.same_as(answers[at, name, effort]):
             raise MeasurementError(
                 f"{name} gave another answer to {cases[at].query.slug} than when its plan was "
                 "read; the data or an index changed during the run"
             )
-        own.extra_core_s += run.workers * ms / 1000
-        return run, ms
+        own.extra_core_s += run.workers * answer.ms / 1000
+        return run, answer.ms
 
     with new_backend(database_url) as watching, new_backend(database_url) as shared:
         manifest = {

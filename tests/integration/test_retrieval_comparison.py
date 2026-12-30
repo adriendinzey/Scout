@@ -40,6 +40,7 @@ from scout.evaluation.retrieval import (
     ITERATIVE,
     METHODS,
     SCOUT,
+    SWEPT,
     TRUTH_DEPTH,
     UNCAPPED,
     Case,
@@ -245,14 +246,14 @@ def test_one_command_measures_every_method_on_every_query_and_writes_one_file(
         "hard-to-find",
     ]
     for query in run["queries"]:
-        assert set(query["runs"]) == {method.name for method in (*METHODS, UNCAPPED)}
+        assert set(query["runs"]) == {method.name for method in METHODS}
         for method in METHODS:
             at = query["runs"][method.name]["100"]
             assert len(at["warm_ms"]) == 2
             assert (
                 len(at["cold_ms"]) == len(at["connection_bytes"]) == (0 if method.ordinary else 1)
             )
-        for method in ALONE:
+        for method in SWEPT:
             assert set(query["runs"][method.name]) == {"40", "100", "200", "400", "1000"}
         for method in (EXACT, FILTERS_INDEXED):
             assert query["runs"][method.name]["100"]["recall"] == 1.0
@@ -287,7 +288,9 @@ def test_one_command_measures_every_method_on_every_query_and_writes_one_file(
     assert "1 more match nothing" in result.stdout
 
 
-def test_no_listing_and_no_secret_is_printed_or_written(workspace: Path) -> None:
+def test_no_listing_and_no_secret_is_printed_or_written(
+    workspace: Path, settings: Settings
+) -> None:
     result = _run("--max-busy-cores", "99")
     assert result.exit_code == 0, result.output
     written = json.dumps(_document(workspace))
@@ -295,7 +298,7 @@ def test_no_listing_and_no_secret_is_printed_or_written(workspace: Path) -> None
         # Every made-up listing is called "Listing N", and has an Airbnb id of 900,000 or more.
         assert not re.search(r"Listing \d", text)
         assert not re.search(r"(?<![\d.])90[0-2]\d{3}(?![\d.])", text)
-        assert "postgresql://" not in text
+        assert settings.database_url not in text
     assert "database_url" not in written
 
 
@@ -411,12 +414,12 @@ def test_an_answer_that_changes_during_the_run_stops_it(
     """A search timed after the plan was read may not be some other search."""
     really, calls = retrieval.run_search, 0
 
-    def wavering(*args: Any, **options: Any) -> tuple[list[int], float]:
+    def wavering(*args: Any, **options: Any) -> retrieval.Answer:
         nonlocal calls
         calls += 1
-        listings, ms = really(*args, **options)
-        # The 23 searches of each query's check come first, a second one for Scout's.
-        return (listings[1:] if calls > 200 else listings), ms
+        answer = really(*args, **options)
+        # Checking the four queries takes fewer calls than this, and timing them more.
+        return replace(answer, found=answer.found[1:]) if calls > 150 else answer
 
     monkeypatch.setattr(retrieval, "run_search", wavering)
     result = _run("--max-busy-cores", "99")
@@ -444,10 +447,12 @@ def test_brindle_s_line_is_scouts_search_without_its_check_and_scouts_line_is_wi
             )
             for filters in (*_filter_sets(corpus), long_stay):
                 searches = _searches(retriever, _case(retriever, filters))
-                listings, _ = run_search(conn, searches[method.name], ef_search=40)
-                found = scouts.search(filters, TEXT, limit=10).candidates
-                assert listings == [candidate.source_listing_id for candidate in found]
-                returned[method.name] = len(listings)
+                answer = run_search(conn, searches[method.name], ef_search=40)
+                result = scouts.search(filters, TEXT, limit=10)
+                expected = [candidate.source_listing_id for candidate in result.candidates]
+                assert answer.listings == expected
+                assert answer.fell_back == result.attempt.exact
+                returned[method.name] = len(answer.found)
     assert returned[BRINDLE.name] < returned[SCOUT.name] == 10
 
 
@@ -459,10 +464,10 @@ def test_every_method_returns_only_listings_that_meet_the_filters(
         everything = retriever.search_exact(filters, TEXT, limit=LISTINGS)
         meets = {listing.source_listing_id for listing in everything}
         for name, search in _searches(retriever, case).items():
-            listings, ms = run_search(conn, search, ef_search=100)
-            assert listings, name
-            assert set(listings) <= meets, name
-            assert ms > 0
+            answer = run_search(conn, search, ef_search=100)
+            assert answer.found, name
+            assert set(answer.listings) <= meets, name
+            assert answer.ms > 0
 
 
 def test_a_search_answered_some_other_way_is_caught_both_ways_round(
@@ -494,6 +499,34 @@ def test_a_search_answered_some_other_way_is_caught_both_ways_round(
         check_search(conn, unguarded, case, ef_search=100)
 
 
+def test_brindle_testing_its_filter_after_the_scan_stops_the_run(
+    conn: Connection, retriever: Retriever
+) -> None:
+    """Left out like a search it did not answer, its loss would be hidden."""
+    case = _case(retriever, Filters(max_price=150))
+    search = _searches(retriever, case)[BRINDLE.name]
+    (query,) = search.queries
+    # The same condition, written so that no index can test it.
+    written = query.statement.as_string(conn).replace('"price_gbp" <=', '"price_gbp" + 0 <=')
+    assert written != query.statement.as_string(conn)
+    afterwards = replace(query, statement=sql.Composed([sql.SQL(written)]))  # type: ignore[arg-type]
+    with pytest.raises(MeasurementError, match="Brindle tested price_gbp after the scan"):
+        check_search(conn, replace(search, queries=(afterwards,)), case, ef_search=100)
+
+
+def test_scout_s_exact_scan_is_counted_as_the_work_it_is_and_only_when_it_runs(
+    settings: Settings, retriever: Retriever
+) -> None:
+    parallel = "parallel_setup_cost=0", "parallel_tuple_cost=0", "min_parallel_table_scan_size=0"
+    options = " ".join(f"-c {option}" for option in (f"search_path={SCHEMA},public", *parallel))
+    with new_backend(make_conninfo(settings.database_url, options=options)) as eager:
+        for filters, short in ((Filters(), False), (Filters(stay_nights=400), True)):
+            case = _case(retriever, filters)
+            search = _searches(retriever, case)[SCOUT.name]
+            answer, run = check_search(eager, search, case, ef_search=40)
+            assert (answer.fell_back, run.workers > 0) == (short, short)
+
+
 def test_an_exact_method_that_misses_the_exact_answer_stops_the_run(
     conn: Connection, retriever: Retriever
 ) -> None:
@@ -511,8 +544,8 @@ def test_both_indexes_search_as_hard_as_they_are_told_to(
     """At an effort of five no index returns more than five, and that costs it recall."""
     case = _case(retriever, Filters())
     search = _searches(retriever, case)[method.name]
-    listings, run = check_search(conn, search, case, ef_search=5)
-    assert len(listings) == run.returned == 5
+    answer, run = check_search(conn, search, case, ef_search=5)
+    assert len(answer.found) == run.returned == 5
     assert run.recall <= 0.5
     assert run.other_plan is None
 
@@ -525,7 +558,7 @@ def test_an_iterative_scan_goes_on_where_filtering_afterwards_stops(
     case = _case(retriever, rare)
     searches = _searches(retriever, case)
     afterwards, iterative = (
-        run_search(conn, searches[method.name], ef_search=40)[0]
+        run_search(conn, searches[method.name], ef_search=40).found
         for method in (AFTERWARDS, ITERATIVE)
     )
     assert len(afterwards) < len(iterative)
@@ -555,7 +588,7 @@ def test_the_settings_that_make_a_comparison_fair_are_in_force(conn: Connection)
         "brindle.ef_search": "77",
         "hnsw.ef_search": "77",
     }
-    for method in (*METHODS, UNCAPPED):
+    for method in METHODS:
         with retrieval._set_for(conn, method, 77):
             for name, value in (wanted | method.settings).items():
                 assert conn.execute("SELECT current_setting(%s)", (name,)).fetchone() == (value,)
@@ -571,7 +604,7 @@ def test_the_iterative_scan_without_its_cap_goes_on_past_it(
     with new_backend(settings.database_url) as conn:
         conn.execute("SELECT set_config('hnsw.max_scan_tuples', '1', false)")
         capped, uncapped = (
-            run_search(conn, searches[method.name], ef_search=40)[0]
+            run_search(conn, searches[method.name], ef_search=40).found
             for method in (ITERATIVE, UNCAPPED)
         )
     assert len(capped) < len(uncapped)
