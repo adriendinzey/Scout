@@ -319,19 +319,13 @@ def _differences(summary: Mapping[str, Any]) -> Iterator[Row]:
 
     def rows(name: str, found: Mapping[str, Any]) -> Iterator[Row]:
         recall = Difference(**found["recall"])
-        times = [
-            Difference(**found[key]) if key in found else None for key in ("warm_ms", "cold_ms")
-        ]
-        yield [
-            f"  than {name}",
-            recall.say("less", "more", scale=100),
-            *(time.say("faster", "slower") if time else "-" for time in times),
-        ]
-        yield [
-            "",
-            f"more on {recall.higher}, less on {recall.lower}",
-            *(f"faster on {time.lower} of {count}" if time else "" for time in times),
-        ]
+        average = [f"  {name}", recall.say("less", "more", scale=100)]
+        queries = ["", f"more on {recall.higher}, less on {recall.lower}"]
+        for key, places in (("warm_ms", 1), ("cold_ms", 0)):
+            time = Difference(**found[key]) if key in found else None
+            average.append(time.say("faster", "slower", places=places) if time else "-")
+            queries.append(f"faster on {time.lower} of {count}" if time else "")
+        yield from (average, queries)
 
     for name, found in summary["brindle_against"].items():
         yield from rows(name, found)
@@ -381,8 +375,8 @@ def report(run: dict[str, Any]) -> Iterator[str]:
     )
     yield f"{named}, both at ef_search {run['ef_search']}."
     yield (
-        "Brindle is the author's own project. At 95%, one interval in twenty looks clear by "
-        f"chance, and this page has {sum(map(len, compared))}."
+        "Brindle is the author's own project. At 95%, one interval in twenty would look clear by "
+        f"chance alone, and this page has {sum(map(len, compared))}."
     )
     tables = {
         "": _headline(summary),
@@ -420,8 +414,9 @@ def _notes(run: dict[str, Any]) -> Iterator[str]:
             f"it, Postgres did not answer them from the index, for {refused}."
         )
     yield (
-        "Came back short: searches that returned fewer than ten though more match. One that fewer "
-        "than ten match is scored on those."
+        "Found of the true ten: recall@10 against an exact scan. A search that fewer than ten "
+        "listings match is scored on those. Came back short: returned fewer than ten though more "
+        "match."
     )
     yield (
         "Index used, unsteered: how many searches Postgres answers from an index when left alone. "
@@ -450,8 +445,8 @@ def _notes(run: dict[str, Any]) -> Iterator[str]:
         "new connection has them, so they have no cold figure."
     )
     yield (
-        "Scout asks for ten as the agent does. Fixed mode asks for twenty, so it falls short, and "
-        "pays for the exact scan, more often. That scan is Scout's own and would help pgvector too."
+        "The exact scan after a short search is Scout's own, and would help pgvector too. The "
+        "agent asks for ten. Fixed mode asks for twenty, and so pays for that scan more often."
     )
     yield (
         "Cold is the first search on a new connection, to a server with the data in memory. An "

@@ -37,7 +37,6 @@ from scout.evaluation.retrieval import (
     AFTERWARDS,
     ALONE,
     BRINDLE,
-    BRINDLE_FREE,
     EXACT,
     FILTERS_INDEXED,
     ITERATIVE,
@@ -75,6 +74,9 @@ pytestmark = pytest.mark.integration
 
 SNAPSHOT = Snapshot(city="Synthetic City", released=date(2026, 1, 1))
 TEXT = "somewhere calm"
+
+#: What steers a whole session to the vector indexes, as a method's settings do one search.
+STEERED = tuple(f"{name}={value}" for name, value in BRINDLE.settings.items())
 
 #: What makes Postgres scan even the fixture's small table on several cores.
 PARALLEL = ("parallel_setup_cost=0", "parallel_tuple_cost=0", "min_parallel_table_scan_size=0")
@@ -461,7 +463,9 @@ def test_brindle_s_line_is_scouts_search_without_its_check_and_scouts_line_is_wi
     long_stay = Filters(stay_nights=400)
     effort = {"ef_search": 40, "candidate_pool": 40}
     returned = {}
-    with open_pool(settings.database_url, max_size=1) as pool:
+    # Both steered to the index, which a newer Brindle leaves to Postgres on so small a table.
+    steered = replace(SCOUT, settings=BRINDLE.settings)
+    with open_pool(_with(settings, *STEERED), max_size=1) as pool:
         for method, checks in ((BRINDLE, False), (SCOUT, True)):
             scouts = Retriever.from_pool(
                 pool,
@@ -469,8 +473,10 @@ def test_brindle_s_line_is_scouts_search_without_its_check_and_scouts_line_is_wi
                 settings=settings.model_copy(update={**effort, "exact_when_short": checks}),
             )
             for filters in (*_filter_sets(corpus), long_stay):
-                searches = _searches(retriever, _case(retriever, filters))
-                answer = run_search(conn, searches[method.name], ef_search=40)
+                search = _searches(retriever, _case(retriever, filters))[method.name]
+                if method is SCOUT:
+                    search = replace(search, method=steered)
+                answer = run_search(conn, search, ef_search=40)
                 result = scouts.search(filters, TEXT, limit=10)
                 expected = [candidate.source_listing_id for candidate in result.candidates]
                 assert answer.listings == expected
@@ -517,7 +523,8 @@ def test_a_search_answered_some_other_way_is_caught_both_ways_round(
     _, steered = check_search(conn, _searches(retriever, rare)[ITERATIVE.name], rare, ef_search=100)
     assert (steered.other_plan, steered.chosen) == (None, False)
 
-    unguarded = replace(searches[EXACT.name], method=replace(EXACT, settings={}))
+    # With what keeps it off the vector indexes turned round.
+    unguarded = replace(searches[EXACT.name], method=replace(EXACT, settings=BRINDLE.settings))
     with pytest.raises(MeasurementError, match="Exact scan used listings_embedding_brindle"):
         check_search(conn, unguarded, case, ef_search=100)
 
@@ -544,6 +551,7 @@ def test_scout_s_exact_scan_is_counted_as_the_work_it_is_and_only_when_it_runs(
         for filters, short in ((Filters(), False), (Filters(stay_nights=400), True)):
             case = _case(retriever, filters)
             search = _searches(retriever, case)[SCOUT.name]
+            search = replace(search, method=replace(SCOUT, settings=BRINDLE.settings))
             answer, run = check_search(eager, search, case, ef_search=40)
             assert (answer.fell_back, run.workers > 0) == (short, short)
 
@@ -646,7 +654,8 @@ def test_a_search_is_timed_over_all_of_its_statements(
     assert run_search(conn, searches[ITERATIVE.name], ef_search=100).ms == 1000
     # Scout pays for the search that came back short as well as for the exact scan after it.
     short = _searches(retriever, _case(retriever, Filters(stay_nights=400)))[SCOUT.name]
-    answer = run_search(conn, short, ef_search=40)
+    steered = replace(short, method=replace(SCOUT, settings=BRINDLE.settings))
+    answer = run_search(conn, steered, ef_search=40)
     assert (answer.fell_back, answer.ms) == (True, 2000)
 
 
@@ -701,15 +710,10 @@ def test_the_ordinary_indexes_serve_their_own_connection_and_are_gone_afterwards
             # The plain exact scan may not use them, even where they are.
             _, plain = check_search(apart, searches[EXACT.name], case, ef_search=100)
             assert (plain.chosen, plain.recall) == (False, 1.0)
-            # A vector index is still there to be chosen, for a search that suits it.
-            unfiltered = _case(retriever, Filters())
-            _, free = check_search(
-                apart,
-                _searches(retriever, unfiltered)[BRINDLE_FREE.name],
-                unfiltered,
-                ef_search=100,
-            )
-            assert free.chosen
+            # The vector indexes are still there to be chosen.
+            for method in ALONE:
+                _, still = check_search(apart, searches[method.name], case, ef_search=100)
+                assert still.other_plan is None
         assert seen(apart) == before
 
 

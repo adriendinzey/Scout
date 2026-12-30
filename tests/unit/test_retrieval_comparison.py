@@ -453,9 +453,17 @@ GOOD = {"recall": 0.9, "ms": 2.0, "relevant": 4}
 POOR = {"recall": 0.4, "ms": 7.0, "relevant": 2}
 
 
+def differences(lines: list[str]) -> tuple[int, int]:
+    """Where the table of differences starts and ends."""
+    start = next(n for n, line in enumerate(lines) if "Brindle finds," in line)
+    return start, lines.index("", start)
+
+
 def rows(lines: list[str], name: str) -> list[list[str]]:
-    """The cells of each line that starts with a method's name."""
-    found = [line.split(name, 1)[1] for line in lines if line.startswith(f"  {name}  ")]
+    """The cells of each line that is about a method, not those that compare Brindle with it."""
+    start, end = differences(lines)
+    about = [line for line in (*lines[:start], *lines[end:]) if line.startswith(f"  {name}  ")]
+    found = [line.split(name, 1)[1] for line in about]
     return [re.split(r"\s{2,}", line.strip()) for line in found]
 
 
@@ -464,8 +472,8 @@ def three(brindle: dict[str, Any], iterative: dict[str, Any]) -> list[str]:
 
 
 def test_warm_and_cold_times_are_under_their_own_headings() -> None:
-    """Timed at 2, 6 and 4 ms warm and 20 cold. The first ten columns of the page are read by
-    more people than any other, and nothing else in it would show the two changed over."""
+    """Timed at 2, 6 and 4 ms warm and 20 cold. Nothing on the page would show the two
+    changed over."""
     lines = three(GOOD, POOR)
     heads = next(line for line in lines if "warm, ms" in line)
     assert heads.index("warm, ms") < heads.index("cold, ms")
@@ -486,25 +494,27 @@ def test_the_page_says_of_one_index_what_it_would_say_of_the_other() -> None:
         (ahead, BRINDLE.name, ITERATIVE.name),
         (behind, ITERATIVE.name, BRINDLE.name),
     ):
-        first = [n for n, line in enumerate(lines) if line.startswith(f"  {winner}  ")]
-        second = [n for n, line in enumerate(lines) if line.startswith(f"  {loser}  ")]
+        start, end = differences(lines)
+        kept = [line[2:] for line in (*lines[:start], *lines[end:])]
+        first = [n for n, line in enumerate(kept) if line.startswith(f"{winner}  ")]
+        second = [n for n, line in enumerate(kept) if line.startswith(f"{loser}  ")]
         assert all(one < two for one, two in zip(first, second, strict=True))
 
     # 2 ms is timed at 2, 6 and 4, and 7 ms at 7, 21 and 14: medians 10 ms apart. The cold
     # ones are 20 ms and 70 ms.
     def compared(lines: list[str]) -> list[str]:
         """The two lines on the iterative scan in the table of differences."""
-        at = next(n for n, line in enumerate(lines) if f"than {ITERATIVE.name}  " in line)
+        at = next(n for n in range(*differences(lines)) if f"  {ITERATIVE.name}  " in lines[n])
         return [" | ".join(re.split(r"\s{2,}", line.strip())) for line in lines[at : at + 2]]
 
     assert compared(ahead) == [
-        f"than {ITERATIVE.name} | more +50.0 (+50.0 to +50.0) | faster -10.0 (-10.0 to -10.0) "
-        "| faster -50.0 (-50.0 to -50.0)",
+        f"{ITERATIVE.name} | more +50.0 (+50.0 to +50.0) | faster -10.0 (-10.0 to -10.0) "
+        "| faster -50 (-50 to -50)",
         "more on 3, less on 0 | faster on 3 of 3 | faster on 3 of 3",
     ]
     assert compared(behind) == [
-        f"than {ITERATIVE.name} | less -50.0 (-50.0 to -50.0) | slower +10.0 (+10.0 to +10.0) "
-        "| slower +50.0 (+50.0 to +50.0)",
+        f"{ITERATIVE.name} | less -50.0 (-50.0 to -50.0) | slower +10.0 (+10.0 to +10.0) "
+        "| slower +50 (+50 to +50)",
         "more on 0, less on 3 | faster on 0 of 3 | faster on 0 of 3",
     ]
     notes = "Before quoting any of this"
@@ -526,8 +536,8 @@ def test_the_page_opens_with_what_was_measured_and_whose_it_is() -> None:
         "both at ef_search 100.",
         # Three figures against each of four rivals, two against the one with no cold time,
         # and one where Postgres chooses.
-        "Brindle is the author's own project. At 95%, one interval in twenty looks clear by "
-        "chance, and this page has 15.",
+        "Brindle is the author's own project. At 95%, one interval in twenty would look clear by "
+        "chance alone, and this page has 15.",
     ]
 
 
