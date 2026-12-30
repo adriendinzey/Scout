@@ -59,12 +59,20 @@ def no_labels() -> QueryLabels:
 
 class TestALabelFile:
     def test_what_was_saved_is_what_loads(self, tmp_path: Path) -> None:
-        labels = no_labels().judge(11, relevant=True, at=NOW).judge(12, relevant=False, at=NOW)
+        labels = (
+            no_labels()
+            .judge(11, relevant=True, by="person", at=NOW)
+            .judge(12, relevant=False, by="person", at=NOW)
+        )
         save_labels(tmp_path, labels)
         assert load_labels(tmp_path, QUERY, LONDON) == labels
 
     def test_not_relevant_is_recorded_and_unjudged_is_neither(self) -> None:
-        labels = no_labels().judge(11, relevant=True, at=NOW).judge(12, relevant=False, at=NOW)
+        labels = (
+            no_labels()
+            .judge(11, relevant=True, by="person", at=NOW)
+            .judge(12, relevant=False, by="person", at=NOW)
+        )
         assert labels.relevant == {11}
         assert labels.judged == {11, 12}
 
@@ -72,12 +80,16 @@ class TestALabelFile:
         assert load_labels(tmp_path, QUERY, LONDON) == no_labels()
 
     def test_judging_again_replaces_the_first_judgement(self) -> None:
-        labels = no_labels().judge(11, relevant=True, at=NOW).judge(11, relevant=False, at=NOW)
+        labels = (
+            no_labels()
+            .judge(11, relevant=True, by="person", at=NOW)
+            .judge(11, relevant=False, by="person", at=NOW)
+        )
         assert labels.relevant == frozenset()
         assert len(labels.judgements) == 1
 
     def test_labels_for_other_words_are_refused(self, tmp_path: Path) -> None:
-        save_labels(tmp_path, no_labels().judge(11, relevant=True, at=NOW))
+        save_labels(tmp_path, no_labels().judge(11, relevant=True, by="person", at=NOW))
         edited = QUERY.model_copy(update={"text": "A loud place"})
         with pytest.raises(LabelError, match="A quiet place"):
             load_labels(tmp_path, edited, LONDON)
@@ -93,7 +105,7 @@ class TestALabelFile:
         self, tmp_path: Path, other: Snapshot
     ) -> None:
         """Listing ids are not stable between snapshots, so they would name other places."""
-        save_labels(tmp_path, no_labels().judge(11, relevant=True, at=NOW))
+        save_labels(tmp_path, no_labels().judge(11, relevant=True, by="person", at=NOW))
         with pytest.raises(LabelError, match="2026-06-19 London") as refused:
             load_labels(tmp_path, QUERY, other)
         # The place it suggests has to be inside the ignored directory.
@@ -110,7 +122,7 @@ class TestALabelFile:
     def test_a_corrected_filter_or_reference_text_keeps_the_judgements(
         self, tmp_path: Path
     ) -> None:
-        labels = no_labels().judge(11, relevant=True, at=NOW)
+        labels = no_labels().judge(11, relevant=True, by="person", at=NOW)
         save_labels(tmp_path, labels)
         corrected = QUERY.model_copy(
             update={"semantic_query": "peaceful place", "filters": NamedFilters(max_price=90)}
@@ -138,7 +150,7 @@ class TestALabelFile:
         self, tmp_path: Path, damage: tuple[str, str]
     ) -> None:
         """An Airbnb id leads back to its host, and this message is printed."""
-        save_labels(tmp_path, no_labels().judge(70000011, relevant=True, at=NOW))
+        save_labels(tmp_path, no_labels().judge(70000011, relevant=True, by="person", at=NOW))
         path = label_path(tmp_path, QUERY.slug)
         body = path.read_text(encoding="utf-8")
         assert damage[0] in body
@@ -148,12 +160,42 @@ class TestALabelFile:
         assert "70000011" not in "".join(traceback.format_exception(refused.value))
 
     def test_a_listing_judged_both_ways_is_refused(self, tmp_path: Path) -> None:
-        save_labels(tmp_path, no_labels().judge(11, relevant=True, at=NOW))
+        save_labels(tmp_path, no_labels().judge(11, relevant=True, by="person", at=NOW))
         path = label_path(tmp_path, QUERY.slug)
         body = json.loads(path.read_text(encoding="utf-8"))
         body["judgements"].append({**body["judgements"][0], "relevant": False})
         path.write_text(json.dumps(body), encoding="utf-8")
         with pytest.raises(LabelError, match="twice"):
+            load_labels(tmp_path, QUERY, LONDON)
+
+    def test_who_judged_is_kept_and_told_apart(self, tmp_path: Path) -> None:
+        labels = (
+            no_labels()
+            .judge(11, relevant=True, by="person", at=NOW)
+            .judge(12, relevant=True, by="claude", at=NOW)
+        )
+        save_labels(tmp_path, labels)
+        loaded = load_labels(tmp_path, QUERY, LONDON)
+        assert loaded.judged_by("person") == {11}
+        assert loaded.judged_by("claude") == {12}
+        assert loaded.relevant == {11, 12}
+
+    def test_a_judgement_that_does_not_say_whose_it_is_is_refused(self, tmp_path: Path) -> None:
+        """Read as a person's, it would claim more for a published number than is known."""
+        save_labels(tmp_path, no_labels().judge(11, relevant=True, by="claude", at=NOW))
+        path = label_path(tmp_path, QUERY.slug)
+        body = json.loads(path.read_text(encoding="utf-8"))
+        del body["judgements"][0]["judged_by"]
+        path.write_text(json.dumps(body), encoding="utf-8")
+        with pytest.raises(LabelError, match="judged_by: Field required"):
+            load_labels(tmp_path, QUERY, LONDON)
+
+    def test_a_file_from_before_the_judge_was_recorded_is_refused(self, tmp_path: Path) -> None:
+        save_labels(tmp_path, no_labels())
+        path = label_path(tmp_path, QUERY.slug)
+        body = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(json.dumps({**body, "version": 1}), encoding="utf-8")
+        with pytest.raises(LabelError, match="version"):
             load_labels(tmp_path, QUERY, LONDON)
 
     def test_a_file_no_query_owns_is_found(self, tmp_path: Path) -> None:
@@ -212,7 +254,7 @@ class TestALabelFile:
     def test_a_failed_write_leaves_the_earlier_file_whole(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        saved = no_labels().judge(11, relevant=True, at=NOW)
+        saved = no_labels().judge(11, relevant=True, by="person", at=NOW)
         save_labels(tmp_path, saved)
 
         def fail(self: Path, target: Path) -> Path:
@@ -220,7 +262,7 @@ class TestALabelFile:
 
         monkeypatch.setattr(Path, "replace", fail)
         with pytest.raises(LabelError, match="disk full"):
-            save_labels(tmp_path, saved.judge(12, relevant=True, at=NOW))
+            save_labels(tmp_path, saved.judge(12, relevant=True, by="person", at=NOW))
         assert load_labels(tmp_path, QUERY, LONDON) == saved
 
 
@@ -301,13 +343,24 @@ class TestASession:
         """It would otherwise be final the moment it was given, a slip included."""
         earlier = no_labels()
         for listing in ORDER[count:]:
-            earlier = earlier.judge(listing, relevant=False, at=NOW)
+            earlier = earlier.judge(listing, relevant=False, by="person", at=NOW)
         answers: list[Answer] = ["relevant"] * count
         session = Session(*answers, "undo", "not_relevant", "next_query", labels=earlier)
         assert session.allowed == AFTER_THE_LAST
         assert session.shown[-1].source_listing_id == ORDER[count - 1]
         assert session.labels.relevant == set(ORDER[: count - 1])
         assert session.labels.judged == set(ORDER)
+
+    def test_an_answer_is_recorded_as_a_persons(self) -> None:
+        session = Session("relevant", "not_relevant", "quit")
+        assert session.labels.judged_by("person") == set(ORDER[:2])
+
+    def test_what_claude_judged_is_neither_asked_about_nor_replaced(self) -> None:
+        earlier = no_labels().judge(ORDER[0], relevant=True, by="claude", at=NOW)
+        session = Session("not_relevant", "undo", "undo", "not_relevant", "quit", labels=earlier)
+        assert ORDER[0] not in {c.source_listing_id for c in session.shown}
+        assert session.labels.judged_by("claude") == {ORDER[0]}
+        assert session.labels.relevant == {ORDER[0]}
 
     def test_a_query_with_nothing_left_asks_nothing(self) -> None:
         done = Session(*["relevant"] * len(CANDIDATES), "quit")

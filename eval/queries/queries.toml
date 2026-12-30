@@ -579,7 +579,7 @@ filters = { neighbourhoods = ["Hillingdon"], max_minimum_nights = 2, amenities =
 slug = "nine-nights-total"
 text = "We've got £1,440 for nine nights, just the two of us, and want an entire place that feels light and uncluttered"
 kinds = ["stay_or_currency", "character_with_filters"]
-semantic_query = "light, uncluttered entire place"
+semantic_query = "tidy, minimal, uncluttered entire place"
 filters = { room_types = ["Entire home/apt"], max_price = 160, min_accommodates = 2, max_minimum_nights = 9 }
 
 # Nothing says "total": a price beside a length of stay is one.
@@ -594,7 +594,7 @@ filters = { neighbourhoods = ["Camden"], max_price = 120, min_accommodates = 2, 
 slug = "hackney-four-nights-total"
 text = "Four nights in Hackney, £740 at the very most altogether for the two of us, somewhere arty"
 kinds = ["stay_or_currency", "character_with_filters"]
-semantic_query = "arty place in Hackney"
+semantic_query = "place in an arty, hipster neighbourhood in Hackney, ideally an arty home"
 filters = { neighbourhoods = ["Hackney"], max_price = 185, min_accommodates = 2, max_minimum_nights = 4 }
 
 [[query]]

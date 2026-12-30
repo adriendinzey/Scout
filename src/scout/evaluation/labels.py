@@ -1,4 +1,4 @@
-"""Relevance labels: which listings a person judged a good answer to a query.
+"""Relevance labels: which listings were judged a good answer to a query, and by whom.
 
 One JSON file per query under ``eval/labels/``, which is gitignored: a label
 names a listing by its Airbnb id, which is neither portable between snapshots
@@ -9,6 +9,11 @@ lets a metric tell a bad result from one nobody has looked at: the agent can
 return a listing the labeller was never shown, and counting it as a miss would
 score the labelling, not the agent. **A listing absent from the file is
 unjudged, never irrelevant.**
+
+Every judgement says who made it, a person or Claude. Claude is also what the
+evaluation measures, so a figure that rests on its judgements has to be able to
+say so. There is no default: a judgement that does not say is refused, because
+read as a person's it would claim more than is known.
 
 A label is a judgement about one query's words and one snapshot's listing, so
 :func:`load_labels` refuses a file written for any other. A corrected filter or
@@ -30,6 +35,9 @@ from pydantic_core import ErrorDetails
 from scout.evaluation.queries import EvalQuery
 
 DEFAULT_LABELS: Final = Path("eval/labels")
+
+#: Who made a judgement.
+Judge = Literal["person", "claude"]
 
 #: The ``.gitignore`` of a label directory, itself included.
 _IGNORE_EVERYTHING: Final = "*\n"
@@ -54,6 +62,7 @@ class Judgement(BaseModel):
 
     source_listing_id: int
     relevant: bool
+    judged_by: Judge
     judged_at: AwareDatetime
 
 
@@ -62,7 +71,7 @@ class QueryLabels(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    version: Literal[1] = 1
+    version: Literal[2] = 2
     slug: str
     text: str
     city: str
@@ -79,14 +88,22 @@ class QueryLabels(BaseModel):
             judgement.source_listing_id for judgement in self.judgements if judgement.relevant
         )
 
+    def judged_by(self, judge: Judge) -> frozenset[int]:
+        """The listings whose judgement ``judge`` made."""
+        return frozenset(j.source_listing_id for j in self.judgements if j.judged_by == judge)
+
     def without(self, source_listing_id: int) -> QueryLabels:
         """These labels with one listing unjudged again."""
         kept = tuple(j for j in self.judgements if j.source_listing_id != source_listing_id)
         return self.model_copy(update={"judgements": kept})
 
-    def judge(self, source_listing_id: int, *, relevant: bool, at: datetime) -> QueryLabels:
+    def judge(
+        self, source_listing_id: int, *, relevant: bool, by: Judge, at: datetime
+    ) -> QueryLabels:
         """These labels with one listing judged, replacing any earlier judgement of it."""
-        judgement = Judgement(source_listing_id=source_listing_id, relevant=relevant, judged_at=at)
+        judgement = Judgement(
+            source_listing_id=source_listing_id, relevant=relevant, judged_by=by, judged_at=at
+        )
         kept = self.without(source_listing_id).judgements
         return self.model_copy(update={"judgements": (*kept, judgement)})
 
