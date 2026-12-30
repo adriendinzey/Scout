@@ -16,9 +16,18 @@ before anything is searched for. Run it as a module from the repository root, ag
 - *With needs* adds one search: the request's filters in full and everything the needs look for,
   ranked by the request's phrase and the needs' together. If nothing matches, the least important
   wish is dropped and it searches again. It returns no more than the fixed path's searches do, so
-  that what differs is what was looked for and not how deep it went. Up to `KEPT` of the eight are
-  kept for main picks that have something looked for, those with the most important need first.
-  The rest are today's order.
+  that what differs is what was looked for and not how deep it went.
+
+  **Today's eight are the start.** A place *fits* when it meets the request, has everything looked
+  for, and no guest of it is heard to complain. When `ENOUGH` of the eight fit, all eight stay.
+  Otherwise places the extra search found make up the number, each in place of one that has less
+  of what was looked for, or no more and a complaint. None comes in that guests complain of. The
+  eight are then put in the order of what they have.
+
+A complaint is one of a list of plain words in the reviews the database holds, such as "dirty" and
+"did not work", or a poor rating. It is a crude test, and reads English only. That is enough for
+what rests on it: a false alarm keeps out one new place, or lets one that has as much of what was
+looked for take the place of one of today's.
 
 It writes a sheet for each request with the listings of both, shuffled and lettered, to be read
 and graded without knowing which shortlist each is from, and a key, not to be opened until then.
@@ -47,11 +56,12 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import re
 import string
 import sys
 import tomllib
-from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections import Counter, defaultdict
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from statistics import mean
@@ -68,6 +78,7 @@ from scout.graph.offers import (
     CONSIDERED,
     RECOMMENDED,
     STATED,
+    TERRIBLE_REVIEWS,
     WHOLE_PLACES_CONSIDERED,
     Offer,
     is_whole,
@@ -87,9 +98,9 @@ from scout.retrieval.vocabulary import NamedFilters, resolve_names
 from scout.tools.detail import fetch_listing
 from scout.tools.search import MAX_SEARCH_LIMIT
 
-#: How many of the eight are kept for places that have something looked for. Half: enough to fill
-#: all three recommendations with a choice left over, and a wrong guess still leaves today's best.
-KEPT: Final = 4
+#: How many of the eight should fit what the guest needs. Half: enough to fill all three
+#: recommendations with a choice left over, and a wrong guess still leaves today's best.
+ENOUGH: Final = 4
 
 #: See the module docstring.
 CLEAR_GAIN: Final = 2
@@ -98,6 +109,36 @@ LOSS: Final = 0.25
 
 #: Whether a listing has what was looked for. Not stated is not no.
 YES, NOT_STATED, NO = 2, 1, 0
+
+#: What guests say of a listing, as far as it can be told without a model.
+NO_COMPLAINT, NO_REVIEWS, COMPLAINT = 2, 1, 0
+
+#: Rated under this by at least `TERRIBLE_REVIEWS` guests counts as a complaint. One in forty of
+#: London's listings with that many is.
+POOR_RATING: Final = 4.0
+
+#: What guests write of a stay that went badly. Of London's listings with five reviews or more, it
+#: finds one in 69% of those rated under 4.0, 21% of those at 4.6 to 4.8, and 5% from 4.9 up.
+COMPLAINTS: Final = re.compile(
+    r"\b(?:"
+    r"dirty|filthy|unclean|grubby|grimy|stained(?! glass)|mou?ldy?|cockroach(?:es)?|bed ?bugs?"
+    r"|mice|rats?|smelly|stank|stinks?|stinky|broken|faulty|out of order|leak(?:s|ing|ed)?"
+    r"|no hot water|(?:did|does|do)(?: not|n'?t) work|(?:not|n'?t) working"
+    r"|noisy|(?:very|so|too|extremely|really) loud|(?:could|can)(?: ?not|n'?t) sleep"
+    r"|kept (?:us|me) (?:up|awake)|not as (?:advertised|described|pictured|shown)|misleading"
+    r"|nothing like the (?:photos|pictures)|uncomfortable|horrible|terrible|awful|disgusting"
+    r"|worst|disappoint(?:ed|ing|ment)|unsafe|rude|scam|run[- ]?down|refund"
+    r"|(?:not|n'?t) (?:very |so |that |really )?clean"
+    r"|(?:would|do|wo)(?: not|n'?t) recommend"
+    r")\b",
+    re.IGNORECASE,
+)
+
+#: A word up to three before a complaint, in the same clause, that turns it round: "never dirty".
+TURNED_ROUND: Final = re.compile(
+    r"(?:\b(?:no|not|never|without|nor|nothing|hardly|zero)\b|n'?t\b)(?:\W+\w+){0,3}\W*$",
+    re.IGNORECASE,
+)
 
 
 # --- What is asked ----------------------------------------------------------------------
@@ -196,42 +237,113 @@ def has_it(listing: Candidate, wish: Filters, missed: Sequence[str]) -> int:
     return NOT_STATED if any(getattr(listing, field) is None for field in fields) else NO
 
 
+def complains(review: str) -> bool:
+    """Whether a guest says that something was wrong. See :data:`COMPLAINTS`."""
+    review = review.replace("\N{RIGHT SINGLE QUOTATION MARK}", "'")
+    return any(
+        not TURNED_ROUND.search(re.split(r"[.!?;,\n]", review[: found.start()])[-1])
+        for found in COMPLAINTS.finditer(review)
+    )
+
+
+def heard_from_guests(listing: Candidate, reviews: Sequence[str]) -> int:
+    rated_poorly = (
+        listing.rating is not None
+        and listing.rating < POOR_RATING
+        and listing.number_of_reviews >= TERRIBLE_REVIEWS
+    )
+    if rated_poorly or any(map(complains, reviews)):
+        return COMPLAINT
+    return NO_COMPLAINT if reviews else NO_REVIEWS
+
+
 def shortlist_for(
+    today: Sequence[Offer],
     ranked: Sequence[RankedListing],
     asked: Filters,
     has: Mapping[int, Sequence[int]],
+    guests: Mapping[int, int],
     by_need: Sequence[int],
 ) -> tuple[Offer, ...]:
-    """Today's shortlist, with up to :data:`KEPT` places for those that have what was looked for.
+    """``today``, made up to :data:`ENOUGH` places that fit the needs. See the module docstring.
 
-    ``has`` is what each listing has of each wish, and ``by_need`` the ids as they rank against
-    the needs' own words. Only main picks are kept places, unless there is none, so a need
-    never puts a place that breaks the request ahead of one that does not.
+    ``ranked`` is everything found, by the extra search too. ``has`` is what each listing has of
+    each wish, ``guests`` what guests say of it, and ``by_need`` the ids as they rank against the
+    needs' own words. Only a main pick comes in, unless there is none, so a need never puts a
+    place that breaks the request ahead of one that does not.
     """
-    offered = offers(ranked, asked)
     place = {listing_id: position for position, listing_id in enumerate(by_need)}
+    offered = offers(ranked, asked)
+    any_main = any(offer.trade is None for offer in offered)
 
-    def best_for_the_needs(offer: Offer) -> tuple[list[int], int]:
-        listing_id = offer.listing.candidate.id
-        return [-each for each in has[listing_id]], place[listing_id]
+    def standing(offer: Offer) -> tuple[tuple[int, ...], bool]:
+        listing_id = _id(offer)
+        return tuple(has[listing_id]), guests[listing_id] != COMPLAINT
 
-    main = [offer for offer in offered if offer.trade is None] or list(offered)
-    fits = [offer for offer in main if YES in has[offer.listing.candidate.id]]
-    kept = sorted(fits, key=best_for_the_needs)[:KEPT]
-    if not kept:
-        return shortlist(ranked, asked)
-    rest = [offer for offer in offered if offer not in kept]
-    whole = [] if names_a_kind(asked) else [o for o in rest if is_whole(o.listing.candidate)]
-    short = WHOLE_PLACES_CONSIDERED - sum(is_whole(offer.listing.candidate) for offer in kept)
-    whole = whole[: max(short, 0)]
-    chosen = [*whole, *(offer for offer in rest if offer not in whole)][: CONSIDERED - len(kept)]
-    return (*kept, *(offer for offer in rest if offer in chosen))
+    def for_the_needs(offer: Offer) -> tuple[list[int], int, int]:
+        listing_id = _id(offer)
+        return [-each for each in has[listing_id]], -guests[listing_id], place[listing_id]
+
+    def could_help(offer: Offer) -> bool:
+        wanted, unfaulted = standing(offer)
+        return unfaulted and YES in wanted and (offer.trade is None or not any_main)
+
+    def fits(offer: Offer) -> bool:
+        return could_help(offer) and set(has[_id(offer)]) == {YES}
+
+    def in_order(chosen: Sequence[Offer]) -> tuple[Offer, ...]:
+        first = sorted(filter(could_help, chosen), key=for_the_needs)
+        return (*first, *(offer for offer in chosen if offer not in first))
+
+    already = {_id(offer) for offer in today}
+    # Read again beside what the extra search found: a whole place that meets the request makes
+    # a backup of a room that was a main pick without it.
+    chosen = [offer for offer in offered if _id(offer) in already]
+    short = ENOUGH - sum(map(fits, chosen))
+    new = [offer for offer in offered if could_help(offer) and _id(offer) not in already]
+    came_in = 0
+    for offer in sorted(new, key=for_the_needs):
+        if came_in >= short:
+            break
+        if len(chosen) >= CONSIDERED:
+            gives_way = [
+                other
+                for other in chosen
+                if standing(other) < standing(offer)
+                and _whole_places_left(chosen, other, offer, asked)
+            ]
+            if not gives_way:
+                continue
+            # The last ranked of those with the least of what was looked for.
+            chosen.remove(min(reversed(gives_way), key=standing))
+        chosen.append(offer)
+        came_in += 1
+    if not came_in:
+        return in_order(today)
+    rank = {_id(offer): position for position, offer in enumerate(offered)}
+    return in_order(sorted(chosen, key=lambda offer: rank[_id(offer)]))
+
+
+def _whole_places_left(
+    chosen: Sequence[Offer], leaves: Offer, comes: Offer, asked: Filters
+) -> bool:
+    """Whether whole places still have their share of the eight after the exchange."""
+    if names_a_kind(asked) or is_whole(comes.listing.candidate):
+        return True
+    if not is_whole(leaves.listing.candidate):
+        return True
+    whole = sum(is_whole(offer.listing.candidate) for offer in chosen)
+    return whole > WHOLE_PLACES_CONSIDERED
+
+
+def _id(offer: Offer) -> int:
+    return offer.listing.candidate.id
 
 
 def shown_first(considered: Sequence[Offer]) -> list[int]:
     """The three an answer that code writes would show: main picks, then backups, in order."""
     in_turn = sorted(considered, key=lambda offer: offer.trade is not None)
-    return [offer.listing.candidate.id for offer in in_turn[:RECOMMENDED]]
+    return [_id(offer) for offer in in_turn[:RECOMMENDED]]
 
 
 # --- Running it ------------------------------------------------------------------------------
@@ -249,11 +361,13 @@ class Compared:
     looked_for: tuple[Filters, ...]
     #: What each listing on either shortlist has of each of the request's wishes.
     has: Mapping[int, tuple[int, ...]]
+    #: What guests say of each.
+    guests: Mapping[int, int]
 
     @property
     def listings(self) -> dict[int, RankedListing]:
         both = (*self.today, *self.with_needs)
-        return {offer.listing.candidate.id: offer.listing for offer in both}
+        return {_id(offer): offer.listing for offer in both}
 
 
 def compare(request: Request, services: Services) -> Compared:
@@ -280,8 +394,21 @@ def compare(request: Request, services: Services) -> Compared:
         )
         for listing_id, listing in found.items()
     }
-    with_needs = shortlist_for(ranked, asked, has, [item.candidate.id for item in by_need])
-    return Compared(today, with_needs, run, extra, looked_for, has)
+    reviews = _reviews_of(found, retriever)
+    guests = {each: heard_from_guests(listing, reviews[each]) for each, listing in found.items()}
+    needs_order = [item.candidate.id for item in by_need]
+    with_needs = shortlist_for(today, ranked, asked, has, guests, needs_order)
+    return Compared(today, with_needs, run, extra, looked_for, has, guests)
+
+
+def _reviews_of(listings: Iterable[int], retriever: Retriever) -> Mapping[int, list[str]]:
+    reviews: defaultdict[int, list[str]] = defaultdict(list)
+    with retriever.read_transaction() as conn:
+        for listing_id, comments in conn.execute(
+            "SELECT listing_id, comments FROM reviews WHERE listing_id = ANY(%s)", (list(listings),)
+        ):
+            reviews[listing_id].append(comments)
+    return reviews
 
 
 def sheet(request: Request, lettered: Mapping[str, RankedListing], retriever: Retriever) -> str:
@@ -347,8 +474,8 @@ def _key(request: Request, compared: Compared, letters: Mapping[str, int]) -> di
 
     def lettered(offered: Sequence[Offer]) -> dict[str, list[str]]:
         return {
-            "eight": [named[offer.listing.candidate.id] for offer in offered],
-            "backups": [named[o.listing.candidate.id] for o in offered if o.trade is not None],
+            "eight": [named[_id(offer)] for offer in offered],
+            "backups": [named[_id(offer)] for offer in offered if offer.trade is not None],
             "first": [named[listing_id] for listing_id in shown_first(offered)],
         }
 
@@ -357,6 +484,7 @@ def _key(request: Request, compared: Compared, letters: Mapping[str, int]) -> di
         "wishes": [wish.model_dump(exclude_defaults=True) for wish in request.wishes],
         "ids": dict(letters),
         "has": {letter: compared.has[listing_id] for letter, listing_id in letters.items()},
+        "guests": {letter: compared.guests[listing_id] for letter, listing_id in letters.items()},
         "today": lettered(compared.today),
         "with_needs": lettered(compared.with_needs),
         "searches_today": len(compared.run.attempts),
