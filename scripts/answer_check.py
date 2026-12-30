@@ -116,8 +116,10 @@ class Ask:
     stop_reason: RunStopReason
 
 
-def grounded(named: NamedFilters, grounding: Grounding, where: str) -> Filters:
-    resolved = resolve_names(named, grounding)
+def grounded(
+    named: NamedFilters, grounding: Grounding, where: str, stay_nights: int | None
+) -> Filters:
+    resolved = resolve_names(named, grounding, stay_nights=stay_nights)
     if resolved.unknown:
         names = ", ".join(item.value for item in resolved.unknown)
         raise CheckError(f"{where} uses names this database does not hold: {names}")
@@ -136,16 +138,17 @@ def from_saved_run(path: Path, grounding: Grounding) -> Ask:
             f"`scout ask --json` prints at schema version {SCHEMA_VERSION}, without --redact"
         )
 
-    def filters_of(saved: dict[str, Any]) -> Filters:
+    def filters_of(saved: dict[str, Any], stay_nights: int | None = None) -> Filters:
         named = {name: saved[name] for name in NamedFilters.model_fields}
-        return grounded(NamedFilters.model_validate(named), grounding, str(path))
+        return grounded(NamedFilters.model_validate(named), grounding, str(path), stay_nights)
 
     parse = run["parse"]
+    asked = filters_of(parse["filters"])
     return Ask(
         name=f"run-{path.parent.name}-{path.stem}",
         query=run["query"],
         parsed=ParseResult(
-            filters=filters_of(parse["filters"]),
+            filters=asked,
             semantic_query=parse["semantic_query"],
             # From the model's own answer, because a run saved before each ask was kept with
             # its kind has it only there.
@@ -156,7 +159,12 @@ def from_saved_run(path: Path, grounding: Grounding) -> Ask:
             suggested_amenities=tuple(parse["suggested_amenities"]),
         ),
         searches=tuple(
-            (filters_of(attempt["filters"]), attempt["semantic_query"], attempt["limit"])
+            (
+                # Held to the request's length of stay, as every search of a run is.
+                filters_of(attempt["filters"], asked.stay_nights),
+                attempt["semantic_query"],
+                attempt["limit"],
+            )
             for attempt in run["attempts"]
         ),
         stop_reason=run["stop_reason"],

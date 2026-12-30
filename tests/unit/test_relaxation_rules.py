@@ -44,6 +44,7 @@ FULL = Filters(
     min_beds=3,
     min_bathrooms=1.5,
     max_minimum_nights=3,
+    stay_nights=3,
     min_rating=4.7,
     min_location_score=4.5,
     min_reviews=20,
@@ -61,12 +62,12 @@ def option(relaxation: Relaxation, matches: int) -> Option:
 # --- The vocabulary is closed, and complete -------------------------------------
 
 
-def test_every_filter_is_loosenable_except_the_group_size_and_the_radius() -> None:
+def test_every_filter_is_loosenable_except_the_group_size_the_stay_and_the_radius() -> None:
     """A filter added later fails here until someone decides whether the baseline
     can loosen it, so the baseline cannot quietly end up with fewer moves."""
     covered = {*get_args(BoundField), *get_args(WholeField), "amenities"}
 
-    assert set(Filters.model_fields) - covered == {"min_accommodates", "near"}
+    assert set(Filters.model_fields) - covered == {"min_accommodates", "stay_nights", "near"}
     assert covered <= set(Filters.model_fields)
 
 
@@ -172,8 +173,9 @@ def test_a_move_changes_its_own_constraint_and_nothing_else(move: Relaxation) ->
 
 
 @pytest.mark.parametrize("move", EVERY_MOVE, ids=lambda move: move.constraint)
-def test_no_move_ever_loosens_the_group_size(move: Relaxation) -> None:
+def test_no_move_ever_loosens_the_group_size_or_the_length_of_the_stay(move: Relaxation) -> None:
     assert apply(move, FULL).min_accommodates == FULL.min_accommodates
+    assert apply(move, FULL).stay_nights == FULL.stay_nights
 
 
 @pytest.mark.parametrize("move", EVERY_MOVE, ids=lambda move: move.constraint)

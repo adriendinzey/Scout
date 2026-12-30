@@ -189,7 +189,7 @@ how close to the bound each listing sits. `null` means the source does not
 publish the value, never zero. `post_filtered` names the filters applied after
 the ranked scan, unless every listing was then checked, and `excludes_unknown` the filters that dropped every listing
 without a value. Both use the argument names the model writes, never columns it
-has not seen. Each appears only when it is non-empty. `note` appears only when
+has not seen, but for `maximum_nights`, which no argument is about. Each appears only when it is non-empty. `note` appears only when
 fewer rows came back than the limit, and says that these are all that match, because
 a search the index cuts short checks every listing (§ 4). With that check turned off,
 it says instead why more may match, and points at `count_matches`.
@@ -239,6 +239,15 @@ connection.
 through a tool meets it, whichever mode made it. A filter set whose
 `min_accommodates` is below the group size Parse read from the request, or
 leaves it out, is refused. Raising it is fine.
+
+**So is the length of the stay.** A guest gives one number, which reaches the filters as
+`max_minimum_nights`: how many nights a host may insist on. The same number is held against
+the longest stay a listing takes, as `Filters.stay_nights`, which no schema offers and nobody
+writes. `resolve_names` sets it, once for every caller. In a run it is the request's own
+number, so a call that raises `max_minimum_nights` or leaves it out can find a place that
+insists on a longer stay, and never one that does not take the stay. When the request gave
+no length of stay and a call does, the call's is held. A listing that states no longest stay is
+never left out for it.
 
 **`count_matches` counts what a search would rank.** Its predicate is
 `where_clause`, composed by the same code as the search's, so a `float4` bound
@@ -373,7 +382,10 @@ loosened it. So the trace's `Searched` line lists what each search changed and f
 from the attempts. Every search result the model reads also carries
 `loosened_from_request`, the request's filters that search did not hold to, worked out
 by the function behind `unmet_filters`. That is meant to make the model's own words
-likelier to be right. Nothing enforces it, so nothing may rely on them.
+likelier to be right. Nothing enforces it, so nothing may rely on them. With a length of stay,
+the result of a search, a count or a statistic says as `left_out` which places are not in it
+for that. The tools call a filter that is left out unconstrained, and this one never is. The
+real model has not been tried with it.
 
 ### Why `--mode fixed` exists
 
@@ -395,10 +407,11 @@ a single search, for the "does the loop help at all" control.
 
 The path is in `src/scout/graph/fixed.py`, with its rules in `relaxation.py`.
 
-**What it may loosen.** Every filter but two, so that no filter the agent can
+**What it may loosen.** Every filter but three, so that no filter the agent can
 loosen is out of its reach. `min_accommodates` is never loosened: no rule can name
-it, and the tools would refuse it. `near` is left out because no tool takes one
-and Parse never sets one, so there is no radius to widen.
+it, and the tools would refuse it. Nor is the length of the stay: raising `max_minimum_nights`
+lets in places that insist on a longer one, and not places that do not take it (above). `near`
+is left out because no tool takes one and Parse never sets one, so there is no radius to widen.
 
 | Move | Filters | Step |
 |---|---|---|
@@ -588,9 +601,10 @@ among the listings it is sent and writes the reasons.
 - **When nothing meets every filter** there is no main pick, and the listings that give up the
   fewest things are offered, with all of them in the heading. The opening says that nothing does
   only when every place that fits would have been seen.
-- **Never offered:** a listing too small for the group, or one that at least three guests rated
-  under 3.5 on average, while there is another. The same goes for a place more than a quarter
-  over the budget a night: a little over is a trade, and £640 for a guest who has £60 is not.
+- **Never offered:** a listing too small for the group, or that does not take a stay that long.
+  Nor, while there is another, one that at least three guests rated under 3.5 on average. The same
+  goes for a place more than a quarter over the budget a night: a little over is a trade, and £640
+  for a guest who has £60 is not.
 
 The model is asked to give the last place to a backup when it has something the guest needs that
 the main picks lack. It is told which listings are backups and not what they give up, because that
@@ -711,6 +725,30 @@ after a ranked scan that only ever returns `ef_search` rows from the whole city.
 Every recorded run gave the same 11, which is still not a measurement; the
 evaluation measures it. That is what the index gives by itself: a search that comes back
 short now goes on to check every listing (below).
+
+### The one filter that is not in the index
+
+The longest stay a listing takes (`maximum_nights`) is tested after the ranked scan. As a key
+column it would be the 31st of 32, every index would have to be built again, and the sizes and
+speeds measured here would describe an index that is gone. It could not be pushed down as it
+stands in any case: a listing that states no longest stay is kept, and "at least this, or not
+stated" is an `OR`. So a search with a length of stay always has `maximum_nights` among its
+`post_filter_columns`.
+
+When a search fills its limit, the trace does not mark that as a weakness, as it does any
+other condition tested after the scan, because it costs next to nothing. Most listings take the stays guests ask for, and the
+scan has up to 100 to give for the at most 20 a search returns. On 92,633 made-up listings, 60
+searches for the closest 20 found 97.7% of them with no length of stay, and 97.6% with one of 90
+nights, which one listing in six did not take. Inside one neighbourhood it was 84.2% and 83.5%.
+None came back short. One that does checks every listing, as below, and if it could not, the
+trace names the condition.
+
+**That was measured for stays of up to 90 nights, and no further.** The longer the stay, the fewer
+listings take it, and the more of what the scan returns is thrown away: two London listings in
+three do not take one of over a year. On another set of made-up listings, a full search inside one
+neighbourhood began to miss more closer matches from a stay of about 200 nights. The trace does not say
+so: for a stay of more than 90 nights, a full search with no note under it may still have missed
+one.
 
 ### The search path
 
@@ -906,6 +944,30 @@ offer the model "Free driveway parking on premises - 20 spaces". The booleans ar
 recomputes them from the amenity array in the same transaction, and
 `scout data amenities --backfill` recomputes them on demand.
 
+`0005` adds `maximum_nights`, the longest stay a listing takes. It is the one nullable
+column a filter reads without leaving out the listings that do not state it, because the
+condition is `(maximum_nights < nights) IS NOT TRUE`. So a database that is migrated and not
+loaded again answers as it did before. A value the load cannot read, one below 1 and one too
+large for the column are stored as unknown, and the load says how many.
+
+**Where the listings are already loaded, it has to be filled in:**
+
+```bash
+uv run scout data migrate                                # adds the column, empty
+uv run python scripts/fill_longest_stays.py              # says what there is to fill in
+uv run python scripts/fill_longest_stays.py --write      # fills it in, and drops both vector indexes
+uv run scout data index                                  # builds them again
+```
+
+The script reads the listings file again and writes that one column, in one transaction. On
+92,633 made-up listings it took 3 seconds. The build is the rest, about 6 minutes on London (§ 6),
+and a search refuses to run until it is done. Loading the snapshot again would do as well, but
+it builds every document again too, and one that comes out different loses its embedding.
+
+Leave nothing else open on that server while it builds, in any database. PostgreSQL does not use
+an index built over rows that were just updated until every older transaction has ended, and the
+build's own check then reports an index that is not used. It is good once they have.
+
 ## 6. What gets embedded
 
 One document per listing: name, description, neighbourhood name, room and property
@@ -1072,8 +1134,8 @@ improving after 64, and 64 rows is about a second of work lost to an interrupt.
 in `index_builds` (`migrations/0004`). The code is `src/scout/data/index.py`.
 
 - **Brindle, the index Scout searches.** Its 30 key columns are the embedding,
-  the 16 filter columns, and the 13 amenity booleans. Every filter is a key
-  column and none is an `INCLUDE` column. The amenity columns come from the
+  the 16 filter columns, and the 13 amenity booleans. Every filter but the longest
+  stay (§ 4) is a key column, and none is an `INCLUDE` column. The amenity columns come from the
   code's list, the same one the retrieval layer pushes filters for. A column the
   index lacked would still filter correctly, but as a post-scan `Filter`, and
   recall would collapse without any error. So the build refuses when one of
@@ -1380,7 +1442,9 @@ redaction is built from allowlists, so it fails closed (`docs/DATA.md` § 4).
 `schema_version` changes whenever a key is removed or renamed or changes
 meaning. Adding a key does not change it. Lookups appear as names, never ids.
 Every filter field is present in every filter set, as `null` or `[]` when
-unconstrained, so a consumer reads the same keys from every run. Each
+unconstrained, so a consumer reads the same keys from every run. The one left out is
+the length of stay a search was held to (§ 2): it is `parse.filters.max_minimum_nights`,
+or the search's own when that is `null`. Each
 candidate's coordinates are left out. Inside Airbnb offsets them so a listing
 cannot be pinpointed, and a pasted bug report is no place for them.
 `tests/unit/test_trace.py` fails if the example below and the real output
@@ -1557,7 +1621,7 @@ if the agent finishes without calling a tool or a limit ends the run first.
 | `attempts[].index_rows` | What the index found by itself, after merging, deduplicating and truncating to `limit` |
 | `attempts[].exact` | Whether every listing was then checked, because `index_rows` was below `limit`. The candidates are then the true closest, and if `rows` is below `limit`, they are all that match |
 | `attempts[].rows` | Candidates returned: `index_rows`, unless the search was exact. When it equals `limit`, the pool is full, and that is not a count of matches |
-| `attempts[].post_filter_columns` | Conditions checked after the ranked scan rather than inside it. Unless `exact`, a short result does not mean fewer listings match |
+| `attempts[].post_filter_columns` | Conditions checked after the ranked scan rather than inside it. Unless `exact`, a short result does not mean fewer listings match. `maximum_nights` is here for every search with a length of stay (§ 4) |
 | `attempts[].null_excluding_columns` | Nullable columns a condition was applied to. Listings with no value were excluded |
 | `attempts[].cold` | This attempt's first scan decoded the index on its connection. Compare latencies only between attempts that agree on this and on `exact`, whose check is part of `latency_ms` |
 | `candidates` | Every distinct listing the run's searches returned, each once, with nothing cut. A listing found twice is kept as the later search returned it. When every search used the same text they are closest first. Otherwise the latest search's come first, in its order, then those only an earlier search found, most recent first |

@@ -5,11 +5,13 @@ produces, and which move to take come out. Counting is the caller's job.
 
 **The vocabulary covers every filter the agent could loosen.** A baseline that
 could not touch one of them would lose for a reason that has nothing to do with
-who decides. Two filters are left out:
+who decides. Three filters are left out:
 
 * ``min_accommodates``. A place that cannot fit the group is no answer. No move
   names it, so loosening it cannot be written down; the tool layer refuses it
   as well, whichever mode asks.
+* ``stay_nights``. Nor is a place that does not take the stay. A move can let in
+  one that insists on a longer stay, which is ``max_minimum_nights``.
 * ``near``. Widening a radius needs one to widen. Parse never sets ``near``,
   because Scout has no gazetteer, and no tool takes it.
 

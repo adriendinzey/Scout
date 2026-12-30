@@ -76,6 +76,7 @@ IMPOSSIBLE = Filters(
     min_beds=4,
     min_bathrooms=2.0,
     max_minimum_nights=2,
+    stay_nights=2,
     min_rating=4.9,
     min_location_score=4.9,
     min_reviews=100,
@@ -484,6 +485,16 @@ def test_the_group_size_is_held_in_every_search_and_every_count() -> None:
     run(IMPOSSIBLE, corpus, settings(max_relaxations=8))
 
     assert {filters.min_accommodates for filters in corpus.searched + corpus.counted} == {4}
+
+
+def test_lengthening_the_stay_never_brings_back_a_place_that_does_not_take_it() -> None:
+    corpus = Corpus(nothing)
+
+    run(Filters(max_minimum_nights=14, stay_nights=14), corpus, settings(max_relaxations=1))
+
+    asked_for = {(used.max_minimum_nights, used.stay_nights) for used in corpus.searched}
+    assert asked_for == {(14, 14), (15, 14)}
+    assert {used.stay_nights for used in corpus.counted} == {14}
 
 
 @pytest.mark.parametrize("guests", [3, None])

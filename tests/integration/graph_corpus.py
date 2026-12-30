@@ -173,7 +173,8 @@ def _insert_listings(conn: Connection) -> None:
 
     `n` picks the neighbourhood and `k` is the listing's place within it, so
     every neighbourhood holds the same spread: half have a workspace, one in
-    eleven has no price, one in nine no rating. Prices vary within a
+    eleven has no price, one in nine no rating, and of seven listings one takes a
+    week at most, one a fortnight and one does not say. Prices vary within a
     neighbourhood, so a price ceiling cuts each one roughly in half rather than
     keeping or dropping it whole. Ids are assigned in this order, from 1.
 
@@ -192,8 +193,8 @@ def _insert_listings(conn: Connection) -> None:
         INSERT INTO listings (
             source_listing_id, name, neighbourhood_id, room_type_id, property_type_id,
             latitude, longitude, price_gbp, accommodates, bedrooms, beds, bathrooms,
-            minimum_nights, rating, location_score, number_of_reviews, instant_bookable,
-            host_is_superhost, amenities, has_dedicated_workspace, embedding
+            minimum_nights, maximum_nights, rating, location_score, number_of_reviews,
+            instant_bookable, host_is_superhost, amenities, has_dedicated_workspace, embedding
         )
         SELECT 900000 + g, 'Listing ' || (g + 1),
                (SELECT id FROM neighbourhoods WHERE name = (%(neighbourhoods)s::text[])[1 + n]),
@@ -211,6 +212,7 @@ def _insert_listings(conn: Connection) -> None:
                (1 + k %% 3)::int2,
                (1 + k %% 2)::float4,
                1 + k %% 5,
+               CASE k %% 7 WHEN 0 THEN NULL WHEN 1 THEN 7 WHEN 2 THEN 14 ELSE 365 END,
                CASE WHEN k %% 9 = 0 THEN NULL ELSE (3.5 + (k %% 16) / 10.0)::float4 END,
                (4.0 + (k %% 11) / 10.0)::float4,
                (k * 7) %% 60,

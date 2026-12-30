@@ -188,6 +188,9 @@ predicate. Comparing methods on different predicates measures nothing.
 | **pgvector iterative** | `hnsw.iterative_scan = relaxed_order` |
 | **Exact** | Sequential scan, same `WHERE` and `ORDER BY` — **ground truth for recall** |
 
+The longest stay a listing takes is not in the index, so for a query with a length of stay
+that one condition is applied after the scan by every method but the exact one.
+
 Reported: **recall@10** against exact, **precision@5** against the labels, and
 **p50/p95 latency split into cold and warm**.
 

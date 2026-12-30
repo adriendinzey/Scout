@@ -69,6 +69,7 @@ RAW_LISTING: dict[str, str | None] = {
     "amenities": '["Wifi", "Carbon monoxide alarm", "Coffee maker"]',
     "price": "$234.50",
     "minimum_nights": "1",
+    "maximum_nights": "28",
     "number_of_reviews": "196",
     "review_scores_rating": "4.55",
     "review_scores_location": "4.54",
@@ -356,6 +357,13 @@ class TestMissingColumns:
         header = ["listing_id", "date", "body"]
         assert missing_columns(header, REQUIRED_REVIEW_COLUMNS) == ["comments"]
 
+    def test_a_file_without_the_longest_stay_is_refused_rather_than_read_as_stating_none(
+        self,
+    ) -> None:
+        """Every place would be offered for any stay, and nothing would say why."""
+        header = set(RAW_LISTING) - {"maximum_nights"}
+        assert missing_columns(sorted(header), REQUIRED_LISTING_COLUMNS) == ["maximum_nights"]
+
     def test_an_empty_file_is_missing_all_of_them(self) -> None:
         assert missing_columns(None, REQUIRED_REVIEW_COLUMNS) == sorted(REQUIRED_REVIEW_COLUMNS)
 
@@ -372,12 +380,27 @@ class TestParseListingRow:
         assert listing.price_gbp == pytest.approx(234.50)
         assert listing.accommodates == 5
         assert listing.bathrooms == pytest.approx(1.0)
+        assert (listing.minimum_nights, listing.maximum_nights) == (1, 28)
         assert listing.rating == pytest.approx(4.55)
         assert listing.host_is_superhost is True
         assert listing.amenities == ("Wifi", "Carbon monoxide alarm", "Coffee maker")
 
     def test_an_empty_instant_bookable_is_unknown(self) -> None:
         assert parse_listing_row(RAW_LISTING).instant_bookable is None
+
+    @pytest.mark.parametrize("raw", ["", " ", None, "a month", "1.5", "0", "-1", "2147483648"])
+    def test_a_longest_stay_that_cannot_be_read_is_unknown_and_the_listing_is_kept(
+        self, raw: str | None
+    ) -> None:
+        """Unlike the shortest one, which no listing can be stored without."""
+        listing = parse_listing_row({**RAW_LISTING, "maximum_nights": raw})
+        assert listing.maximum_nights is None
+        assert listing.name == RAW_LISTING["name"]
+
+    @pytest.mark.parametrize("raw", ["1", "2147483647"])
+    def test_the_least_and_the_most_the_column_holds_are_kept(self, raw: str) -> None:
+        listing = parse_listing_row({**RAW_LISTING, "maximum_nights": raw})
+        assert listing.maximum_nights == int(raw)
 
     def test_a_missing_description_is_none(self) -> None:
         listing = parse_listing_row({**RAW_LISTING, "description": ""})
@@ -508,6 +531,7 @@ def test_a_listing_row_names_exactly_the_columns_the_loader_writes() -> None:
         "beds",
         "bathrooms",
         "minimum_nights",
+        "maximum_nights",
         "rating",
         "location_score",
         "cleanliness_score",

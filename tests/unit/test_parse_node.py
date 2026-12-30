@@ -543,7 +543,7 @@ class TestTheResponseSchema:
     def test_mirrors_the_filters_model(self) -> None:
         """A new filter has to be either offered to the model or excluded on purpose."""
         translated = {"neighbourhood_ids", "room_type_ids", "property_type_ids", "amenities"}
-        not_offered = {"near"}
+        not_offered = {"near", "stay_nights"}
 
         assert set(Filters.model_fields) == PASSTHROUGH_FIELDS | translated | not_offered
         for field in PASSTHROUGH_FIELDS:

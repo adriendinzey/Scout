@@ -12,6 +12,7 @@ import json
 import re
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -162,6 +163,23 @@ class TestShortResults:
         assert "the filter on neighbourhoods could not be applied" in note
         assert "it was checked on only" in note
 
+    def test_a_length_of_stay_does_not_make_a_full_result_look_weaker_than_it_is(self) -> None:
+        """It is checked after the scan on every search that has one, and most listings pass."""
+        asked = Filters(amenities=("Wifi",), max_minimum_nights=14, stay_nights=14)
+
+        def result(*after_the_scan: str, limit: int) -> dict[str, Any]:
+            found = search_result(
+                asked, [candidate(1)], limit=limit, post_filter_columns=after_the_scan
+            )
+            return SearchListingsResult(found).to_json()
+
+        assert set(result("maximum_nights", limit=1)) == {"returned", "limit", "listings"}
+        assert result("amenities", "maximum_nights", limit=1)["post_filtered"] == ["amenities"]
+        # Short, and nobody checked every listing: it may be what left it short.
+        short = result("maximum_nights", limit=10)
+        assert short["post_filtered"] == ["maximum_nights"]
+        assert "the filter on maximum_nights could not be applied inside" in short["note"]
+
     def test_a_short_pushed_down_search_still_points_at_the_exact_count(self) -> None:
         note = short_result_note(search_result(Filters(min_rating=4.9), [], limit=10))
         assert note is not None
@@ -309,6 +327,7 @@ class TestListingDetail:
             "beds": None,
             "bathrooms": 1.5,
             "minimum_nights": 2,
+            "maximum_nights": 90,
             "rating": 4.7,
             "location_score": None,
             "cleanliness_score": 4.9,

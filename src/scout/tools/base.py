@@ -408,6 +408,10 @@ class ToolContext:
     #: The group size Parse read from the request (its ``min_accommodates``):
     #: no filter set may fit fewer. ``None`` when the request named none.
     guest_floor: int | None
+    #: How many nights Parse read from the request (its ``max_minimum_nights``). Every
+    #: call leaves out the listings that do not take a stay that long, whatever it does
+    #: with the filter on the shortest stay. ``None`` when the request named none.
+    stay_nights: int | None
 
 
 def ground_filters(named: NamedFilters, context: ToolContext) -> Filters | ToolError:
@@ -420,7 +424,9 @@ def ground_filters(named: NamedFilters, context: ToolContext) -> Filters | ToolE
     bounds ``Filters`` enforces, then the guest-count floor.
     """
     try:
-        resolved = resolve_names(named, context.services.vocabulary)
+        resolved = resolve_names(
+            named, context.services.vocabulary, stay_nights=context.stay_nights
+        )
     except ValidationError as exc:
         return invalid_arguments(exc, known=Filters.model_fields, unlocated=_PRICE_WINDOW)
     if resolved.unknown:

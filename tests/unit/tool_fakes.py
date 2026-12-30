@@ -243,6 +243,7 @@ def context(
     listings: FakeListings | None = None,
     *,
     guest_floor: int | None = None,
+    stay_nights: int | None = None,
     settings: Settings = SETTINGS,
 ) -> ToolContext:
     return ToolContext(
@@ -252,6 +253,7 @@ def context(
             settings=settings,
         ),
         guest_floor=guest_floor,
+        stay_nights=stay_nights,
     )
 
 
@@ -269,6 +271,7 @@ def stored_listing(**overrides: object) -> tuple[object, ...]:
         "beds": None,
         "bathrooms": 1.5,
         "minimum_nights": 2,
+        "maximum_nights": 90,
         "rating": 4.699999809265137,
         "location_score": None,
         "cleanliness_score": 4.900000095367432,

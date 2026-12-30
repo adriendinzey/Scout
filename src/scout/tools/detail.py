@@ -97,6 +97,7 @@ _LISTING_COLUMNS: Final = (
     "beds",
     "bathrooms",
     "minimum_nights",
+    "maximum_nights",
     "rating",
     "location_score",
     "cleanliness_score",
@@ -128,6 +129,7 @@ class ListingDetail:
     beds: int | None
     bathrooms: float | None
     minimum_nights: int
+    maximum_nights: int | None
     rating: float | None
     location_score: float | None
     cleanliness_score: float | None
@@ -151,6 +153,7 @@ class ListingDetail:
             "beds": self.beds,
             "bathrooms": self.bathrooms,
             "minimum_nights": self.minimum_nights,
+            "maximum_nights": self.maximum_nights,
             "rating": self.rating,
             "location_score": self.location_score,
             "cleanliness_score": self.cleanliness_score,
@@ -192,6 +195,7 @@ def listing_detail(row: Sequence[Any], lookups: Lookups) -> ListingDetail:
         beds=values["beds"],
         bathrooms=float4_value(values["bathrooms"]),
         minimum_nights=values["minimum_nights"],
+        maximum_nights=values["maximum_nights"],
         rating=float4_value(values["rating"]),
         location_score=float4_value(values["location_score"]),
         cleanliness_score=float4_value(values["cleanliness_score"]),
