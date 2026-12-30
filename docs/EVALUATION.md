@@ -186,11 +186,12 @@ phrases, so every method searches the same rows for the same vector under the sa
 conditions, and no model is called. Each is asked for its ten nearest listings. Seven of the
 71 have no filter, and only show how well each index ranks.
 
-**It will be run twice, by the same code.** Scout pins Brindle `025b1315` (17 September 2026) and
-pgvector 0.8.0 (30 October 2024). Both are out of date: Brindle 0.5.0 came out on 28 December
+**Both extensions are older versions than you would install today.** Scout pins Brindle `025b1315`
+(17 September 2026) and pgvector 0.8.0 (30 October 2024). Brindle 0.5.0 came out on 28 December
 2026, and pgvector 1.0.0, which is faster on some processors when built to run on any, on 8
-December. A new version of one against an old version of the other would be unfair, so both pins
-move together or neither does. The page gives each version's commit and date.
+December. The first run is on the pinned pair. The same code measures the newer pair, if the pins
+move. A new version of one against an old version of the other would be unfair, so both move
+together or neither does. The page gives each version's commit and date.
 
 | | Method | What it is |
 |---|---|---|
