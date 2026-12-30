@@ -26,6 +26,7 @@ from scout.evaluation.labeling import (
 )
 from scout.evaluation.labels import (
     DEFAULT_LABELS,
+    Judge,
     LabelError,
     QueryLabels,
     Snapshot,
@@ -165,6 +166,27 @@ def _load_queries(path: Path) -> tuple[EvalQuery, ...]:
         _fail("the eval set is not usable", exc)
 
 
+def _judged_by(labels: QueryLabels) -> str:
+    """Who judged a query's listings, in one word."""
+    if not labels.judgements:
+        return "-"
+    person, claude = labels.judged_by("person"), labels.judged_by("claude")
+    if person and claude:
+        return "both"
+    return "person" if person else "claude"
+
+
+def _judges(judged: Sequence[QueryLabels], not_counted: int) -> str:
+    """How much of the judging each judge did, over the whole set, and what is left out."""
+
+    def share(judge: Judge) -> str:
+        counts = [len(labels.judged_by(judge)) for labels in judged]
+        return f"{sum(counts):,} listings, in {sum(map(bool, counts))} of the queries"
+
+    left_out = f"; not counted: {not_counted} of the queries" if not_counted else ""
+    return f"judged by a person: {share('person')}; by Claude: {share('claude')}{left_out}"
+
+
 def _unclaimed(labels: Path, eval_set: Sequence[EvalQuery]) -> list[str]:
     return [
         f"{path} belongs to no query in the set. Give the query its slug back, or delete the file"
@@ -176,10 +198,11 @@ def _unclaimed(labels: Path, eval_set: Sequence[EvalQuery]) -> list[str]:
 def check(queries: QueriesOption = DEFAULT_QUERIES, labels: LabelsOption = DEFAULT_LABELS) -> None:
     """Check every query against the database: its names exist, and what it matches.
 
-    Prints, for each query, how many listings its expected filters match and how
-    many have been judged. Exits non-zero if a filter names something the
-    database lacks, a query tagged `few_matches` does not have few, or a label
-    file belongs to another wording, another snapshot, or no query at all.
+    Prints, for each query, how many listings its expected filters match, how
+    many have been judged, and whether a person or Claude judged them. Exits
+    non-zero if a filter names something the database lacks, a query tagged
+    `few_matches` does not have few, or a label file belongs to another wording,
+    another snapshot, or no query at all.
     """
     settings = get_settings()
     eval_set = _load_queries(queries)
@@ -190,23 +213,30 @@ def check(queries: QueriesOption = DEFAULT_QUERIES, labels: LabelsOption = DEFAU
         raise typer.Exit(code=_EXIT_USAGE)
     few = settings.thin_result_threshold
     problems: list[str] = []
+    usable: list[QueryLabels] = []
+    not_counted = 0
 
-    typer.echo(f"{'query':<36} {'matches':>8} {'judged':>7} {'relevant':>9}  kinds")
+    typer.echo(f"{'query':<36} {'matches':>8} {'judged':>7} {'relevant':>9}  {'by':<6}  kinds")
     with _open_corpus(settings) as corpus:
         for query in eval_set:
             try:
                 matches = count_listings(corpus.filters_for(query), corpus.listings).count
             except EvalSetError as exc:
                 problems.append(str(exc))
+                not_counted += 1
                 continue
             try:
                 found = load_labels(labels, query, corpus.snapshot)
                 judged, relevant = str(len(found.judged)), str(len(found.relevant))
+                by = _judged_by(found)
+                usable.append(found)
             except LabelError as exc:
                 problems.append(str(exc))
                 judged = relevant = "refused"
+                by = "-"
+                not_counted += 1
             typer.echo(
-                f"{query.slug:<36} {matches:>8,} {judged:>7} {relevant:>9}  "
+                f"{query.slug:<36} {matches:>8,} {judged:>7} {relevant:>9}  {by:<6}  "
                 f"{', '.join(query.kinds)}"
             )
             if "few_matches" in query.kinds and not 0 < matches < few:
@@ -218,6 +248,7 @@ def check(queries: QueriesOption = DEFAULT_QUERIES, labels: LabelsOption = DEFAU
     problems += _unclaimed(labels, eval_set)
     kinds = ", ".join(f"{kind} {count}" for kind, count in count_kinds(eval_set).items())
     typer.echo(f"\n{len(eval_set)} queries: {kinds}")
+    typer.echo(_judges(usable, not_counted))
     for problem in problems:
         typer.secho(problem, fg=typer.colors.RED, err=True)
     if problems:
@@ -290,7 +321,11 @@ def _judge_all(
         if not go_on:
             typer.echo("stopped; every answer given is saved")
             return
-        typer.echo(f"{query.slug}: {len(judged.judged)} judged, {len(judged.relevant)} relevant")
+        by_claude = len(judged.judged_by("claude"))
+        typer.echo(
+            f"{query.slug}: {len(judged.judged)} judged"
+            f"{f' ({by_claude} by Claude)' if by_claude else ''}, {len(judged.relevant)} relevant"
+        )
     typer.secho("reached the end; run it again for any listing you skipped", fg=typer.colors.GREEN)
 
 
@@ -311,7 +346,8 @@ def label(
     Shows the listings exact search ranks nearest among those matching the
     query's expected filters, in an order unrelated to rank. Every answer is
     saved as it is given, so quit whenever you like and run it again to carry
-    on. To judge a query again from the start, delete its file.
+    on. A listing Claude has judged is not asked about. To judge a query again
+    from the start, delete its file.
     """
     settings = get_settings()
     eval_set = _load_queries(queries)

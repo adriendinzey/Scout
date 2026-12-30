@@ -81,9 +81,8 @@ The numbers. Parse accuracy, retrieval quality against pgvector and exact search
 how the agent actually behaves, including tool calls per query and how runs end,
 and whether letting the model choose tools beats the hardcoded path on quality,
 latency and dollars. **In:** the 75 queries with their expected filters, exact
-search as the reference, and `scout eval check` and `scout eval label`. **Not in:**
-any metric, the report, and most of the relevance labels: 48 listings are judged, for 5
-of the 75 queries.
+search as the reference, `scout eval check` and `scout eval label`, and relevance labels:
+mine for 10 queries and Claude's for 61. **Not in:** any metric, and the report.
 *Exit: one command produces the full report from a single run, in both modes.*
 
 ## M6: Stretch ⬜

@@ -553,6 +553,17 @@ def test_check_fails_a_set_it_cannot(workspace: Path, old: str, new: str, reason
     assert "every query can be scored" not in result.stdout
 
 
+def test_labels_of_a_query_that_cannot_be_checked_are_missed_out_loud(workspace: Path) -> None:
+    """Left out of the totals in silence, they would read as never judged."""
+    assert "not counted" not in _run("check").stdout
+    _edit(
+        workspace,
+        '["Boat"] }\n\n[[query]]\nslug = "calm"',
+        '["Submarine"] }\n\n[[query]]\nslug = "calm"',
+    )
+    assert "not counted: 1 of the queries" in _run("check").stdout
+
+
 def test_a_session_judges_the_exact_nearest_and_resumes_where_it_stopped(
     workspace: Path, retriever: Retriever
 ) -> None:
@@ -720,8 +731,35 @@ def test_few_matches_means_fewer_than_the_thin_result_threshold(
 
 def test_check_counts_what_was_judged_and_what_was_relevant(workspace: Path) -> None:
     assert _run("label", "--query", "calm", keys="ynq").exit_code == 0
-    (row,) = [line for line in _run("check").stdout.splitlines() if line.startswith("calm ")]
-    assert row.split()[2:4] == ["2", "1"]
+    printed = _run("check").stdout
+    (row,) = [line for line in printed.splitlines() if line.startswith("calm ")]
+    assert row.split()[2:5] == ["2", "1", "person"]
+    assert "judged by a person: 2 listings, in 1 of the queries; by Claude: 0" in printed
+
+
+def test_a_judgement_by_claude_is_shown_as_one_and_is_not_asked_about_again(
+    workspace: Path,
+) -> None:
+    """Counted with a person's, it would be read as one."""
+    assert _run("label", "--query", "calm", "--depth", "2", keys="ynx").exit_code == 0
+    path = workspace / "eval" / "labels" / "calm.json"
+    body = json.loads(path.read_text(encoding="utf-8"))
+
+    def by_in_check() -> str:
+        path.write_text(json.dumps(body), encoding="utf-8")
+        (row,) = [line for line in _run("check").stdout.splitlines() if line.startswith("calm ")]
+        return row.split()[4]
+
+    body["judgements"][0]["judged_by"] = "claude"
+    assert by_in_check() == "both"
+    body["judgements"][1]["judged_by"] = "claude"
+    assert by_in_check() == "claude"
+    assert "by Claude: 2 listings, in 1 of the queries" in _run("check").stdout
+
+    # Nothing left to ask, where a question would meet the end of input.
+    again = _run("label", "--query", "calm", "--depth", "2")
+    assert again.exit_code == 0, again.output
+    assert "calm: 2 judged (2 by Claude), 1 relevant" in again.stdout
 
 
 def test_check_still_counts_a_query_whose_labels_it_refuses(workspace: Path) -> None:
@@ -735,6 +773,7 @@ def test_check_still_counts_a_query_whose_labels_it_refuses(workspace: Path) -> 
     result = _run("check")
     assert result.exit_code == 1
     assert "harbour-boat is tagged few_matches" in result.stderr
+    assert "not counted: 1 of the queries" in result.stdout
     assert "Any boat in Harbour" in result.stderr
 
 

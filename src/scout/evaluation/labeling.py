@@ -76,6 +76,10 @@ def judge_query(
 ) -> tuple[QueryLabels, bool]:
     """Ask about every candidate not judged yet, saving after each answer.
 
+    Every answer is recorded as a person's: a session reads keys from a terminal.
+    A listing Claude has judged is not asked about, so its judgement is never
+    replaced unnoticed.
+
     Returns the labels as they now stand, and whether to go on to the next
     query. ``ask`` is given the answers that make sense at that point. Undo
     steps back through this session's answers to this query, the last one
@@ -106,7 +110,7 @@ def judge_query(
             continue
         if answer != "skip":
             listing = pending[position].source_listing_id
-            labels = labels.judge(listing, relevant=answer == "relevant", at=now())
+            labels = labels.judge(listing, relevant=answer == "relevant", by="person", at=now())
             save(labels)
         position += 1
     return labels, True

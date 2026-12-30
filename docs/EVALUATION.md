@@ -27,12 +27,70 @@ and difficulties. Each carries:
 - **a reference semantic query** — so retrieval methods can be compared on fixed
   filters and text, without Parse and at no API cost.
 
-**Relevance is judged separately, by a person.** `scout eval label` shows the ten
-nearest listings that match a query's expected filters, found by exact search, so
-relevance is judged against what is in the corpus rather than from imagination.
-The judge sees no rank and no distance, and the order is unrelated to either. No
-model writes a label. **Judging has only begun:** by 2026-12-26 the project's author had
-judged 48 listings, for 5 of the 75 queries.
+**Relevance is judged separately: by me, the project's author, for 10 queries, and by
+Claude for 61.** What is judged is up to ten listings per query, the nearest that match its
+expected filters, found by exact search. So relevance is judged against what is in the
+corpus rather than from imagination. They come in an order unrelated to rank, and neither
+rank nor distance to the query is shown. Every label records whether a person or Claude
+made it.
+
+| Judged by | Queries | Listings | Relevant |
+|---|---|---|---|
+| Me | 10 | 99 | 61 |
+| Claude | 61 | 536 | 355 |
+| Nobody: nothing matches the filters | 4 | 0 | |
+
+One listing of my ten queries is left unjudged, because nothing in the data settled it.
+
+- **I judged in conversation with Claude**, not with `scout eval label`. Claude laid out
+  each listing's facts, what its reviews said and, for the last five queries, its main
+  photo. So my labels rest in part on what Claude chose to tell me.
+- **Claude judged the other 61 afterwards**, by the readings and rules in
+  [`eval/README.md`](../eval/README.md), most of which come from how I had judged. For each
+  request it first wrote down who is asking and what they would need.
+- **Claude judged from a summary of each listing**: its facts, the amenities that seemed
+  likely to matter, the opening of its description and up to two later sentences, up to
+  four sentences of its reviews, picked by keywords Claude chose for each request, up to
+  three complaints, how far it is from places nearby, and its main photo, which loaded for
+  507 of the 532 listings.
+- **Another Claude session reviewed the labels, and found that such a summary can miss
+  evidence.** For the 19 queries that turn on evidence, Claude then searched the full
+  description, the amenities and every review of the 109 listings it had refused, by
+  keyword. Six labels changed to relevant: a guest had stayed at one with a wheelchair, and
+  at five the summary had left out the exercise equipment, which Scout counts as a gym. The
+  listings Claude had accepted, and its 78 refusals in the other 42 queries, were not
+  searched again in that way.
+
+**How far to trust Claude's labels.** On seven of my ten queries, Claude wrote its own
+answers down before it saw mine:
+
+| | Same answer | "Relevant" every time would have scored |
+|---|---|---|
+| All seven queries | 53 of 69 listings (77%) | 42 of 69 |
+| The last five, once it had photos | 43 of 50 (86%) | 30 of 50 |
+
+- **It varies by query.** In order they were 6 of 10, 4 of 9, 10, 6, 10, 10 and 7 of 10. On
+  three of the seven, "relevant" every time would have done better.
+- **No person has checked the 61.** I corrected Claude after each of the seven, so 86%
+  is what it reached on five queries, and not a measured accuracy for the rest.
+- **It is stricter than I am.** Of the 16 it got wrong, 12 were listings I accepted and it
+  did not.
+- **The two judges were not independent.** The summaries I judged from were written by
+  Claude, and for six of the seven queries it had already written down an answer.
+- **On two of the seven it answered twice, and the second answer is the one counted.** Once
+  I had said what the words meant, and once it had seen the photos. Both times it answered
+  again before it saw my answers. Counting its first answers gives 53 of 69 as well, and
+  41 of 50 for the last five.
+- **Claude is also what is being tested.** The agent and the answers are Claude's, so its
+  labels may favour what Claude tends to pick. Any figure that rests on labels will be
+  reported for my ten queries and for Claude's 61 apart, and the second will never be
+  called a person's judgement.
+
+**Two reference phrases changed while I was judging.** On 2026-12-26 I saw the ten listings
+"arty place in Hackney" brought up, and said that "somewhere arty" means the neighbourhood
+first. For `nine-nights-total` I said that "light" means the opposite of heavy and not
+daylight. Both phrases now say so, and the labels are for the listings the new ones bring
+up. No score existed, and neither query's words nor its filters changed.
 
 **Who wrote the queries.** Claude drafted them and their expected filters on
 2026-12-24, before anything had been scored on them. On 2026-12-25 another Claude
@@ -55,7 +113,9 @@ answers were asked for, twice, on five requests. Four were queries of this set:
 
 No search, filter, limit on the agent or Parse prompt was changed because of them, so parse
 accuracy and retrieval are not affected. **A score for the answers themselves would be, on
-those four**, and has to be reported without them or say so. No query was edited.
+those four**, and has to be reported without them or say so. I judged three of the four, so
+seven queries with a person's labels are left for scoring answers. No query's words or
+filters were edited.
 `scripts/answer_check.py`, which had offered the set as a source of requests, no longer
 does. The requests now used to look at answers are in `scripts/whole_runs.txt`,
 `whole_runs_2.txt` and `whole_runs_3.txt`, written for that and unlike any query here. The first ten have changed
@@ -98,10 +158,13 @@ five it returned in the saved run are added to what is judged, without showing w
 mode found them. `scout eval label` cannot take those yet. Precision is then reported
 with the number still unjudged, and as a range: those counted as misses, and as hits.
 
-**Where precision says little.** In about a third of the queries every ask is a
-filter, so any listing shown for them is a fair answer and precision will be close
-to 1 for every method. Queries with fewer than five matches cannot reach 1. Both
-groups are reported apart from the rest. So are small kinds, as counts ("3 of 4")
+**Where precision says little.** In 27 of the queries every ask is a filter. I had
+expected any listing shown for them to be a fair answer. Claude, which judged the 24 of
+them that match anything, accepted 145 of 181. It refused the rest for being dirty,
+unfurnished, far too big or let only for months at a time, for instance. In 27 of the 71
+judged queries fewer than five listings are relevant, so precision@5 cannot reach 1 on
+the labels as they stand, and in two of them none is, so they cannot tell methods apart.
+Both groups are reported apart from the rest. So are small kinds, as counts ("3 of 4")
 rather than percentages.
 
 ## 3. Metrics

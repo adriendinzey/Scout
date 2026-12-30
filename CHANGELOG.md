@@ -42,6 +42,10 @@ Notable changes to Scout. Format loosely follows
   judge sees neither rank nor distance. Every answer is saved as it is given, "not
   relevant" is recorded as well as "relevant", and a label file is refused once the
   query's wording or the snapshot has changed.
+- Every relevance label says whether a person or Claude made it. One that does not say is
+  refused, and `scout eval check` prints who judged each query. I judged 10 of the 75
+  queries and Claude 61, and the other four match nothing. `docs/EVALUATION.md` § 2 says how
+  far Claude's labels can be trusted.
 - `Retriever.search_exact`: the true nearest listings for a filter set, by reading
   every row. It raises rather than answer from an index, and is the reference recall
   will be measured against.

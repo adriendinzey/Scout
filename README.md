@@ -119,7 +119,7 @@ All but the last row are recorded runs on one machine, on the London snapshot of
 | Startup before any query | 5 to 7 s, to load the embedding model |
 | Turning requests into filters | Every filter right on all 21 recorded requests, in the fifth recording. The prompt was not corrected on 8 of them. Two miss on the words to rank by. They use a small made-up vocabulary, not London's |
 
-**Not measured yet:** whether the results and answers are good, whether the agent beats the hardcoded rules, and whether Brindle beats pgvector. The evaluation is planned to answer all three, and losses will be published beside wins. Only its queries and a judging tool exist so far: 75 queries, which Claude drafted and no person has reviewed as a whole, and 48 listings I have judged, for 5 of them. [How it will work](docs/EVALUATION.md).
+**Not measured yet:** whether the results and answers are good, whether the agent beats the hardcoded rules, and whether Brindle beats pgvector. The evaluation is planned to answer all three, and losses will be published beside wins. Only its queries and their labels exist so far. Claude drafted the 75 queries, and no person has reviewed them as a whole. I judged which listings suit 10 of them, and Claude judged 61 more. The other four match nothing. On seven of my ten it answered before seeing my answers, and matched them on 53 of 69 listings, where saying yes to every one would have matched 42. [How it will work, and how far to trust those labels](docs/EVALUATION.md#2-the-eval-set).
 
 ## Try it
 
