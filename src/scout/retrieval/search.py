@@ -187,8 +187,8 @@ class Attempt:
     def weakened_by(self) -> tuple[str, ...]:
         """The `post_filter_columns` that make this result weaker than it looks.
 
-        Not the longest stay in a search that filled its limit. Most listings pass it, and
-        tried on 92,633 made-up ones it cost 0.7 points of recall at most.
+        Not the longest stay in a search that filled its limit. Most listings take a stay of
+        some months, and on 92,633 made-up ones it cost 0.7 points of recall at most.
         """
         harmless = LONGEST_STAY if self.rows >= self.limit else None
         return tuple(column for column in self.post_filter_columns if column != harmless)
@@ -267,6 +267,10 @@ class Lookups:
             object.__setattr__(self, field, MappingProxyType(dict(getattr(self, field))))
 
 
+_HAS_COLUMN: Final = (
+    "SELECT 1 FROM pg_attribute "
+    "WHERE attrelid = to_regclass('listings') AND attname = %s AND NOT attisdropped"
+)
 _AMENITY_COLUMNS: Final = (
     "SELECT name, indexed_column FROM amenities WHERE indexed_column IS NOT NULL"
 )
@@ -528,7 +532,8 @@ class Retriever:
         """A retriever for the database behind `pool`, after checking it can serve one.
 
         Raises:
-            RetrievalError: if the Brindle index is missing or invalid, or the
+            RetrievalError: if the Brindle index is missing or invalid, the
+                database has not been migrated to the longest stay, or the
                 lookups cannot be read.
         """
         try:
@@ -536,11 +541,16 @@ class Retriever:
                 _require_brindle_index(
                     conn.execute(_BRINDLE_INDEX_STATE, (BRINDLE_INDEX,)).fetchone()
                 )
+                # Now, rather than at the first search with a length of stay, which comes
+                # after Parse has been paid for.
+                migrated = conn.execute(_HAS_COLUMN, (LONGEST_STAY,)).fetchone() is not None
                 lookups = _load_lookups(conn)
         except psycopg.Error as exc:
             raise RetrievalError(
                 f"could not read what a search needs from the database: {exc}"
             ) from exc
+        if not migrated:
+            raise RetrievalError(f"listings has no {LONGEST_STAY} column; run `scout data migrate`")
         return cls(pool, encoder, settings=settings, lookups=lookups)
 
     def with_deadline(self, remaining_s: Callable[[], float]) -> Retriever:

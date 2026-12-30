@@ -211,6 +211,13 @@ def corpus(admin: Connection, tmp_path_factory: pytest.TempPathFactory) -> Conne
     )
     admin.execute("ANALYZE listings")
     build_indexes(admin, dims=DIMS, ef_search=EF_SEARCH)
+    # Before the migration nothing can be searched, and it says what to do before anything is
+    # paid for.
+    with (
+        open_pool(_conninfo(TEST_SCHEMA), max_size=1) as opened,
+        pytest.raises(RetrievalError, match="no maximum_nights column; run `scout data migrate`"),
+    ):
+        Retriever.from_pool(opened, TextEncoder(), settings=SETTINGS)
     assert apply_migrations(admin) == ["0005"]
     return admin
 

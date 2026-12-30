@@ -327,6 +327,7 @@ class TestListingDetail:
             "beds": None,
             "bathrooms": 1.5,
             "minimum_nights": 2,
+            "maximum_nights": 90,
             "rating": 4.7,
             "location_score": None,
             "cleanliness_score": 4.9,

@@ -741,7 +741,8 @@ scan has up to 100 to give for the at most 20 a search returns. On 92,633 made-u
 searches for the closest 20 found 97.7% of them with no length of stay, and 97.6% with one of 90
 nights, which one listing in six did not take. Inside one neighbourhood it was 84.2% and 83.5%.
 None came back short. One that does checks every listing, as below, and if it could not, the
-trace names the condition.
+trace names the condition. For a stay of over a year this does not hold: two London listings in
+three do not take one, and the trace does not say so.
 
 ### The search path
 

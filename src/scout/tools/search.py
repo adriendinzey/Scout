@@ -202,7 +202,8 @@ class SearchListingsResult:
         ``excludes_unknown`` names the filters that
         dropped every listing not publishing the value (an unrated listing
         fails ``min_rating``). Both use the argument names the model writes,
-        not columns it has never seen. Each is present only when non-empty,
+        not columns it has never seen, but for ``maximum_nights``, which no
+        argument is about. Each is present only when non-empty,
         and ``note`` only when the result is short.
         """
         attempt = self.search.attempt

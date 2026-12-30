@@ -350,6 +350,7 @@ LISTING: Final = ListingDetail(
     beds=None,
     bathrooms=1.5,
     minimum_nights=2,
+    maximum_nights=365,
     rating=4.8,
     location_score=4.9,
     cleanliness_score=None,
