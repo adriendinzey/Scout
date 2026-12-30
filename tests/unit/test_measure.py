@@ -187,6 +187,20 @@ def test_a_burst_inside_a_phase_stops_the_run(monkeypatch: pytest.MonkeyPatch) -
         pass
 
 
+@pytest.mark.parametrize(("declared_s", "others"), [(0.0, 2.0), (2.0, 0.0), (1.0, 1.0)])
+def test_a_search_on_several_cores_is_ours_once_it_is_declared(
+    monkeypatch: pytest.MonkeyPatch, declared_s: float, others: float
+) -> None:
+    """Three cores busy for a second: one always ours, and as many more as the phase says."""
+    clock = iter([10.0, 11.0])
+    monkeypatch.setattr(measure.time, "monotonic", lambda: next(clock))
+    with machine(monkeypatch, stat(0, 0), stat(300, 500), stat(300, 500), stat(300, 1_300)):
+        watched = watch(9.0)
+        with watched.during("exact") as own:
+            own.extra_core_s += declared_s
+    assert watched.busy_at_least == {"exact": pytest.approx(others)}
+
+
 # ------------------------------------------------------------- cache and pool --
 
 

@@ -49,6 +49,15 @@ Notable changes to Scout. Format loosely follows
 - `Retriever.search_exact`: the true nearest listings for a filter set, by reading
   every row. It raises rather than answer from an index, and is the reference recall
   will be measured against.
+- `scout eval retrieval`, which compares Brindle with pgvector filtering afterwards,
+  pgvector's iterative scan and an exact scan, on the eval set's own filters and phrases:
+  how many of the true ten nearest each finds, how many of its first five were judged good
+  answers, and how long it takes, cold and warm. Differences come with an interval, and a
+  method is called better only when that leaves out zero. An index is credited only with
+  searches it served. It also measures what ordinary indexes on the filter columns do, in a
+  transaction it rolls back. It calls no model, and stops when other work is running. **It has
+  not been run on the London listings yet.** `docs/EVALUATION.md` § 3 lists each choice that
+  could tilt the result, and which way.
 - Project skeleton: `uv` project targeting Python 3.12, ruff, mypy (strict on
   `src/`), and pytest with unit/integration separation.
 - Docker Compose PostgreSQL 17 image carrying **Brindle** (pinned to

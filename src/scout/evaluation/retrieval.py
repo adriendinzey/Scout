@@ -113,7 +113,8 @@ UNCAPPED: Final = Method(
     ITERATIVE.settings | {"hnsw.max_scan_tuples": str(2**31 - 1)},
 )
 EXACT: Final = Method("Exact scan", settings=_NO_VECTOR_INDEX | {"enable_bitmapscan": "off"})
-#: pgvector's own first advice for a filtered search, and what a PostgreSQL user would try.
+#: pgvector's own first advice for a filtered search ("A good place to start is creating an
+#: index on the filter column"), and what a PostgreSQL user would try.
 FILTERS_INDEXED: Final = Method(
     "Exact scan, filters indexed", settings=_NO_VECTOR_INDEX, ordinary=True
 )
@@ -165,22 +166,22 @@ def pgvector_query(
     """The search as somebody using pgvector would write it: one statement.
 
     Its conditions are the ones Scout's own statements carry. "Either of two areas" stays
-    one `= ANY`. pgvector tests it on the rows it has found, whatever its shape, so a
-    statement for each area would walk the same graph twice for the same rows.
+    one `= ANY`. pgvector tests it on the rows it has found, whatever its shape. So filtering
+    afterwards, a statement for each area would walk the same graph twice for the same rows.
+
+    The distance it hands back is Brindle's, from the column as it is stored. Converting
+    ten vectors to pgvector's type just to print a distance would be time added to pgvector
+    alone.
     """
     where = where_clause(filters, indexed_amenities=indexed_amenities)
-    dims = len(vector)
-    distance = sql.SQL("{} <=> {}::real[]::vector({})").format(
-        pgvector_embedding(dims), sql.Placeholder(), sql.Literal(dims)
-    )
     statement = sql.SQL(
-        "SELECT {columns}, {distance} AS distance FROM listings WHERE {where} "
-        "ORDER BY {distance} LIMIT {limit}"
+        "SELECT {columns}, embedding <=> %s::real[]::brindle_vector AS distance "
+        "FROM listings WHERE {where} ORDER BY {embedding} <=> %s::real[]::vector({dims}) LIMIT %s"
     ).format(
         columns=sql.SQL(", ").join(map(sql.Identifier, DEFAULT_SELECT_COLUMNS)),
-        distance=distance,
         where=where.clause or sql.SQL("true"),
-        limit=sql.Placeholder(),
+        embedding=pgvector_embedding(len(vector)),
+        dims=sql.Literal(len(vector)),
     )
     return RetrievalQuery(
         statement=statement,
@@ -282,7 +283,7 @@ class Run:
     #: Whether Postgres answers from an index when nothing steers it: the method's own, or
     #: any for a method without one.
     chosen: bool
-    #: The most processes it put on a statement beside the connection's own.
+    #: The most processes it would put on a statement beside the connection's own.
     workers: int
     warm_ms: list[float] = field(default_factory=list)
     cold_ms: list[float] = field(default_factory=list)
@@ -322,7 +323,7 @@ def _set_for(conn: Connection, method: Method, ef_search: int) -> Iterator[None]
         # The plan that was read is then the plan that runs, however often it repeats.
         "plan_cache_mode": "force_custom_plan",
         # Postgres compiles a plan it thinks dear, and an index it was steered to looks
-        # dear. That took up to 25 ms of a 3 ms search, on pgvector's side only.
+        # dear. That adds time to pgvector's side only, for plans Postgres would not choose.
         "jit": "off",
         "brindle.ef_search": str(ef_search),
         "hnsw.ef_search": str(ef_search),
@@ -483,6 +484,15 @@ def read_builds(conn: Connection) -> dict[str, Any]:
 # ----------------------------------------------------------------- the whole run --
 
 
+def turns(
+    rng: np.random.Generator, queries: int, points: Sequence[tuple[str, int]]
+) -> Iterator[tuple[int, str, int]]:
+    """Every query by every method once: the queries in a new order, and so each one's methods."""
+    for at in rng.permutation(queries):
+        for which in rng.permutation(len(points)):
+            yield int(at), *points[which]
+
+
 def measure_retrieval(
     database_url: str,
     cases: Sequence[Case],
@@ -507,13 +517,6 @@ def measure_retrieval(
     ordinary = {method.name for method in METHODS if method.ordinary}
     cold = [(method.name, ef_search) for method in METHODS if not method.ordinary]
     rng = np.random.default_rng(_SEED)
-
-    def turns(points: Sequence[tuple[str, int]]) -> Iterator[tuple[int, str, int]]:
-        """Every query by every method, the queries and each one's methods shuffled."""
-        for at in rng.permutation(len(cases)):
-            for which in rng.permutation(len(points)):
-                yield int(at), *points[which]
-
     searches = [
         compose(
             case.filters, case.vector, indexed_amenities=indexed_amenities, fanout_cap=fanout_cap
@@ -561,7 +564,7 @@ def measure_retrieval(
             for number in range(1, cold_rounds + 1):
                 on_stage(f"cold, round {number} of {cold_rounds}: a new connection each time")
                 with watch.during(f"cold (round {number})") as own:
-                    for turn in turns(cold):
+                    for turn in turns(rng, len(cases), cold):
                         with new_backend(database_url) as conn:
                             run, ms = timed(conn, own, *turn)
                             run.cold_ms.append(ms)
@@ -569,7 +572,7 @@ def measure_retrieval(
             for number in range(1, warm_rounds + 1):
                 on_stage(f"warm, round {number} of {warm_rounds}")
                 with watch.during(f"warm (round {number})") as own:
-                    for at, name, effort in turns(warm):
+                    for at, name, effort in turns(rng, len(cases), warm):
                         run, ms = timed(connection(name), own, at, name, effort)
                         run.warm_ms.append(ms)
     manifest["other_work_cores"] = {
