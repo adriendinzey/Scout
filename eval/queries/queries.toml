@@ -14,6 +14,8 @@
 #     answers to four of these: hackney-four-nights-total, north-london-family,
 #     lambeth-for-three and croydon-family-run-on. No search, filter or Parse prompt was
 #     changed because of them, and no query was. docs/EVALUATION.md says what was.
+#   - The reference phrases of hackney-four-nights-total and nine-nights-total were changed
+#     on 2026-12-26, before any score, when the owner said what the words mean.
 #   - `scout eval check` compares the set with the loaded database.
 #
 # Fields

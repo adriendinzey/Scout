@@ -13,6 +13,10 @@ Claude drafted the queries and their expected filters. No person has reviewed th
 After changing one, run `scout eval check`: the tests in CI have no London database, so
 they cannot tell that a neighbourhood is misspelled.
 
+**I judged the listings for 10 of the queries, and Claude judged them for 61.** The other four
+match nothing. Each label says who made it, and `scout eval check` prints it.
+[How far Claude's can be trusted](../docs/EVALUATION.md#2-the-eval-set).
+
 ## Labeling
 
 ```bash
@@ -34,10 +38,24 @@ too. Every answer is saved as it is given, and the next run carries on from ther
 - `--depth 20` judges more listings per query, up to 100. Earlier answers are kept.
 - One session at a time: a second one is refused, because it would overwrite answers.
 - To judge a query again from the start, delete `labels/<slug>.json`.
+- A listing Claude has judged counts as judged, so it is not asked about. To check
+  Claude, judge into another directory and compare:
+  `scout eval label --labels eval/labels/second --query SLUG`. Without Claude's file
+  there, you are not told what it said.
 
 The listings already satisfy the query's filters, so judge the rest of the
 request: the setting, the character, the asks no filter covers. To keep the
 answers consistent:
+
+- **Picture who is asking and what they came to do.** A listing is relevant if that
+  person would be glad to be shown it. "Decent" is enough. A place they would take only
+  if there were nothing else is not.
+- **Look for evidence of the main thing they asked for.** If nothing shows it, the
+  listing is not relevant. "Vibrant" and "luxury" are advertising, and "very clean" does
+  not mean modern.
+- **A long minimum stay** is not enough to reject a listing when the request names no
+  number of nights, if an ordinary visitor could still take it. A week is fine. Claude
+  accepted some with a minimum of about a month, and none of two months or more.
 
 - **Something the screen cannot settle**, such as a date or a walk to a station:
   leave it out, and judge the rest.
@@ -50,8 +68,22 @@ answers consistent:
 A guest-written name shows as `[name]`. The screen does show listing titles and
 Scout's own ids, so never paste it into an issue or a PR.
 
-To see how consistent the answers are, judge some queries again into another
-directory: `scout eval label --labels eval/labels/second --query SLUG`.
+To see how consistent your own answers are, judge some queries again into another
+directory in the same way.
+
+### What the words mean
+
+Some requests can be read in more than one way. These are my readings, and both judges
+used them:
+
+| In the request | Read as |
+|---|---|
+| "somewhere arty" | An arty neighbourhood first, an arty home second |
+| "smart, modern" | Everything works and is well kept, first. Modern style second |
+| "light and uncluttered" | Spacious and tidy. Light as the opposite of heavy, not daylight |
+| "lots of pale wood" | It has to be seen. Calling itself Scandinavian is not enough |
+| "close to bars and live music" | In the middle of it. A short Tube ride is acceptable, and a 20-minute walk is a stretch |
+| "somewhere we can be loud", for four friends | No close neighbours, and near the nightlife. A bed each if the budget allows |
 
 **Do not edit or remove a query once it has labels or a score.** A query Scout does
 badly on is a finding.

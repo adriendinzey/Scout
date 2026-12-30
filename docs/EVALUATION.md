@@ -27,12 +27,54 @@ and difficulties. Each carries:
 - **a reference semantic query** — so retrieval methods can be compared on fixed
   filters and text, without Parse and at no API cost.
 
-**Relevance is judged separately, by a person.** `scout eval label` shows the ten
-nearest listings that match a query's expected filters, found by exact search, so
-relevance is judged against what is in the corpus rather than from imagination.
-The judge sees no rank and no distance, and the order is unrelated to either. No
-model writes a label. **Judging has only begun:** by 2026-12-26 the project's author had
-judged 48 listings, for 5 of the 75 queries.
+**Relevance is judged separately: by me, the project's author, for 10 queries, and by
+Claude for 61.** What is judged is the ten nearest listings that match a query's expected filters, found by exact
+search, so relevance is judged against what is in the corpus rather than from
+imagination. They come in an order unrelated to rank, and neither rank nor distance is
+shown. Every label records whether a person or Claude made it.
+
+| Judged by | Queries | Listings | Relevant |
+|---|---|---|---|
+| Me | 10 | 99 | 61 |
+| Claude | 61 | 536 | 349 |
+| Nobody: nothing matches the filters | 4 | 0 | |
+
+One listing of my ten queries is left unjudged, because nothing in the data settled it.
+
+- **I judged in conversation with Claude**, not with `scout eval label`. Claude laid out
+  each listing's facts, what its reviews said and, for the last five queries, its main
+  photo. So my labels rest in part on what Claude chose to tell me.
+- **Claude judged the other 61 afterwards.** It first wrote down, for each request, who
+  is asking and what they would need. It then judged each listing on its facts, its
+  description, excerpts of its reviews and its main photo, which could still be
+  downloaded for 508 of the 532 listings. [`eval/README.md`](../eval/README.md) has the
+  rules both of us judged by.
+
+**How far to trust Claude's labels.** On seven of my ten queries, Claude wrote its own
+answers down before it saw mine:
+
+| | Same answer | "Relevant" every time would have scored |
+|---|---|---|
+| All seven queries | 53 of 69 listings (77%) | 42 of 69 |
+| The last five, once it had photos | 43 of 50 (86%) | 30 of 50 |
+
+- **It is stricter than I am.** Of the 16 it got wrong, 12 were listings I accepted and it
+  did not.
+- **It was learning from my corrections as it went**, and nothing has checked it since. So
+  86% is what it reached on those five queries, and not a measured accuracy for the 61.
+- **On two of the seven it answered twice, and the second answer is the one counted.** Once
+  I had said what the words meant, and once it had seen the photos. Both times it
+  answered again before it saw my answers.
+- **Claude is also what is being tested.** The agent and the answers are Claude's, so its
+  labels may favour what Claude tends to pick. Any figure that rests on labels is
+  therefore reported for my ten queries and for Claude's 61 apart, and the second is never
+  called a person's judgement.
+
+**Two reference phrases changed while I was judging.** On 2026-12-26 I saw the ten listings
+"arty place in Hackney" brought up, and said that "somewhere arty" means the neighbourhood
+first. For `nine-nights-total` I said, before seeing any, that "light" means the opposite of
+heavy and not daylight. Both phrases now say so, and the labels are for the listings the new
+ones bring up. No score existed, and neither query's words nor its filters changed.
 
 **Who wrote the queries.** Claude drafted them and their expected filters on
 2026-12-24, before anything had been scored on them. On 2026-12-25 another Claude
