@@ -100,7 +100,15 @@ class QueryLabels(BaseModel):
     def judge(
         self, source_listing_id: int, *, relevant: bool, by: Judge, at: datetime
     ) -> QueryLabels:
-        """These labels with one listing judged, replacing any earlier judgement of it."""
+        """These labels with one listing judged, replacing any earlier judgement of it.
+
+        Raises:
+            LabelError: if it would put Claude's judgement in place of a person's.
+        """
+        if by == "claude" and source_listing_id in self.judged_by("person"):
+            raise LabelError(
+                f"a person has judged a listing for {self.slug}; Claude's would hide it"
+            )
         judgement = Judgement(
             source_listing_id=source_listing_id, relevant=relevant, judged_by=by, judged_at=at
         )
@@ -199,6 +207,11 @@ def load_labels(directory: Path, query: EvalQuery, snapshot: Snapshot) -> QueryL
     except ValidationError as exc:
         problems = exc.errors(include_input=False, include_url=False)
         # `from None`: the original error quotes the file in any traceback.
+        if problems[0]["loc"] == ("version",):
+            raise LabelError(
+                f"{path} is a label file in another format. Version 1 did not say who judged: "
+                f"keep its answers, give each a judged_by, and set version to 2"
+            ) from None
         raise LabelError(f"{path} is not a label file ({_damage(problems[0])})") from None
 
     if (labels.slug, labels.text) != (query.slug, query.text):

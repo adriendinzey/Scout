@@ -56,11 +56,11 @@ answers consistent:
 - **A long minimum stay** is not enough to reject a listing when the request names no
   number of nights, if an ordinary visitor could still take it. A week is fine. Claude
   accepted some with a minimum of about a month, and none of two months or more.
-
-- **Something the screen cannot settle**, such as a date or a walk to a station:
-  leave it out, and judge the rest.
-- **Nothing left to judge**, because every ask was a filter: press **y**, unless
-  something shown contradicts the request.
+- **Leave out dates**, and judge the rest. Nothing here can show whether a place is free.
+- **Distances are not on the screen.** If a request turns on one, such as a walk to a
+  station, and nothing the listing says settles it, press **s**. Claude was given distances.
+- **Nothing left to judge**, because every ask was a filter: press **y**, unless something
+  shown would put that person off, such as bad reviews or a place far too big for them.
 - **A request about character:** open the full document first. The description is
   part of what was ranked, but it is not shown here. The last line of each listing
   gives the `scout data show-doc` command that prints it.
@@ -73,14 +73,14 @@ directory in the same way.
 
 ### What the words mean
 
-Some requests can be read in more than one way. These are my readings, and both judges
-used them:
+Some requests can be read in more than one way. These are my readings, given while I judged
+these queries. Claude judged its 61 queries after that:
 
 | In the request | Read as |
 |---|---|
 | "somewhere arty" | An arty neighbourhood first, an arty home second |
 | "smart, modern" | Everything works and is well kept, first. Modern style second |
-| "light and uncluttered" | Spacious and tidy. Light as the opposite of heavy, not daylight |
+| "light and uncluttered" | Light as the opposite of heavy, not daylight. I first said tidy and minimal, and after seeing some, spacious and tidy |
 | "lots of pale wood" | It has to be seen. Calling itself Scandinavian is not enough |
 | "close to bars and live music" | In the middle of it. A short Tube ride is acceptable, and a 20-minute walk is a stretch |
 | "somewhere we can be loud", for four friends | No close neighbours, and near the nightlife. A bed each if the budget allows |

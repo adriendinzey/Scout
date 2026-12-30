@@ -195,8 +195,26 @@ class TestALabelFile:
         path = label_path(tmp_path, QUERY.slug)
         body = json.loads(path.read_text(encoding="utf-8"))
         path.write_text(json.dumps({**body, "version": 1}), encoding="utf-8")
-        with pytest.raises(LabelError, match="version"):
+        with pytest.raises(LabelError, match="another format"):
             load_labels(tmp_path, QUERY, LONDON)
+
+    @pytest.mark.parametrize("judge", ["Claude", "someone", "", None])
+    def test_a_judge_nobody_knows_is_refused(self, tmp_path: Path, judge: str | None) -> None:
+        """Counted for neither judge, its listing would drop out of both totals."""
+        save_labels(tmp_path, no_labels().judge(11, relevant=True, by="claude", at=NOW))
+        path = label_path(tmp_path, QUERY.slug)
+        body = json.loads(path.read_text(encoding="utf-8"))
+        body["judgements"][0]["judged_by"] = judge
+        path.write_text(json.dumps(body), encoding="utf-8")
+        with pytest.raises(LabelError, match="judged_by"):
+            load_labels(tmp_path, QUERY, LONDON)
+
+    def test_claude_cannot_replace_what_a_person_judged(self) -> None:
+        labels = no_labels().judge(11, relevant=True, by="person", at=NOW)
+        with pytest.raises(LabelError, match="a person has judged"):
+            labels.judge(11, relevant=False, by="claude", at=NOW)
+        replaced = no_labels().judge(11, relevant=True, by="claude", at=NOW)
+        assert replaced.judge(11, relevant=False, by="person", at=NOW).judged_by("person") == {11}
 
     def test_a_file_no_query_owns_is_found(self, tmp_path: Path) -> None:
         """A renamed slug would otherwise look like a query nobody has judged."""

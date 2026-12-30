@@ -748,7 +748,7 @@ def test_a_judgement_by_claude_is_shown_as_one_and_is_not_asked_about_again(
     # Nothing left to ask, where a question would meet the end of input.
     again = _run("label", "--query", "calm", "--depth", "2")
     assert again.exit_code == 0, again.output
-    assert "calm: 2 judged, 1 relevant, 2 of them judged by Claude" in again.stdout
+    assert "calm: 2 judged (2 by Claude), 1 relevant" in again.stdout
 
 
 def test_check_still_counts_a_query_whose_labels_it_refuses(workspace: Path) -> None:
@@ -762,6 +762,7 @@ def test_check_still_counts_a_query_whose_labels_it_refuses(workspace: Path) -> 
     result = _run("check")
     assert result.exit_code == 1
     assert "harbour-boat is tagged few_matches" in result.stderr
+    assert "refused and not counted: 1 of the queries" in result.stdout
     assert "Any boat in Harbour" in result.stderr
 
 
