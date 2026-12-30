@@ -431,7 +431,7 @@ def retrieval(
 
     What each finds of the true ten nearest listings, how many of its first five were judged
     good answers, and how long it takes, cold and warm. Prints a page, and writes the whole
-    run to one file under eval/runs. Changes nothing in the database. It needs the machine to
+    run to one file under eval/runs. Leaves no data or index changed. It needs the machine to
     itself, and stops when other work is running.
     """
     settings = get_settings()

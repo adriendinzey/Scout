@@ -101,9 +101,10 @@ it](../docs/EVALUATION.md#retrieval).
 - **It needs the machine to itself for about six minutes,** and stops if other work uses more
   than half a core. Close other sessions and stop other containers first.
 - **It needs every query that matches anything to have a label,** so run it in the main clone.
-- **It leaves the database as it found it.** To see what ordinary indexes on the filters would
+- **It leaves no data and no index changed.** To see what ordinary indexes on the filters would
   do, it builds 29 of them in a transaction that is rolled back. Searches go on meanwhile, and
-  anything that writes to `listings` waits until it ends.
+  anything that writes to `listings` waits until it ends. One trace stays: PostgreSQL's estimate
+  of how many rows `listings` has is brought up to date, as `ANALYZE` would.
 - `--cold-rounds` and `--warm-rounds` set how often each search is timed (2 and 5).
 
 ## Why labels and runs are not committed

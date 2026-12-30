@@ -486,7 +486,8 @@ def filter_indexes(conn: Connection) -> Iterator[int]:
     Yields the bytes they take together.
 
     They are built in a transaction that is rolled back, so no other connection ever sees
-    them and they are gone afterwards. Writers to `listings` wait meanwhile; readers do not.
+    them and they are gone afterwards. Postgres's row estimate for `listings` stays refreshed,
+    which it does outside the transaction. Writers to it wait meanwhile; readers do not.
     One for each column, and the same columns, so that nobody chose them to suit the queries.
     """
     table = sql.Identifier(table_schema(conn), "listings")
