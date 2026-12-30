@@ -741,8 +741,14 @@ scan has up to 100 to give for the at most 20 a search returns. On 92,633 made-u
 searches for the closest 20 found 97.7% of them with no length of stay, and 97.6% with one of 90
 nights, which one listing in six did not take. Inside one neighbourhood it was 84.2% and 83.5%.
 None came back short. One that does checks every listing, as below, and if it could not, the
-trace names the condition. For a stay of over a year this does not hold: two London listings in
-three do not take one, and the trace does not say so.
+trace names the condition.
+
+**That was measured for stays of up to 90 nights, and no further.** The longer the stay, the fewer
+listings take it, and the more of what the scan returns is thrown away: two London listings in
+three do not take one of over a year. On another set of made-up listings, a full search inside one
+neighbourhood began to miss closer matches from a stay of about 200 nights. The trace does not say
+so: for a stay of more than 90 nights, a full search with no note under it may still have missed
+one.
 
 ### The search path
 
@@ -940,7 +946,8 @@ recomputes them from the amenity array in the same transaction, and
 
 `0005` adds `maximum_nights`, the longest stay a listing takes. It is the one nullable
 column a filter reads without leaving out the listings that do not state it, because the
-condition is `(maximum_nights < nights) IS NOT TRUE`. So a database that is migrated and
+condition is `(maximum_nights < nights) IS NOT TRUE`. A value the load cannot read, one below 1 and
+one too large for the column are stored as unknown, and the load says how many. So a database that is migrated and
 not loaded again answers as it did before.
 
 **Where the listings are already loaded, it has to be filled in:**

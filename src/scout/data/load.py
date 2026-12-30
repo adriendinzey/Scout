@@ -279,6 +279,7 @@ class LoadReport:
     property_types_collapsed: int
     amenities: int
     documents_changed: int
+    longest_stays_unread: int
     elapsed_s: float
 
 
@@ -293,6 +294,8 @@ class _RowStats:
     # that are in the file but could not be stored, which is not the same thing
     # as a listing that has left the snapshot.
     rejected_ids: set[int] = field(default_factory=set)
+    # Rows kept with a longest stay that could not be read, so stored as unknown.
+    longest_stays_unread: int = 0
 
     def record(self, exc: RowParseError, source_id: int | None = None) -> None:
         self.rejected += 1
@@ -473,6 +476,7 @@ def load_into(
         property_types_collapsed=vocabulary.collapsed_property_types,
         amenities=len(vocabulary.amenities),
         documents_changed=documents.changed,
+        longest_stays_unread=listing_stats.longest_stays_unread,
         elapsed_s=time.monotonic() - started,
     )
 
@@ -641,6 +645,8 @@ def _parsed_listings(path: Path, stats: _RowStats) -> Iterator[ListingRow]:
             stats.record(exc, _readable_source_id(raw))
             logger.debug("listing row %d rejected: %s", stats.seen, exc)
             continue
+        if listing.maximum_nights is None and (raw["maximum_nights"] or "").strip():
+            stats.longest_stays_unread += 1
         yield listing
 
 

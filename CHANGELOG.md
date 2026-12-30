@@ -499,10 +499,11 @@ Notable changes to Scout. Format loosely follows
   searches, counts, statistics, exact search and what may be offered, in both modes. Loosening
   the filter on the shortest stay does not bring back a place that does not take the stay, and
   one that states no longest stay is kept. The new column, `maximum_nights`, is not in the
-  index, so it is tested after the ranked scan. A listings file without it is now refused. On a
-  database loaded before this, `scout ask` refuses to run until `scout data migrate` has. It
-  then answers as before until the column is filled in, with
-  `scripts/fill_longest_stays.py --write` and `scout data index`.
+  index, so it is tested after the ranked scan. A listings file without it is now refused, and
+  a value that cannot be read is stored as unknown and counted. On a database loaded before
+  this, `scout ask` refuses to run until `scout data migrate` has. It then answers as before
+  until the column is filled in, with `scripts/fill_longest_stays.py --write` and
+  `scout data index`.
 - The name scrubber kept the first name of a list that opens a sentence ("Anna, Ben and
   Theo were lovely", "the kids: Anna, Ben"). Reviews that are shown or quoted change at
   once. Documents embedded before this change only when `scout data docs` and `scout data

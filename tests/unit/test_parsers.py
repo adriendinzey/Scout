@@ -216,7 +216,6 @@ class TestValuesNoColumnCanHold:
             ("beds", "-40000"),
             ("accommodates", "40000"),
             ("minimum_nights", "99999999999"),
-            ("maximum_nights", "99999999999"),
             ("number_of_reviews", "99999999999"),
             ("id", "99999999999999999999999"),
         ],
@@ -389,9 +388,19 @@ class TestParseListingRow:
     def test_an_empty_instant_bookable_is_unknown(self) -> None:
         assert parse_listing_row(RAW_LISTING).instant_bookable is None
 
-    def test_an_empty_longest_stay_is_unknown_and_the_listing_is_kept(self) -> None:
+    @pytest.mark.parametrize("raw", ["", " ", None, "a month", "1.5", "0", "-1", "2147483648"])
+    def test_a_longest_stay_that_cannot_be_read_is_unknown_and_the_listing_is_kept(
+        self, raw: str | None
+    ) -> None:
         """Unlike the shortest one, which no listing can be stored without."""
-        assert parse_listing_row({**RAW_LISTING, "maximum_nights": ""}).maximum_nights is None
+        listing = parse_listing_row({**RAW_LISTING, "maximum_nights": raw})
+        assert listing.maximum_nights is None
+        assert listing.name == RAW_LISTING["name"]
+
+    @pytest.mark.parametrize("raw", ["1", "2147483647"])
+    def test_the_least_and_the_most_the_column_holds_are_kept(self, raw: str) -> None:
+        listing = parse_listing_row({**RAW_LISTING, "maximum_nights": raw})
+        assert listing.maximum_nights == int(raw)
 
     def test_a_missing_description_is_none(self) -> None:
         listing = parse_listing_row({**RAW_LISTING, "description": ""})

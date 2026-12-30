@@ -416,6 +416,19 @@ def collapse_property_type(name: str, kept: Container[str]) -> str:
     return name if name in kept else OTHER_PROPERTY_TYPE
 
 
+def parse_longest_stay(raw: str | None) -> int | None:
+    """The most nights a host allows, or None when the source gives none that can be read.
+
+    Never a reason to turn a listing away. One whose longest stay is unknown is kept for any
+    stay, and a number too large for the column is as good as no limit. The load counts those
+    it could not read.
+    """
+    try:
+        return parse_int(raw, field="maximum_nights", fits=(1, INT4[1]))
+    except RowParseError:
+        return None
+
+
 def parse_listing_row(raw: Mapping[str, str | None]) -> ListingRow:
     """One source listing row as the fields Scout stores.
 
@@ -481,7 +494,7 @@ def parse_listing_row(raw: Mapping[str, str | None]) -> ListingRow:
         beds=parse_int(raw.get("beds"), field="beds", fits=INT2),
         bathrooms=bathrooms,
         minimum_nights=minimum_nights,
-        maximum_nights=parse_int(raw.get("maximum_nights"), field="maximum_nights", fits=INT4),
+        maximum_nights=parse_longest_stay(raw.get("maximum_nights")),
         rating=parse_float(
             raw.get("review_scores_rating"), field="review_scores_rating", fits=FLOAT4_MAX
         ),

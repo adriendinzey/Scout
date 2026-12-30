@@ -365,7 +365,7 @@ class _Run:
         else:
             return told
         if used.stay_nights is not None:
-            told["left_out"] = f"places whose longest stay, in nights, is under {used.stay_nights}"
+            told["left_out"] = f"places known to take fewer than {used.stay_nights} nights at most"
         return told
 
     def ended(self, reason: RunStopReason, *, explanation: str = "") -> AgentUpdate:

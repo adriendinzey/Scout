@@ -35,8 +35,9 @@ from psycopg import sql
 from psycopg.rows import TupleRow
 
 from scout.config import get_settings
-from scout.data.index import BRINDLE_INDEX, PGVECTOR_INDEX
+from scout.data.index import BRINDLE_INDEX, PGVECTOR_INDEX, table_schema
 from scout.data.load import LoadError, _csv_rows, _require_snapshot_date
+from scout.data.parsers import parse_longest_stay
 
 Connection = psycopg.Connection[TupleRow]
 
@@ -78,10 +79,8 @@ def fill(conn: Connection, listings_csv: Path, *, snapshot_date: date, write: bo
         rows = _csv_rows(listings_csv, frozenset({"id", "maximum_nights"}))
         with conn.cursor() as cursor, cursor.copy("COPY longest_stays FROM STDIN") as copy:
             for row in rows:
-                copy.write_row((row["id"], row["maximum_nights"] or None))
+                copy.write_row((row["id"], parse_longest_stay(row["maximum_nights"])))
         conn.execute("ANALYZE longest_stays")
-        if write:
-            conn.execute("LOCK TABLE listings IN ACCESS EXCLUSIVE MODE")
         listings, absent, to_fill = conn.execute(
             "SELECT count(*), count(*) FILTER (WHERE s.id IS NULL), "
             "count(*) FILTER (WHERE l.maximum_nights IS DISTINCT FROM s.nights) "
@@ -93,8 +92,11 @@ def fill(conn: Connection, listings_csv: Path, *, snapshot_date: date, write: bo
                 f"the file the database was loaded from"
             )
         if write and to_fill:
+            # In the schema `listings` is in. The bare name would find one in another.
+            schema = table_schema(conn)
             for index in (BRINDLE_INDEX, PGVECTOR_INDEX):
-                conn.execute(sql.SQL("DROP INDEX IF EXISTS {}").format(sql.Identifier(index)))
+                name = sql.Identifier(schema, index)
+                conn.execute(sql.SQL("DROP INDEX IF EXISTS {}").format(name))
             conn.execute(
                 "UPDATE listings l SET maximum_nights = s.nights FROM longest_stays s "
                 "WHERE s.id = l.source_listing_id AND l.maximum_nights IS DISTINCT FROM s.nights"

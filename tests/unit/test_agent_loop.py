@@ -874,7 +874,7 @@ def test_the_model_is_told_who_a_length_of_stay_left_out() -> None:
         run(backend, listings, parsed=parsed)
         return [json.loads(it.content).get("left_out") for it in results_sent(backend.calls[1])]
 
-    assert told(asked) == ["places whose longest stay, in nights, is under 14"] * 3 + [None]
+    assert told(asked) == ["places known to take fewer than 14 nights at most"] * 3 + [None]
     assert told(replace(PARSED, filters=Filters())) == [None] * 4
 
 

@@ -187,8 +187,9 @@ class Attempt:
     def weakened_by(self) -> tuple[str, ...]:
         """The `post_filter_columns` that make this result weaker than it looks.
 
-        Not the longest stay in a search that filled its limit. Most listings take a stay of
-        some months, and on 92,633 made-up ones it cost 0.7 points of recall at most.
+        Not the longest stay in a search that filled its limit. On 92,633 made-up listings a
+        stay of up to 90 nights cost 0.7 points of recall at most. A longer one costs more,
+        and how much was not measured (`docs/ARCHITECTURE.md` § 4).
         """
         harmless = LONGEST_STAY if self.rows >= self.limit else None
         return tuple(column for column in self.post_filter_columns if column != harmless)
