@@ -76,8 +76,23 @@ LEVEL: Final = 1e-6
 #: Search effort. pgvector's default is the first, and the most it accepts is the last.
 EF_SWEEP: Final = (40, 100, 200, 400, 1_000)
 
+#: Where pgvector's iterative scan gives up, in both versions this has to compare.
+SCAN_CAP: Final = 20_000
+
+#: The date of each commit this has to compare, for the page. The image records Brindle's
+#: commit and not pgvector's, which is the one its version's tag names.
+BRINDLE_DATES: Final = {
+    "025b1315f40a1384695d81ff846bfc8c104c5aea": "2026-09-17",
+    "bc83d275351216d86b55a592ac7d4806a51871b4": "2026-12-28",
+}
+PGVECTOR_RELEASES: Final = {
+    "0.8.0": ("2627c5ff775ae6d7aef0c430121ccf857842d2f2", "2024-10-30"),
+    "1.0.0": ("5ffa949c3f286ec8fe3b37ec4c17dd24d2522afc", "2026-12-08"),
+}
+
 _SEED: Final = 20_261_230
 _EXIT_S: Final = 0.02
+_LOCK_TIMEOUT: Final = "5s"
 
 
 # ---------------------------------------------------------------- the methods --
@@ -106,9 +121,9 @@ _ITERATIVE: Final = {"hnsw.iterative_scan": "relaxed_order"}
 BRINDLE: Final = Method("Brindle", BRINDLE_INDEX, _STEERED)
 AFTERWARDS: Final = Method("pgvector, filtered afterwards", PGVECTOR_INDEX, _STEERED | _AFTERWARDS)
 ITERATIVE: Final = Method("pgvector, iterative scan", PGVECTOR_INDEX, _STEERED | _ITERATIVE)
-#: An iterative scan gives up after 20,000 rows, or once it has used `work_mem`, unless told
-#: otherwise. Raising both is pgvector's own answer to a filter that few rows pass. These are
-#: the most it accepts, and the number of listings bounds what it can really use.
+#: An iterative scan gives up after `SCAN_CAP` rows, or once it has used `work_mem`, unless
+#: told otherwise. Raising both is pgvector's own answer to a filter that few rows pass. These
+#: are the most it accepts, and the number of listings bounds what it can really use.
 UNCAPPED: Final = Method(
     "pgvector, iterative, no cap",
     PGVECTOR_INDEX,
@@ -124,9 +139,6 @@ FILTERS_INDEXED: Final = Method(
 #: What somebody who follows that advice gets: Postgres weighs the vector index against the
 #: ordinary ones and a full scan, for each search.
 BRINDLE_FREE: Final = Method("Brindle, any plan", BRINDLE_INDEX, ordinary=True)
-AFTERWARDS_FREE: Final = Method(
-    "pgvector afterwards, any plan", PGVECTOR_INDEX, _AFTERWARDS, ordinary=True
-)
 ITERATIVE_FREE: Final = Method(
     "pgvector iterative, any plan", PGVECTOR_INDEX, _ITERATIVE, ordinary=True
 )
@@ -137,18 +149,7 @@ SCOUT: Final = Method("Brindle, then exact if short", BRINDLE_INDEX)
 #: The ones whose search effort is `ef_search`, and nothing else.
 SWEPT: Final = (BRINDLE, AFTERWARDS, ITERATIVE)
 ALONE: Final = (*SWEPT, UNCAPPED)
-#: The page's groups, by what it calls them.
-GROUPS: Final[Mapping[str, tuple[Method, ...]]] = {
-    "Each vector index by itself": ALONE,
-    "No vector index": (EXACT, FILTERS_INDEXED),
-    "Postgres choosing, with the filters indexed as well": (
-        BRINDLE_FREE,
-        AFTERWARDS_FREE,
-        ITERATIVE_FREE,
-    ),
-    "What Scout runs, for a search of ten": (SCOUT,),
-}
-METHODS: Final = tuple(method for group in GROUPS.values() for method in group)
+METHODS: Final = (*ALONE, EXACT, FILTERS_INDEXED, BRINDLE_FREE, ITERATIVE_FREE, SCOUT)
 
 
 @dataclass(frozen=True, slots=True)
@@ -273,6 +274,19 @@ class Case:
     truth: Sequence[Found]
     labels: QueryLabels
 
+    def __post_init__(self) -> None:
+        """Refuse a truth that ends before the listings level with the tenth do.
+
+        One that nobody read would then count as a miss for whichever index returned it.
+        """
+        if len(self.truth) == TRUTH_DEPTH and (
+            self.truth[-1].distance - self.truth[TOP - 1].distance <= LEVEL
+        ):
+            raise MeasurementError(
+                f"more than {TRUTH_DEPTH - TOP} listings are as near as the tenth for "
+                f"{self.query.slug}, so which ten are the true ones is not known"
+            )
+
 
 @dataclass(slots=True)
 class Run:
@@ -312,6 +326,8 @@ class Scored:
     either_or: bool
     #: Whether it gives a length of stay, part of which no index holds.
     has_stay: bool
+    #: Whether it filters at all. One that does not only says how each index ranks.
+    filtered: bool
     runs: dict[str, dict[int, Run]]
 
 
@@ -332,6 +348,10 @@ def _set_for(conn: Connection, method: Method, ef_search: int) -> Iterator[None]
         "jit": "off",
         "brindle.ef_search": str(ef_search),
         "hnsw.ef_search": str(ef_search),
+        # Said for every method, because pgvector 1.0 changed the first of these defaults.
+        "hnsw.iterative_scan": "off",
+        "hnsw.max_scan_tuples": str(SCAN_CAP),
+        "hnsw.scan_mem_multiplier": "1",
         **method.settings,
     }
     each = [
@@ -499,7 +519,7 @@ def filter_indexes(conn: Connection) -> Iterator[int]:
     before = size()
     with conn.transaction(force_rollback=True):
         conn.execute("SET TRANSACTION READ WRITE")
-        conn.execute("SELECT set_config('lock_timeout', '5s', true)")
+        conn.execute("SELECT set_config('lock_timeout', %s, true)", (_LOCK_TIMEOUT,))
         for column in filter_columns():
             conn.execute(sql.SQL("CREATE INDEX ON {} ({})").format(table, sql.Identifier(column)))
         yield size() - before
@@ -525,6 +545,38 @@ def read_builds(conn: Connection) -> dict[str, Any]:
             "`scout data index`, so that all of them agree"
         )
     return {name: asdict(build) for name, build in builds.items()}
+
+
+def read_versions(manifest: Mapping[str, Any]) -> dict[str, dict[str, str]]:
+    """Each extension's version, commit and date, from what the server says of itself."""
+    commit, versions = manifest["brindle_commit"], manifest["extensions"]
+    unknown = "not recorded"
+    tagged, released = PGVECTOR_RELEASES.get(versions["vector"], (unknown, unknown))
+    return {
+        "Brindle": {
+            "version": versions["brindle"],
+            "commit": commit,
+            "date": BRINDLE_DATES.get(commit, unknown),
+        },
+        "pgvector": {"version": versions["vector"], "commit": tagged, "date": released},
+    }
+
+
+def read_storage(conn: Connection) -> dict[str, Any]:
+    """Where the table keeps its vectors. An exact scan reads each one it compares from
+    there, and both vector indexes hold copies of their own."""
+    row = conn.execute(
+        "SELECT (SELECT attstorage::text FROM pg_attribute "
+        "        WHERE attrelid = c.oid AND attname = 'embedding'), "
+        "pg_relation_size(c.oid), pg_relation_size(nullif(c.reltoastrelid, 0)), "
+        "(SELECT count(pg_column_toast_chunk_id(embedding)) FROM listings) "
+        "FROM pg_class c WHERE c.oid = to_regclass('listings')"
+    ).fetchone()
+    if row is None:
+        raise MeasurementError("there is no listings table")
+    return dict(
+        zip(("attstorage", "table_bytes", "outside_bytes", "outside_rows"), row, strict=True)
+    )
 
 
 # ----------------------------------------------------------------- the whole run --
@@ -555,7 +607,8 @@ def measure_retrieval(
 
     Raises:
         MeasurementError: if the machine is busy, an index does not match the listings, an
-            exact method did not find the exact answer, or a search changed its answer.
+            exact method did not find the exact answer, Postgres ignored the ordinary
+            indexes, or a search changed its answer.
     """
     warm = [(method.name, ef_search) for method in METHODS]
     warm += [(m.name, effort) for m in SWEPT for effort in EF_SWEEP if effort != ef_search]
@@ -588,7 +641,9 @@ def measure_retrieval(
             "started_at": datetime.now(UTC).isoformat(timespec="seconds"),
             **describe_server(watching),
             "builds": read_builds(watching),
+            "vector_storage": read_storage(watching),
         }
+        manifest["versions"] = read_versions(manifest)
         watch = LoadWatch(watching, limit_cores=max_busy_cores)
         # Each round is watched as well. This saves the minute of reading plans before them.
         watch.check("at the start")
@@ -606,6 +661,12 @@ def measure_retrieval(
                         connection(name), searches[at][name], case, ef_search=effort
                     )
                     scored[at].runs.setdefault(name, {})[effort] = run
+            if not any(query.runs[FILTERS_INDEXED.name][ef_search].chosen for query in scored):
+                raise MeasurementError(
+                    "Postgres used none of the ordinary indexes on the filters for any search, so "
+                    "the methods named for them would be measured without them. It ignores a new "
+                    "index while older versions of the rows are still in use: run again later"
+                )
             for number in range(1, cold_rounds + 1):
                 on_stage(f"cold, round {number} of {cold_rounds}: a new connection each time")
                 with watch.during(f"cold (round {number})") as own:
@@ -641,5 +702,6 @@ def _unscored(case: Case) -> Scored:
         relevant=len(case.labels.relevant),
         either_or=any(len(ids) > 1 for ids in several),
         has_stay=asked.stay_nights is not None,
+        filtered=not asked.is_empty(),
         runs={},
     )

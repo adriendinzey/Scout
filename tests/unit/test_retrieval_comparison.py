@@ -8,8 +8,10 @@ same of two methods when their results are swapped.
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from datetime import UTC, date, datetime
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -18,17 +20,22 @@ import pytest
 from scout.data.index import BRINDLE_INDEX, PGVECTOR_INDEX
 from scout.data.measure import MeasurementError
 from scout.evaluation.labels import QueryLabels
+from scout.evaluation.queries import EvalQuery
 from scout.evaluation.retrieval import (
     AFTERWARDS,
     BRINDLE,
+    BRINDLE_DATES,
     EF_SWEEP,
     EXACT,
     FILTERS_INDEXED,
-    GROUPS,
     ITERATIVE,
     METHODS,
+    PGVECTOR_RELEASES,
     SWEPT,
+    TRUTH_DEPTH,
+    UNCAPPED,
     Answer,
+    Case,
     Found,
     Method,
     Run,
@@ -37,6 +44,7 @@ from scout.evaluation.retrieval import (
     judged,
     late_filters,
     other_plan,
+    read_versions,
     recall,
     turns,
 )
@@ -44,7 +52,6 @@ from scout.evaluation.retrieval_report import (
     Difference,
     paired_difference,
     precision,
-    precision_difference,
     report,
     summarize_run,
 )
@@ -105,6 +112,26 @@ def test_recall_of_nothing_is_refused_rather_than_given_a_number() -> None:
         recall([1], [])
 
 
+@pytest.mark.parametrize(("last", "allowed"), [(0.5, False), (0.5 + 5e-7, False), (0.6, True)])
+def test_a_truth_that_stops_among_the_listings_level_with_the_tenth_is_refused(
+    last: float, allowed: bool
+) -> None:
+    """Were there one more, an index that returned it would be charged a miss for it."""
+    read = [*TWELVE[:9], *(Found(listing, 0.5) for listing in range(10, TRUTH_DEPTH))]
+    query = EvalQuery(slug="q", text="q", kinds=("character",), semantic_query="q")
+
+    def case(truth: list[Found]) -> Case:
+        return Case(query, Filters(), [1.0], len(truth), truth, labels(set(), set()))
+
+    if allowed:
+        case([*read, Found(TRUTH_DEPTH, last)])
+    else:
+        with pytest.raises(MeasurementError, match="which ten are the true ones is not known"):
+            case([*read, Found(TRUTH_DEPTH, last)])
+    # One fewer than was asked for is every listing that matches, so none was missed.
+    case(read)
+
+
 # ---------------------------------------------------------------- precision --
 
 
@@ -154,28 +181,35 @@ def test_precision_is_out_of_five_and_an_unjudged_listing_is_not_a_bad_one() -> 
     assert precision(run(returned=3, relevant=3)) == (0.6, 0.6)
 
 
-def test_an_unjudged_listing_can_only_make_a_difference_less_certain() -> None:
-    good, poor = [run(relevant=4)] * 8, [run(relevant=2)] * 8
-    assert precision_difference(good, poor).low == pytest.approx(0.4)
-    assert precision_difference(good, poor).high == pytest.approx(0.4)
-    # Had nobody judged two of theirs, they could be as good as ours: nothing is claimed.
-    unknown = precision_difference(good, [run(relevant=2, unjudged=2)] * 8)
-    assert (unknown.low, unknown.high) == (pytest.approx(0.0), pytest.approx(0.4))
-    assert unknown.say("worse", "better").startswith("unclear")
-
-
 # -------------------------------------------------------------- differences --
 
 
 def test_a_difference_on_every_query_is_said_and_one_that_varies_is_not() -> None:
     always = paired_difference([0.9, 0.8, 0.7], [0.4, 0.3, 0.2])
     assert (always.mean, always.low, always.high) == pytest.approx((0.5, 0.5, 0.5))
-    assert always.say("less", "more") == "more +50.0 (+50.0 to +50.0)"
+    assert always.say("less", "more", scale=100) == "more +50.0 (+50.0 to +50.0)"
     # Two queries, better on one by a full point: drawn with replacement, one time in four
     # both draws are the query with no difference, so the interval reaches zero.
     half = paired_difference([1.0, 0.5], [0.0, 0.5])
     assert (half.mean, half.low, half.high) == (0.5, 0.0, 1.0)
-    assert half.say("less", "more").startswith("unclear +50.0")
+    assert half.say("less", "more").startswith("unclear +0.5")
+
+
+def test_the_interval_holds_ninety_five_in_a_hundred() -> None:
+    """One query of ten differs, by a full point. The times it is drawn in ten follow the
+    binomial with p = 0.1: at most twice in 93.0% of samples, and at most three in 98.7%.
+    So the 97.5th percentile is three in ten, where the 90th would be two."""
+    one_in_ten = paired_difference([1.0, *[0.5] * 9], [0.0, *[0.5] * 9])
+    assert (one_in_ten.low, one_in_ten.high) == pytest.approx((0.0, 0.3))
+    turned = paired_difference([0.0, *[0.5] * 9], [1.0, *[0.5] * 9])
+    assert (turned.low, turned.high) == pytest.approx((-0.3, 0.0))
+
+
+def test_an_average_comes_with_the_number_of_queries_behind_it() -> None:
+    """One slow query can carry an average the other way from most of them."""
+    difference = paired_difference([1.0, 1.0, 1.0, 2.0, 99.0], [3.0, 3.0, 3.0, 2.0, 9.0])
+    assert difference.mean == pytest.approx(16.8)
+    assert (difference.higher, difference.lower) == (1, 3)
 
 
 @pytest.mark.parametrize(
@@ -185,13 +219,15 @@ def test_a_difference_on_every_query_is_said_and_one_that_varies_is_not() -> Non
 def test_a_side_is_taken_only_when_the_interval_leaves_out_zero(
     low: float, high: float, word: str
 ) -> None:
-    assert Difference((low + high) / 2, low, high).say("less", "more").split()[0] == word
+    difference = Difference((low + high) / 2, low, high, higher=1, lower=1)
+    assert difference.say("less", "more").split()[0] == word
 
 
 def test_swapping_two_methods_turns_their_difference_round_and_nothing_else() -> None:
     ours, theirs = [0.9, 0.2, 0.5, 0.7], [0.3, 0.4, 0.5, 0.1]
     one, other = paired_difference(ours, theirs), paired_difference(theirs, ours)
     assert (one.mean, one.low, one.high) == pytest.approx((-other.mean, -other.high, -other.low))
+    assert (one.higher, one.lower) == (other.lower, other.higher) == (2, 1)
     assert paired_difference(ours, theirs) == one
 
 
@@ -303,6 +339,7 @@ def scored(slug: str = "q", *, matches: int = 500, **runs: Run) -> Scored:
         relevant=6,
         either_or=False,
         has_stay=False,
+        filtered=matches < 10_000,
         runs={
             method.name: {
                 effort: replace(given.get(method.name, run()))
@@ -313,20 +350,30 @@ def scored(slug: str = "q", *, matches: int = 500, **runs: Run) -> Scored:
     )
 
 
-NAMED = {"brindle": BRINDLE, "iterative": ITERATIVE, "afterwards": AFTERWARDS}
+NAMED = {
+    "brindle": BRINDLE,
+    "iterative": ITERATIVE,
+    "afterwards": AFTERWARDS,
+    "uncapped": UNCAPPED,
+}
 
 
-def document(queries: list[Scored]) -> dict[str, Any]:
+OUTSIDE = {"outside_rows": 5_000, "outside_bytes": 2**21, "table_bytes": 2**20}
+
+
+def document(queries: list[Scored], outside: dict[str, Any] = OUTSIDE) -> dict[str, Any]:
     build = {
-        "extension_version": "1.2.3",
         "build_seconds": 60.0,
         "size_bytes": 1024 * 1024,
         "key_columns": 1,
     }
     return {
         "snapshot": {"city": "Testville", "date": "2026-01-01", "listings": 6_000},
-        "server": {"hnsw.max_scan_tuples": "20000"},
-        "brindle_commit": "0123456789abcdef",
+        "versions": {
+            "Brindle": {"version": "1.2.3", "commit": "0123456789abcdef", "date": "2026-02-03"},
+            "pgvector": {"version": "4.5.6", "commit": "fedcba9876543210", "date": "2026-04-05"},
+        },
+        "vector_storage": outside,
         "builds": {BRINDLE_INDEX: build, PGVECTOR_INDEX: build},
         "ordinary_indexes": {"number": 29, "size_bytes": 1024},
         "ef_search": 100,
@@ -336,13 +383,18 @@ def document(queries: list[Scored]) -> dict[str, Any]:
     }
 
 
-def page(queries: list[Scored]) -> list[str]:
-    return list(report(document(queries)))
+def page(queries: list[Scored], **changed: Any) -> list[str]:
+    return list(report(document(queries, **changed)))
+
+
+def words(lines: list[str]) -> str:
+    """The page as one line, so that a sentence can be looked for wherever it was wrapped."""
+    return " ".join(" ".join(line.removeprefix("- ") for line in lines).split())
 
 
 def test_a_list_that_came_back_short_is_counted_and_loses_recall_whoever_returned_it() -> None:
     short = run(returned=4, recall=0.4)
-    for name in ("brindle", "iterative", "afterwards"):
+    for name in NAMED:
         summary = summarize_run([scored(matches=50, **{name: short})], ef_search=100)
         row = summary["methods"][NAMED[name].name]
         assert (row["short"], row["recall"]) == (1, 0.4)
@@ -351,15 +403,16 @@ def test_a_list_that_came_back_short_is_counted_and_loses_recall_whoever_returne
     assert everything["methods"][BRINDLE.name]["short"] == 0
 
 
-def test_a_query_one_index_did_not_answer_is_in_nobodys_figures_and_is_counted() -> None:
-    kept = scored("kept", iterative=run(recall=0.5))
-    dropped = scored("dropped", iterative=run(other_plan="read every listing"))
+@pytest.mark.parametrize("name", list(NAMED))
+def test_a_query_one_index_did_not_answer_is_in_nobodys_figures_and_is_counted(name: str) -> None:
+    kept = scored("kept", **{name: run(recall=0.5)})
+    dropped = scored("dropped", **{name: run(other_plan="read every listing")})
     summary = summarize_run([kept, dropped], ef_search=100)
     assert (summary["queries"], summary["left_out"]) == (1, 1)
-    assert summary["methods"][ITERATIVE.name]["recall"] == 0.5
-    printed = " ".join(" ".join(page([kept, dropped])).split())
+    assert summary["methods"][NAMED[name].name]["recall"] == 0.5
+    printed = words(page([kept, dropped]))
     assert "Left out of every row: 1 of the searches" in printed
-    assert "from the index, for pgvector, iterative scan 1." in printed
+    assert f"from the index, for {NAMED[name].name} 1." in printed
     with pytest.raises(MeasurementError, match="nothing can be compared"):
         summarize_run([dropped], ef_search=100)
 
@@ -400,33 +453,59 @@ GOOD = {"recall": 0.9, "ms": 2.0, "relevant": 4}
 POOR = {"recall": 0.4, "ms": 7.0, "relevant": 2}
 
 
-def rows(lines: list[str], name: str) -> list[str]:
-    return [line.split(name, 1)[1].strip() for line in lines if line.startswith(f"  {name}  ")]
+def rows(lines: list[str], name: str) -> list[list[str]]:
+    """The cells of each line that starts with a method's name."""
+    found = [line.split(name, 1)[1] for line in lines if line.startswith(f"  {name}  ")]
+    return [re.split(r"\s{2,}", line.strip()) for line in found]
+
+
+def three(brindle: dict[str, Any], iterative: dict[str, Any]) -> list[str]:
+    return page([scored(str(n), brindle=run(**brindle), iterative=run(**iterative)) for n in "abc"])
+
+
+def test_warm_and_cold_times_are_under_their_own_headings() -> None:
+    """Timed at 2, 6 and 4 ms warm and 20 cold. The first ten columns of the page are read by
+    more people than any other, and nothing else in it would show the two changed over."""
+    lines = three(GOOD, POOR)
+    heads = next(line for line in lines if "warm, ms" in line)
+    assert heads.index("warm, ms") < heads.index("cold, ms")
+    found, short, *times, held, chosen = rows(lines, BRINDLE.name)[0]
+    assert (found, short, held, chosen) == ("90.0%", "0", "4.0 MiB", "3")
+    assert times == ["4.0", "6.0", "20.0", "20.0"]
 
 
 def test_the_page_says_of_one_index_what_it_would_say_of_the_other() -> None:
     """Swap what the two did, and their rows swap, the better one still comes first, and
     each word turns into its opposite. No figure and no sentence depends on whose it is."""
-    ahead = page([scored(str(n), brindle=run(**GOOD), iterative=run(**POOR)) for n in range(9)])
-    behind = page([scored(str(n), brindle=run(**POOR), iterative=run(**GOOD)) for n in range(9)])
+    ahead, behind = three(GOOD, POOR), three(POOR, GOOD)
+    # In the headline, by matches, by effort, and in precision.
+    assert rows(ahead, BRINDLE.name) == rows(behind, ITERATIVE.name)
+    assert rows(ahead, ITERATIVE.name) == rows(behind, BRINDLE.name)
+    assert len(rows(ahead, BRINDLE.name)) == 4
+    for lines, winner, loser in (
+        (ahead, BRINDLE.name, ITERATIVE.name),
+        (behind, ITERATIVE.name, BRINDLE.name),
+    ):
+        first = [n for n, line in enumerate(lines) if line.startswith(f"  {winner}  ")]
+        second = [n for n, line in enumerate(lines) if line.startswith(f"  {loser}  ")]
+        assert all(one < two for one, two in zip(first, second, strict=True))
 
-    # The first of an index's rows is its headline, and the last its precision.
-    theirs = rows(ahead, ITERATIVE.name)
-    assert rows(ahead, BRINDLE.name)[0] == rows(behind, ITERATIVE.name)[0]
-    assert theirs[0] == rows(behind, BRINDLE.name)[0]
-    first = next(iter(GROUPS))
-    for lines, winner in ((ahead, BRINDLE.name), (behind, ITERATIVE.name)):
-        group = lines[lines.index(first) + 1 :][: len(GROUPS[first])]
-        names = [line.split("  ")[1] for line in group]
-        assert names.index(winner) < names.index(
-            ITERATIVE.name if winner == BRINDLE.name else BRINDLE.name
-        )
+    # 2 ms is timed at 2, 6 and 4, and 7 ms at 7, 21 and 14: medians 10 ms apart. The cold
+    # ones are 20 ms and 70 ms.
+    def compared(lines: list[str]) -> list[str]:
+        """The two lines on the iterative scan in the table of differences."""
+        at = next(n for n, line in enumerate(lines) if f"than {ITERATIVE.name}  " in line)
+        return [" | ".join(re.split(r"\s{2,}", line.strip())) for line in lines[at : at + 2]]
 
-    # 2 ms is timed at 2, 6 and 4, and 7 ms at 7, 21 and 14: medians 10 ms apart.
-    said = [" ".join(line.split()) for line in (theirs[1], rows(behind, ITERATIVE.name)[1])]
-    assert said == [
-        "more +50.0 (+50.0 to +50.0) faster -10.0 (-10.0 to -10.0)",
-        "less -50.0 (-50.0 to -50.0) slower +10.0 (+10.0 to +10.0)",
+    assert compared(ahead) == [
+        f"than {ITERATIVE.name} | more +50.0 (+50.0 to +50.0) | faster -10.0 (-10.0 to -10.0) "
+        "| faster -50.0 (-50.0 to -50.0)",
+        "more on 3, less on 0 | faster on 3 of 3 | faster on 3 of 3",
+    ]
+    assert compared(behind) == [
+        f"than {ITERATIVE.name} | less -50.0 (-50.0 to -50.0) | slower +10.0 (+10.0 to +10.0) "
+        "| slower +50.0 (+50.0 to +50.0)",
+        "more on 0, less on 3 | faster on 0 of 3 | faster on 0 of 3",
     ]
     notes = "Before quoting any of this"
     assert ahead[ahead.index(notes) :] == behind[behind.index(notes) :]
@@ -434,5 +513,56 @@ def test_the_page_says_of_one_index_what_it_would_say_of_the_other() -> None:
 
 def test_the_page_gives_a_range_when_some_listings_were_never_judged() -> None:
     lines = page([scored(brindle=run(relevant=2, unjudged=1), iterative=run(relevant=2))])
-    assert rows(lines, BRINDLE.name)[-1].startswith("40.0% to 60.0%")
-    assert rows(lines, ITERATIVE.name)[-2].startswith("40.0%  ")
+    assert rows(lines, BRINDLE.name)[-1][0] == "40.0% to 60.0%"
+    assert rows(lines, ITERATIVE.name)[-1][0] == "40.0%"
+
+
+def test_the_page_opens_with_what_was_measured_and_whose_it_is() -> None:
+    lines = page([scored("filtered"), scored("not", matches=10_000)])
+    assert lines[:3] == [
+        "Testville 2026-01-01, 6,000 listings. 2 searches for the ten nearest, 1 of them "
+        "filtered. 4 more match nothing.",
+        "Brindle 1.2.3 (01234567, 2026-02-03) and pgvector 4.5.6 (fedcba98, 2026-04-05), "
+        "both at ef_search 100.",
+        # Three figures against each of four rivals, two against the one with no cold time,
+        # and one where Postgres chooses.
+        "Brindle is the author's own project. At 95%, one interval in twenty looks clear by "
+        "chance, and this page has 15.",
+    ]
+
+
+def test_the_page_says_when_the_table_slows_an_exact_scan() -> None:
+    inside = {"outside_rows": 0, "outside_bytes": 0, "table_bytes": 2**20}
+    outside = words(page([scored()]))
+    assert "5,000 of the 6,000 vectors are stored outside their rows, in 2.0 MiB" in outside
+    assert "That favours both vector indexes" in outside
+    assert "stored in their rows" in words(page([scored()], outside=inside))
+
+
+def test_each_version_is_named_by_its_commit_and_its_date() -> None:
+    def named(brindle: str, commit: str, vector: str) -> dict[str, dict[str, str]]:
+        return read_versions(
+            {"brindle_commit": commit, "extensions": {"brindle": brindle, "vector": vector}}
+        )
+
+    pinned = "025b1315f40a1384695d81ff846bfc8c104c5aea"
+    assert named("0.0.1", pinned, "0.8.0") == {
+        "Brindle": {"version": "0.0.1", "commit": pinned, "date": "2026-09-17"},
+        "pgvector": {
+            "version": "0.8.0",
+            "commit": "2627c5ff775ae6d7aef0c430121ccf857842d2f2",
+            "date": "2024-10-30",
+        },
+    }
+    newer = named("0.5.0", "bc83d275351216d86b55a592ac7d4806a51871b4", "1.0.0")
+    assert [at["date"] for at in newer.values()] == ["2026-12-28", "2026-12-08"]
+    # One nobody has looked up says so, and is not given another's date.
+    assert named("9.9", "f" * 40, "9.9")["pgvector"]["date"] == "not recorded"
+
+
+def test_the_pinned_versions_have_a_commit_and_a_date() -> None:
+    """The page would say "not recorded" of the very versions this repository installs."""
+    dockerfile = Path("docker/Dockerfile").read_text(encoding="utf-8")
+    pins = dict(re.findall(r"^ARG (\w+)=(\S+)$", dockerfile, re.MULTILINE))
+    assert pins["BRINDLE_REF"] in BRINDLE_DATES
+    assert pins["PGVECTOR_REF"].removeprefix("v") in PGVECTOR_RELEASES

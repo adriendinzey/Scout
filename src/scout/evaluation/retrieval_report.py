@@ -19,19 +19,20 @@ from scout.data.index import BRINDLE_INDEX, PGVECTOR_INDEX, format_bytes
 from scout.data.measure import MeasurementError, latency_of
 from scout.evaluation.retrieval import (
     AFTERWARDS,
-    AFTERWARDS_FREE,
     ALONE,
     BRINDLE,
     BRINDLE_FREE,
     EXACT,
     FILTERS_INDEXED,
     FIRST,
-    GROUPS,
     ITERATIVE,
     ITERATIVE_FREE,
     METHODS,
+    SCAN_CAP,
+    SCOUT,
     TOP,
     UNCAPPED,
+    Method,
     Run,
     Scored,
 )
@@ -40,21 +41,19 @@ _RESAMPLES: Final = 10_000
 _SEED: Final = 20_261_230
 _WIDTH: Final = 100
 
-#: What is compared, like with like: the index by itself against everything else that could
-#: have answered, and then the two extensions with Postgres choosing.
-_RIVALS: Final[Mapping[str, Sequence[str]]] = {
-    BRINDLE.name: [
-        ITERATIVE.name,
-        UNCAPPED.name,
-        AFTERWARDS.name,
-        EXACT.name,
-        FILTERS_INDEXED.name,
-    ],
-    BRINDLE_FREE.name: [ITERATIVE_FREE.name, AFTERWARDS_FREE.name],
+#: The headline's groups, by what the page calls them.
+_GROUPS: Final[Mapping[str, tuple[Method, ...]]] = {
+    "Each vector index by itself": ALONE,
+    "No vector index": (EXACT, FILTERS_INDEXED),
+    "Postgres choosing, with the filters indexed as well (pgvector's times run long: it converts "
+    "each vector it compares)": (BRINDLE_FREE, ITERATIVE_FREE),
+    "What Scout runs, for a search of ten": (SCOUT,),
 }
 
+#: What Brindle is compared with: everything else that could have answered.
+_RIVALS: Final = (ITERATIVE, UNCAPPED, AFTERWARDS, EXACT, FILTERS_INDEXED)
+
 Belongs = Callable[[Scored], bool]
-Compare = Callable[[list[Run], list[Run]], "Difference"]
 
 #: How many listings match, which is where the methods should differ. Set before any result.
 _BANDS: Final[Mapping[str, Belongs]] = {
@@ -86,16 +85,21 @@ _JUDGES: Final[Mapping[str, Belongs]] = {
 
 @dataclass(frozen=True, slots=True)
 class Difference:
-    """Ours less theirs, on average over the same queries, with a 95% interval."""
+    """Ours less theirs over the same queries: the average, its 95% interval, and on how
+    many queries ours was the higher or the lower."""
 
     mean: float
     low: float
     high: float
+    higher: int
+    lower: int
 
-    def say(self, less: str, more: str, *, scale: float = 100) -> str:
+    def say(self, less: str, more: str, *, scale: float = 1, places: int = 1) -> str:
         """`less` or `more` only when the whole interval is on that side of zero."""
         word = more if self.low > 0 else less if self.high < 0 else "unclear"
-        mean, low, high = (f"{value * scale:+.1f}" for value in (self.mean, self.low, self.high))
+        mean, low, high = (
+            f"{value * scale:+.{places}f}" for value in (self.mean, self.low, self.high)
+        )
         return f"{word} {mean} ({low} to {high})"
 
 
@@ -107,7 +111,13 @@ def paired_difference(ours: Sequence[float], theirs: Sequence[float]) -> Differe
     each = np.subtract(ours, theirs)
     drawn = np.random.default_rng(_SEED).integers(0, len(each), (_RESAMPLES, len(each)))
     low, high = np.percentile(each[drawn].mean(axis=1), [2.5, 97.5])
-    return Difference(mean=float(each.mean()), low=float(low), high=float(high))
+    return Difference(
+        mean=float(each.mean()),
+        low=float(low),
+        high=float(high),
+        higher=int((each > 0).sum()),
+        lower=int((each < 0).sum()),
+    )
 
 
 def precision(run: Run) -> tuple[float, float]:
@@ -119,17 +129,12 @@ def precision(run: Run) -> tuple[float, float]:
     return run.relevant / FIRST, (run.relevant + run.unjudged) / FIRST
 
 
-def precision_difference(ours: Sequence[Run], theirs: Sequence[Run]) -> Difference:
-    """As wide as the interval gets, whatever the listings nobody judged turn out to be.
-
-    Wider than it need be where both returned the same one, so this can miss a difference
-    that is there. It cannot find one that is not.
-    """
-    (low, high), (their_low, their_high) = (
-        [*zip(*map(precision, runs), strict=True)] for runs in (ours, theirs)
-    )
-    worst, best = paired_difference(low, their_high), paired_difference(high, their_low)
-    return Difference((worst.mean + best.mean) / 2, worst.low, best.high)
+#: What a pair of methods is compared on, for one query.
+_COMPARED: Final[Mapping[str, Callable[[Run], float]]] = {
+    "recall": lambda run: run.recall,
+    "warm_ms": lambda run: float(np.median(run.warm_ms)),
+    "cold_ms": lambda run: float(np.median(run.cold_ms)),
+}
 
 
 def summarize_run(scored: Sequence[Scored], *, ef_search: int) -> dict[str, Any]:
@@ -150,22 +155,23 @@ def summarize_run(scored: Sequence[Scored], *, ef_search: int) -> dict[str, Any]
         inside = {label: [*filter(belongs, fair)] for label, belongs in groups.items()}
         return {label: queries for label, queries in inside.items() if queries}
 
-    def against(compare: Compare, queries: Sequence[Scored] = fair) -> dict[str, Any]:
+    def against(ours: Method, theirs: Method, measures: Iterable[str]) -> dict[str, Any]:
         return {
-            ours: {
-                theirs: asdict(compare(runs(ours, queries), runs(theirs, queries)))
-                for theirs in rivals
-            }
-            for ours, rivals in _RIVALS.items()
+            measure: asdict(
+                paired_difference(
+                    *([*map(_COMPARED[measure], runs(method.name))] for method in (ours, theirs))
+                )
+            )
+            for measure in measures
+            # The ordinary indexes have no cold figure.
+            if measure != "cold_ms" or not (ours.ordinary or theirs.ordinary)
         }
-
-    def by(value: Callable[[Run], float]) -> Compare:
-        return lambda ours, theirs: paired_difference([*map(value, ours)], [*map(value, theirs)])
 
     methods = {name: _row(runs(name), fair) for name in names}
     swept = {effort: _answered(scored, effort) for effort in sorted(fair[0].runs[BRINDLE.name])}
     return {
         "queries": len(fair),
+        "filtered": sum(query.filtered for query in fair),
         "left_out": len(scored) - len(fair),
         "answered_otherwise": Counter(
             method.name
@@ -180,13 +186,12 @@ def summarize_run(scored: Sequence[Scored], *, ef_search: int) -> dict[str, Any]
                 (method.name for method in group),
                 key=lambda name: (-methods[name]["recall"], methods[name]["warm"]["p50"]),
             )
-            for title, group in GROUPS.items()
+            for title, group in _GROUPS.items()
         },
         "methods": methods,
-        "against": {
-            "recall": against(by(lambda run: run.recall)),
-            "warm_ms": against(by(lambda run: float(np.median(run.warm_ms)))),
-        },
+        "brindle_against": {rival.name: against(BRINDLE, rival, _COMPARED) for rival in _RIVALS},
+        # Not on time, which holds conversions that only pgvector has to make.
+        "any_plan": against(BRINDLE_FREE, ITERATIVE_FREE, ["recall"]),
         "by_matches": {
             label: {
                 "queries": len(queries),
@@ -217,7 +222,6 @@ def summarize_run(scored: Sequence[Scored], *, ef_search: int) -> dict[str, Any]
                     }
                     for name in names
                 },
-                "against": against(precision_difference, queries),
             }
             for label, queries in grouped(_JUDGES).items()
         },
@@ -284,121 +288,117 @@ def _table(rows: Iterable[Row]) -> Iterator[str]:
             yield "  ".join([row[0].ljust(first), *figures]).rstrip()
 
 
-def _titled(
-    groups: Mapping[str, Iterable[str]],
-    cells: Callable[[str, str], Iterable[str]],
-    *,
-    after: str = "",
-) -> Iterator[Row]:
-    """A row for each name, under its group's title. ``cells`` is given the title and the name."""
-    for title, names in groups.items():
-        yield title + after
-        yield from ([f"  {name}", *cells(title, name)] for name in names)
+def _headline(summary: Mapping[str, Any]) -> Iterator[Row]:
+    yield ["", "found of", "came back", "warm, ms", "", "cold, ms", "", "memory of", "index used"]
+    yield ["", f"true {TOP}", "short", "p50", "p95", "p50", "p95", "connection", "unsteered"]
+    for title, names in summary["groups"].items():
+        yield title
+        for name in names:
+            row = summary["methods"][name]
+            times = [
+                f"{ms[at]:.1f}" if ms else "-"
+                for ms in (row["warm"], row["cold"])
+                for at in ("p50", "p95")
+            ]
+            held = format_bytes(row["connection_bytes"]) if row["connection_bytes"] else "-"
+            yield [
+                f"  {name}",
+                f"{row['recall']:.1%}",
+                str(row["short"]),
+                *times,
+                held,
+                str(row["chosen"]) if name != EXACT.name else "-",
+            ]
+
+
+def _differences(summary: Mapping[str, Any]) -> Iterator[Row]:
+    """Two lines for each rival: the average with its interval, and a count of queries."""
+    count = summary["queries"]
+    yield ["", "Brindle finds,", "Brindle takes, warm,", "Brindle takes, cold,"]
+    yield ["", "points on average", "ms on average", "ms on average"]
+
+    def rows(name: str, found: Mapping[str, Any]) -> Iterator[Row]:
+        recall = Difference(**found["recall"])
+        times = [
+            Difference(**found[key]) if key in found else None for key in ("warm_ms", "cold_ms")
+        ]
+        yield [
+            f"  than {name}",
+            recall.say("less", "more", scale=100),
+            *(time.say("faster", "slower") if time else "-" for time in times),
+        ]
+        yield [
+            "",
+            f"more on {recall.higher}, less on {recall.lower}",
+            *(f"faster on {time.lower} of {count}" if time else "" for time in times),
+        ]
+
+    for name, found in summary["brindle_against"].items():
+        yield from rows(name, found)
+    yield "With Postgres choosing for both (no word on time, for the reason above)"
+    yield from rows(ITERATIVE_FREE.name, summary["any_plan"])
+
+
+def _split(columns: Mapping[str, Any], names: Iterable[str]) -> Iterator[Row]:
+    """Recall and warm p50, with a column for each set of queries."""
+    yield ["", *columns]
+    yield ["  queries", *(str(column["queries"]) for column in columns.values())]
+    for name in names:
+        figures = [column["methods"][name] for column in columns.values()]
+        yield [f"  {name}", *(f"{f['recall']:.0%} {f['warm']['p50']:6.1f}" for f in figures)]
+
+
+def _judged(judges: Mapping[str, Any], names: Iterable[str]) -> Iterator[Row]:
+    yield ["", *judges]
+    yield ["  queries", *(str(group["queries"]) for group in judges.values())]
+    most = (f"{group['most_possible']:.1%}" for group in judges.values())
+    yield ["  the most any method could score", *most]
+    for name in names:
+        scores = [group["methods"][name] for group in judges.values()]
+        yield [
+            f"  {name}",
+            *(
+                f"{at['low']:.1%}" + (f" to {at['high']:.1%}" if at["unjudged"] else "")
+                for at in scores
+            ),
+        ]
 
 
 def report(run: dict[str, Any]) -> Iterator[str]:
     """The run as a page of text, a line at a time."""
     summary, snapshot = run["summary"], run["snapshot"]
-    groups, bands, efforts = summary["groups"], summary["by_matches"], summary["by_effort"]
-    judges, against = summary["precision"], summary["against"]
-    ours, theirs = run["builds"][BRINDLE_INDEX], run["builds"][PGVECTOR_INDEX]
+    named = " and ".join(
+        f"{name} {at['version']} ({at['commit'][:8]}, {at['date']})"
+        for name, at in run["versions"].items()
+    )
+    compared = [*summary["brindle_against"].values(), summary["any_plan"]]
+    order = [name for names in summary["groups"].values() for name in names]
+    alone, *_ = summary["groups"].values()
     yield (
         f"{snapshot['city']} {snapshot['date']}, {snapshot['listings']:,} listings. "
-        f"Brindle {ours['extension_version']} ({run['brindle_commit'][:8]}), "
-        f"pgvector {theirs['extension_version']}, both at ef_search {run['ef_search']}."
+        f"{summary['queries']} searches for the ten nearest, {summary['filtered']} of them "
+        f"filtered. {run['nothing_matches']} more match nothing."
     )
+    yield f"{named}, both at ef_search {run['ef_search']}."
     yield (
-        f"{summary['queries']} filtered searches, each for its {TOP} nearest listings. "
-        f"{run['nothing_matches']} more match nothing."
+        "Brindle is the author's own project. At 95%, one interval in twenty looks clear by "
+        f"chance, and this page has {sum(map(len, compared))}."
     )
-
-    def headline(_title: str, name: str) -> Iterator[str]:
-        row = summary["methods"][name]
-        yield f"{row['recall']:.1%}"
-        yield str(row["short"])
-        for ms in (row["warm"], row["cold"]):
-            yield from (f"{ms[at]:.1f}" if ms else "-" for at in ("p50", "p95"))
-        yield format_bytes(row["connection_bytes"]) if row["connection_bytes"] else "-"
-        yield str(row["chosen"])
-
-    def found_and_took(columns: Mapping[str, Any], name: str) -> Iterator[str]:
-        for at in (column["methods"].get(name) for column in columns.values()):
-            yield f"{at['recall']:.0%} {at['warm']['p50']:6.1f}" if at else "-"
-
-    def score(_title: str, name: str) -> Iterator[str]:
-        for scores in (group["methods"][name] for group in judges.values()):
-            low, high = f"{scores['low']:.1%}", f"{scores['high']:.1%}"
-            yield f"{low} to {high}" if scores["unjudged"] else low
-
-    def counts(columns: Mapping[str, Any]) -> list[str]:
-        return ["  queries", *(str(column["queries"]) for column in columns.values())]
-
-    possible = [f"{group['most_possible']:.1%}" for group in judges.values()]
-    tables: list[tuple[str, list[Row]]] = [
-        (
-            "",
-            [
-                ["", "found of", "came back", "warm, ms", "", "cold, ms", "", "memory of", "index"],
-                ["", f"true {TOP}", "short", "p50", "p95", "p50", "p95", "connection", "chosen"],
-                *_titled(groups, headline),
-            ],
+    tables = {
+        "": _headline(summary),
+        "Brindle against each of the others. Unclear: the 95% interval holds zero.": (
+            _differences(summary)
         ),
-        (
-            "The difference, query by query, with a 95% interval. "
-            "Unclear: the interval holds zero.",
-            [
-                ["", "finds, in points", "takes, warm, in ms"],
-                *_titled(
-                    _RIVALS,
-                    lambda name, rival: (
-                        Difference(**against["recall"][name][rival]).say("less", "more"),
-                        Difference(**against["warm_ms"][name][rival]).say(
-                            "faster", "slower", scale=1
-                        ),
-                    ),
-                    after=" against",
-                ),
-            ],
+        f"By how many listings match, warm only: found of the true {TOP}, and p50 in ms": (
+            _split(summary["by_matches"], order)
         ),
-        (
-            f"By how many listings match: found of the true {TOP}, and warm p50 in ms",
-            [
-                ["", *bands],
-                counts(bands),
-                *_titled(groups, lambda _, name: found_and_took(bands, name)),
-            ],
+        "By search effort (ef_search), warm only: the same two figures": (
+            _split(summary["by_effort"], [name for name in alone if name != UNCAPPED.name])
         ),
-        (
-            "By search effort (ef_search): the same two figures",
-            [
-                ["", *efforts],
-                counts(efforts),
-                *_titled(
-                    dict([*groups.items()][:1]),
-                    lambda _, name: found_and_took(efforts, name),
-                ),
-            ],
-        ),
-        (
-            f"Good answers among the first {FIRST} (precision@{FIRST}), by who judged them. "
-            "A range: some were never judged",
-            [
-                ["", *judges],
-                counts(judges),
-                ["  the most any method could score", *possible],
-                *_titled(groups, score),
-                *_titled(
-                    _RIVALS,
-                    lambda name, rival: (
-                        Difference(**group["against"][name][rival]).say("worse", "better")
-                        for group in judges.values()
-                    ),
-                    after=" against, in points",
-                ),
-            ],
-        ),
-    ]
-    for title, rows in tables:
+        f"Good answers among the first {FIRST} (precision@{FIRST}), by who judged them. A range: "
+        "some were never judged": _judged(summary["precision"], [*alone, EXACT.name, SCOUT.name]),
+    }
+    for title, rows in tables.items():
         yield ""
         if title:
             yield title
@@ -409,49 +409,75 @@ def report(run: dict[str, Any]) -> Iterator[str]:
         yield from textwrap.wrap(note, _WIDTH, initial_indent="- ", subsequent_indent="  ")
 
 
-def _notes(run: dict[str, Any]) -> list[str]:
+def _notes(run: dict[str, Any]) -> Iterator[str]:
     """What a reader has to know to read the figures right, whichever method it speaks for."""
     summary, cap, ordinary = run["summary"], run["fanout_cap"], run["ordinary_indexes"]
     ours, theirs = run["builds"][BRINDLE_INDEX], run["builds"][PGVECTOR_INDEX]
-    rows_scanned = int(run["server"]["hnsw.max_scan_tuples"])
-    refused = ", ".join(f"{name} {n}" for name, n in summary["answered_otherwise"].items())
-    left_out = (
-        f"Left out of every row: {summary['left_out']} of the searches. Even when steered to it, "
-        f"Postgres did not answer them from the index, for {refused}. The run's file says which."
+    if summary["left_out"]:
+        refused = ", ".join(f"{name} {n}" for name, n in summary["answered_otherwise"].items())
+        yield (
+            f"Left out of every row: {summary['left_out']} of the searches. Even when steered to "
+            f"it, Postgres did not answer them from the index, for {refused}."
+        )
+    yield (
+        "Came back short: searches that returned fewer than ten though more match. One that fewer "
+        "than ten match is scored on those."
     )
-    return [
-        *([left_out] if summary["left_out"] else []),
-        "A search that fewer than ten listings match is scored on those. Came back short: it "
-        "returned fewer than ten though more match. Index chosen: searches Postgres answers from "
-        "an index when nothing steers it. To measure a vector index by itself it was steered "
-        "there for the rest, which it would have answered some other way.",
+    yield (
+        "Index used, unsteered: how many searches Postgres answers from an index when left alone. "
+        "To measure an index by itself it was steered there for the rest. More is not better. "
+        "Before 0.4.0 Brindle prices a search without looking at ef_search or at how few listings "
+        "match, so Postgres takes it nearly every time."
+    )
+    yield (
         f"{summary['either_or']} searches ask for any of several areas or kinds. Brindle gets a "
-        f"statement for each, as Scout sends them, up to {cap}. That is up to {cap} times the "
-        "effort, and its time counts them all. pgvector gets one with a list, as somebody using "
-        "it would write.",
-        f"{summary['has_stay']} give a length of stay. The longest stay a listing takes is in no "
-        "index, so Brindle and pgvector both test it on the rows they have found.",
-        f"pgvector's iterative scan stops after {rows_scanned:,} rows, its default. The line "
-        "without a cap has the most rows and memory that pgvector accepts.",
-        f"The filters indexed: {ordinary['number']} ordinary indexes, one for each column in "
-        f"Brindle's, {format_bytes(ordinary['size_bytes'])} together. They were built for this run "
-        "in a transaction that was rolled back, so a new connection never has them, and there is "
-        "no cold figure.",
-        "The vectors are stored in Brindle's type. An exact scan compares them as they are, but "
-        "pgvector converts each one it returns or compares outside its index. That slows it under "
-        "any plan, where it may compare thousands.",
-        "Scout's line is for a search of ten, the agent's default. Fixed mode asks for twenty, so "
-        "it falls short, and pays for the exact scan, more often. That scan is Scout's own and not "
-        "Brindle's, and would help pgvector too.",
-        f"An exact scan used up to {1 + summary['methods'][EXACT.name]['workers']} "
-        "processes at once, and a search of a vector index one.",
-        "Cold is the first search on a new connection, to a server with the data already in "
-        "memory. The methods took turns, so none had the processor's caches to itself.",
+        f"statement for each, as Scout sends them: up to {cap}, so up to {cap} times the effort, "
+        "all of it timed. pgvector gets one with a list, as somebody using it would write."
+    )
+    yield (
+        f"{summary['has_stay']} give a length of stay, which is in no index and is tested on what "
+        "a scan returns. Brindle, and pgvector filtering afterwards, can fall short for it. An "
+        "iterative scan goes on until ten pass."
+    )
+    yield _storage(run["vector_storage"], run["snapshot"]["listings"])
+    yield (
+        f"pgvector's iterative scan stops after {SCAN_CAP:,} rows, its default. With no cap it has "
+        "the most rows and memory it accepts."
+    )
+    yield (
+        f"The filters indexed: {ordinary['number']} ordinary indexes on the columns in Brindle's, "
+        f"{format_bytes(ordinary['size_bytes'])} together, built for this run and rolled back. No "
+        "new connection has them, so they have no cold figure."
+    )
+    yield (
+        "Scout asks for ten as the agent does. Fixed mode asks for twenty, so it falls short, and "
+        "pays for the exact scan, more often. That scan is Scout's own and would help pgvector too."
+    )
+    yield (
+        "Cold is the first search on a new connection, to a server with the data in memory. An "
+        f"exact scan used up to {1 + summary['methods'][EXACT.name]['workers']} processes at once, "
+        "and a search of a vector index one."
+    )
+    yield (
         f"Brindle's index took {ours['build_seconds']:.0f} s to build and "
         f"{format_bytes(ours['size_bytes'])}, with {ours['key_columns']} columns. pgvector's took "
-        f"{theirs['build_seconds']:.0f} s and {format_bytes(theirs['size_bytes'])}, with one. Both "
-        "had the same settings, and both were held to one core, though pgvector can use several.",
+        f"{theirs['build_seconds']:.0f} s and {format_bytes(theirs['size_bytes'])}, with one. "
+        "Both were held to one core."
+    )
+    yield (
         "One city, one snapshot, one machine, and queries that Claude wrote. No person has checked "
-        "the labels Claude made. Ten queries judged by a person are too few for a reliable "
-        "interval.",
-    ]
+        "the labels Claude made."
+    )
+
+
+def _storage(vectors: Mapping[str, Any], listings: int) -> str:
+    """What the exact scans pay to read a vector, which neither vector index does."""
+    if not vectors["outside_rows"]:
+        return "The vectors are stored in their rows, where an exact scan reads them fastest."
+    return (
+        f"{vectors['outside_rows']:,} of the {listings:,} vectors are stored outside their rows, "
+        f"in {format_bytes(vectors['outside_bytes'])} beside a table of "
+        f"{format_bytes(vectors['table_bytes'])}, and an exact scan fetches each one it compares "
+        "from there. In their rows it would be faster. That favours both vector indexes, which "
+        "hold copies of their own."
+    )

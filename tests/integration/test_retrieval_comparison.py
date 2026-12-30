@@ -8,6 +8,7 @@ returns, and that a run which could mislead stops.
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
 from collections.abc import Iterator
@@ -15,8 +16,10 @@ from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
+import psycopg
 import pytest
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
@@ -72,6 +75,9 @@ pytestmark = pytest.mark.integration
 
 SNAPSHOT = Snapshot(city="Synthetic City", released=date(2026, 1, 1))
 TEXT = "somewhere calm"
+
+#: What makes Postgres scan even the fixture's small table on several cores.
+PARALLEL = ("parallel_setup_cost=0", "parallel_tuple_cost=0", "min_parallel_table_scan_size=0")
 
 QUERIES = """
 [[query]]
@@ -169,6 +175,12 @@ def _run(*options: str) -> Result:
     )
 
 
+def _with(settings: Settings, *options: str) -> str:
+    """A connection string whose sessions start with these server settings."""
+    given = " ".join(f"-c {option}" for option in (f"search_path={SCHEMA},public", *options))
+    return make_conninfo(settings.database_url, options=given)
+
+
 def _document(workspace: Path) -> dict[str, Any]:
     (path,) = (workspace / "eval" / "runs").glob("*.json")
     document: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
@@ -217,19 +229,27 @@ def test_one_command_measures_every_method_on_every_query_and_writes_one_file(
     workspace: Path, corpus: Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     opened: list[str] = []
-    ran_on: dict[int, set[str]] = {}
-    really = retrieval.run_search
+    ran_on: dict[int, list[str]] = {}
+    weighed: list[int] = []
+    really, weigh = retrieval.run_search, retrieval.read_backend_memory
 
     def counted(url: str) -> Any:
         opened.append(url)
         return new_backend(url)
 
-    def noted(conn: Connection, search: retrieval.Search, **options: Any) -> Any:
-        ran_on.setdefault(conn.info.backend_pid, set()).add(search.method.name)
-        return really(conn, search, **options)
+    def noted(conn: Connection, search: retrieval.Search, **options: Any) -> retrieval.Answer:
+        """Every search really runs, and is said to take a second as a connection's first."""
+        first = conn.info.backend_pid not in ran_on
+        ran_on.setdefault(conn.info.backend_pid, []).append(search.method.name)
+        return replace(really(conn, search, **options), ms=1000.0 if first else 1.0)
+
+    def weighing(conn: Connection) -> Any:
+        weighed.append(conn.info.backend_pid)
+        return weigh(conn)
 
     monkeypatch.setattr(retrieval, "new_backend", counted)
     monkeypatch.setattr(retrieval, "run_search", noted)
+    monkeypatch.setattr(retrieval, "read_backend_memory", weighing)
     indexes = "SELECT indexrelid::regclass::text FROM pg_index WHERE indrelid = %s::regclass"
     table = (in_schema("listings").as_string(corpus),)
     before = set(corpus.execute(indexes, table).fetchall())
@@ -249,22 +269,25 @@ def test_one_command_measures_every_method_on_every_query_and_writes_one_file(
         assert set(query["runs"]) == {method.name for method in METHODS}
         for method in METHODS:
             at = query["runs"][method.name]["100"]
-            assert len(at["warm_ms"]) == 2
-            assert (
-                len(at["cold_ms"]) == len(at["connection_bytes"]) == (0 if method.ordinary else 1)
-            )
+            assert at["warm_ms"] == [1.0, 1.0]
+            assert at["cold_ms"] == ([] if method.ordinary else [1000.0])
+            assert len(at["connection_bytes"]) == len(at["cold_ms"])
         for method in SWEPT:
             assert set(query["runs"][method.name]) == {"40", "100", "200", "400", "1000"}
         for method in (EXACT, FILTERS_INDEXED):
             assert query["runs"][method.name]["100"]["recall"] == 1.0
     assert [query["either_or"] for query in run["queries"]] == [False, True, False, False]
     assert [query["has_stay"] for query in run["queries"]] == [False, False, True, False]
+    assert [query["filtered"] for query in run["queries"]] == [False, True, True, True]
     assert [query["judged_by"] for query in run["queries"]] == ["person", *["claude"] * 3]
 
     # What the numbers belong to.
     assert run["snapshot"] == {"city": "Synthetic City", "date": "2026-01-01", "listings": LISTINGS}
     assert len(run["builds"]) == 2
-    assert run["brindle_commit"]
+    assert run["brindle_commit"] == run["versions"]["Brindle"]["commit"]
+    assert run["versions"]["pgvector"]["version"] == run["extensions"]["vector"]
+    # Eight dimensions are too few to be moved out of their row.
+    assert run["vector_storage"]["outside_rows"] == 0
     assert set(run["extensions"]) == {"brindle", "vector"}
     assert {"embedding_model", "ef_search"} <= set(run["settings"])
     assert "cores" in run["machine"]
@@ -278,11 +301,15 @@ def test_one_command_measures_every_method_on_every_query_and_writes_one_file(
 
     # The ordinary indexes are on one connection, and only the methods that say so met them.
     ordinary = {method.name for method in METHODS if method.ordinary}
-    (apart,) = [names for names in ran_on.values() if FILTERS_INDEXED.name in names]
+    (apart,) = [set(names) for names in ran_on.values() if FILTERS_INDEXED.name in names]
     assert apart == ordinary
     assert any(query["runs"][FILTERS_INDEXED.name]["100"]["chosen"] for query in run["queries"])
-    # A search is cold once, so each one had a connection of its own, beside three others.
-    assert len(opened) == 3 + 4 * len([method for method in METHODS if not method.ordinary])
+    # A search is cold once, so each one had a connection of its own, beside three others, and
+    # what that connection holds was read before it ran anything else.
+    each = 4 * len([method for method in METHODS if not method.ordinary])
+    assert len(opened) == 3 + each
+    assert len(set(weighed)) == len(weighed) == each
+    assert all(set(ran_on[pid][1:]) <= {EXACT.name} for pid in weighed)
 
     assert "Synthetic City 2026-01-01, 3,000 listings." in result.stdout
     assert "1 more match nothing" in result.stdout
@@ -323,11 +350,7 @@ def test_an_exact_scan_on_several_cores_is_not_taken_for_other_work(
                 yield own
             declared.append(own)
 
-    parallel = "parallel_setup_cost=0", "parallel_tuple_cost=0", "min_parallel_table_scan_size=0"
-    options = " ".join(f"-c {option}" for option in (f"search_path={SCHEMA},public", *parallel))
-    eager = settings.model_copy(
-        update={"database_url": make_conninfo(settings.database_url, options=options)}
-    )
+    eager = settings.model_copy(update={"database_url": _with(settings, *PARALLEL)})
     monkeypatch.setattr(eval_cli, "get_settings", lambda: eager)
     monkeypatch.setattr(retrieval, "LoadWatch", Recorded)
     result = _run("--max-busy-cores", "99")
@@ -517,9 +540,7 @@ def test_brindle_testing_its_filter_after_the_scan_stops_the_run(
 def test_scout_s_exact_scan_is_counted_as_the_work_it_is_and_only_when_it_runs(
     settings: Settings, retriever: Retriever
 ) -> None:
-    parallel = "parallel_setup_cost=0", "parallel_tuple_cost=0", "min_parallel_table_scan_size=0"
-    options = " ".join(f"-c {option}" for option in (f"search_path={SCHEMA},public", *parallel))
-    with new_backend(make_conninfo(settings.database_url, options=options)) as eager:
+    with new_backend(_with(settings, *PARALLEL)) as eager:
         for filters, short in ((Filters(), False), (Filters(stay_nights=400), True)):
             case = _case(retriever, filters)
             search = _searches(retriever, case)[SCOUT.name]
@@ -581,33 +602,80 @@ def test_one_method_s_settings_do_not_steer_the_next(
             assert now() == before, search.method.name
 
 
-def test_the_settings_that_make_a_comparison_fair_are_in_force(conn: Connection) -> None:
+def test_the_settings_that_make_a_comparison_fair_are_in_force_whatever_the_defaults(
+    settings: Settings,
+) -> None:
+    """pgvector 1.0 turned iterative scans on. A default is not a method, so each one says
+    how its scan goes on, and the same code measures both versions."""
     wanted = {
         "jit": "off",
         "plan_cache_mode": "force_custom_plan",
         "brindle.ef_search": "77",
         "hnsw.ef_search": "77",
+        "hnsw.iterative_scan": "off",
+        "hnsw.max_scan_tuples": "20000",
+        "hnsw.scan_mem_multiplier": "1",
     }
-    for method in METHODS:
-        with retrieval._set_for(conn, method, 77):
-            for name, value in (wanted | method.settings).items():
-                assert conn.execute("SELECT current_setting(%s)", (name,)).fetchone() == (value,)
-        assert conn.prepare_threshold is None
+    unlike = "hnsw.iterative_scan=strict_order", "hnsw.max_scan_tuples=5", "jit=on"
+    with new_backend(_with(settings, *unlike)) as conn:
+        for method in METHODS:
+            with retrieval._set_for(conn, method, 77):
+                for name, value in (wanted | method.settings).items():
+                    found = conn.execute("SELECT current_setting(%s)", (name,)).fetchone()
+                    assert found == (value,), (method.name, name)
+            assert conn.prepare_threshold is None
+    goes_on = {method.name: method.settings.get("hnsw.iterative_scan") for method in ALONE}
+    assert goes_on == {
+        BRINDLE.name: None,
+        AFTERWARDS.name: "off",
+        ITERATIVE.name: "relaxed_order",
+        UNCAPPED.name: "relaxed_order",
+    }
+
+
+def test_a_search_is_timed_over_all_of_its_statements(
+    corpus: Connection, conn: Connection, retriever: Retriever, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a clock that moves on by a second each time it is read, so a statement takes one."""
+    clock = SimpleNamespace(perf_counter=itertools.count().__next__)
+    monkeypatch.setattr(retrieval, "time", clock)
+    areas = lookup_ids(corpus, "neighbourhoods")
+    three = Filters(neighbourhood_ids=(areas["Northside"], areas["Harbour"], areas["Old Town"]))
+    searches = _searches(retriever, _case(retriever, three))
+    assert run_search(conn, searches[BRINDLE.name], ef_search=100).ms == 3000
+    assert run_search(conn, searches[ITERATIVE.name], ef_search=100).ms == 1000
+    # Scout pays for the search that came back short as well as for the exact scan after it.
+    short = _searches(retriever, _case(retriever, Filters(stay_nights=400)))[SCOUT.name]
+    answer = run_search(conn, short, ef_search=40)
+    assert (answer.fell_back, answer.ms) == (True, 2000)
 
 
 def test_the_iterative_scan_without_its_cap_goes_on_past_it(
-    settings: Settings, retriever: Retriever
+    conn: Connection, retriever: Retriever, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The fixture is smaller than the real cap, so this one is lowered."""
+    monkeypatch.setattr(retrieval, "SCAN_CAP", 1)
     case = _case(retriever, Filters(max_price=60, min_accommodates=5, min_rating=4.5))
     searches = _searches(retriever, case)
-    with new_backend(settings.database_url) as conn:
-        conn.execute("SELECT set_config('hnsw.max_scan_tuples', '1', false)")
-        capped, uncapped = (
-            run_search(conn, searches[method.name], ef_search=40).found
-            for method in (ITERATIVE, UNCAPPED)
-        )
+    capped, uncapped = (
+        run_search(conn, searches[method.name], ef_search=40).found
+        for method in (ITERATIVE, UNCAPPED)
+    )
     assert len(capped) < len(uncapped)
+
+
+def test_the_iterative_scan_without_its_cap_goes_on_past_the_memory_it_is_given(
+    settings: Settings, retriever: Retriever
+) -> None:
+    """It stops at `work_mem` as well as at a number of rows, so raising one is not enough."""
+    case = _case(retriever, Filters(max_price=60, min_accommodates=5, min_rating=4.5))
+    search = _searches(retriever, case)[UNCAPPED.name]
+    frugal = {**UNCAPPED.settings, "hnsw.scan_mem_multiplier": "1"}
+    rows_only = replace(search, method=replace(UNCAPPED, settings=frugal))
+    with new_backend(_with(settings, "work_mem=64kB")) as conn:
+        assert len(run_search(conn, rows_only, ef_search=40).found) < len(
+            run_search(conn, search, ef_search=40).found
+        )
 
 
 def test_the_ordinary_indexes_serve_their_own_connection_and_are_gone_afterwards(
@@ -643,6 +711,50 @@ def test_the_ordinary_indexes_serve_their_own_connection_and_are_gone_afterwards
             )
             assert free.chosen
         assert seen(apart) == before
+
+
+def test_building_the_ordinary_indexes_does_not_wait_for_ever(
+    corpus: Connection, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A writer that never commits would hold it, and every writer after it, with no word."""
+    monkeypatch.setattr(retrieval, "_LOCK_TIMEOUT", "100ms")
+    hold = sql.SQL("LOCK TABLE {} IN ROW EXCLUSIVE MODE").format(in_schema("listings"))
+    with (
+        corpus.transaction(force_rollback=True),
+        new_backend(settings.database_url) as apart,
+    ):
+        corpus.execute(hold)
+        with pytest.raises(psycopg.errors.LockNotAvailable), filter_indexes(apart):
+            pass
+
+
+def test_ordinary_indexes_that_postgres_ignores_stop_the_run(
+    workspace: Path, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It does so without a word, for one, while an old transaction is open elsewhere. Three
+    lines of the page would then say what they found of a plain scan."""
+    ignoring = settings.model_copy(
+        update={"database_url": _with(settings, "enable_bitmapscan=off")}
+    )
+    monkeypatch.setattr(eval_cli, "get_settings", lambda: ignoring)
+    result = _run("--max-busy-cores", "99")
+    assert result.exit_code == 1
+    assert "used none of the ordinary indexes" in result.stderr
+    assert "cold, round" not in result.stderr
+
+
+def test_where_the_vectors_are_stored_is_read_from_the_table(corpus: Connection) -> None:
+    """Two of five are too wide for their row."""
+    with corpus.transaction(force_rollback=True):
+        corpus.execute("CREATE TEMP TABLE listings (embedding brindle_vector)")
+        corpus.execute(
+            "INSERT INTO listings SELECT array_fill(random()::real, ARRAY[w])::brindle_vector "
+            "FROM unnest(ARRAY[8, 8, 8, 1000, 1000]) w"
+        )
+        stored = retrieval.read_storage(corpus)
+    assert stored["outside_rows"] == 2
+    assert stored["outside_bytes"] > 0
+    assert stored["attstorage"] in ("e", "x")
 
 
 def test_the_file_s_labels_are_the_ones_that_were_judged(
