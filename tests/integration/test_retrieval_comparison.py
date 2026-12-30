@@ -720,12 +720,14 @@ def test_the_ordinary_indexes_serve_their_own_connection_and_are_gone_afterwards
 def test_building_the_ordinary_indexes_does_not_wait_for_ever(
     corpus: Connection, settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A writer that never commits would hold it, and every writer after it, with no word."""
+    """A writer that never commits would hold it, and every writer after it, with no word.
+
+    Here a second statement limit would end the wait, as another error, if this one did not."""
     monkeypatch.setattr(retrieval, "_LOCK_TIMEOUT", "100ms")
     hold = sql.SQL("LOCK TABLE {} IN ROW EXCLUSIVE MODE").format(in_schema("listings"))
     with (
         corpus.transaction(force_rollback=True),
-        new_backend(settings.database_url) as apart,
+        new_backend(_with(settings, "statement_timeout=2s")) as apart,
     ):
         corpus.execute(hold)
         with pytest.raises(psycopg.errors.LockNotAvailable), filter_indexes(apart):
