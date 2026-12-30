@@ -49,14 +49,17 @@ One listing of my ten queries is left unjudged, because nothing in the data sett
   [`eval/README.md`](../eval/README.md), most of which come from how I had judged. For each
   request it first wrote down who is asking and what they would need.
 - **Claude judged from a summary of each listing**: its facts, the amenities that seemed
-  likely to matter, the opening of its description, up to four sentences of its reviews
-  picked by words from the request, up to three complaints, how far it is from places
-  nearby, and its main photo, which loaded for 507 of the 532 listings.
-- **A review of the labels found that such a summary can miss evidence.** For the 19 queries
-  that turn on evidence, Claude then searched the full description, the amenities and every
-  review of the 109 listings it had refused, by keyword. Six labels changed, all to
-  relevant: a guest had stayed at one with a wheelchair, and at five the summary had left out
-  the exercise equipment, which Scout counts as a gym.
+  likely to matter, the opening of its description and up to two later sentences, up to
+  four sentences of its reviews, picked by keywords Claude chose for each request, up to
+  three complaints, how far it is from places nearby, and its main photo, which loaded for
+  507 of the 532 listings.
+- **Another Claude session reviewed the labels, and found that such a summary can miss
+  evidence.** For the 19 queries that turn on evidence, Claude then searched the full
+  description, the amenities and every review of the 109 listings it had refused, by
+  keyword. Six labels changed to relevant: a guest had stayed at one with a wheelchair, and
+  at five the summary had left out the exercise equipment, which Scout counts as a gym. The
+  listings Claude had accepted, and its 78 refusals in the other 42 queries, were not
+  searched again in that way.
 
 **How far to trust Claude's labels.** On seven of my ten queries, Claude wrote its own
 answers down before it saw mine:
@@ -73,7 +76,7 @@ answers down before it saw mine:
 - **It is stricter than I am.** Of the 16 it got wrong, 12 were listings I accepted and it
   did not.
 - **The two judges were not independent.** The summaries I judged from were written by
-  Claude, after it had written down its own answers.
+  Claude, and for six of the seven queries it had already written down an answer.
 - **On two of the seven it answered twice, and the second answer is the one counted.** Once
   I had said what the words meant, and once it had seen the photos. Both times it answered
   again before it saw my answers. Counting its first answers gives 53 of 69 as well, and

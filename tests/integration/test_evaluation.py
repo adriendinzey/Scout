@@ -553,6 +553,17 @@ def test_check_fails_a_set_it_cannot(workspace: Path, old: str, new: str, reason
     assert "every query can be scored" not in result.stdout
 
 
+def test_labels_of_a_query_that_cannot_be_checked_are_missed_out_loud(workspace: Path) -> None:
+    """Left out of the totals in silence, they would read as never judged."""
+    assert "not counted" not in _run("check").stdout
+    _edit(
+        workspace,
+        '["Boat"] }\n\n[[query]]\nslug = "calm"',
+        '["Submarine"] }\n\n[[query]]\nslug = "calm"',
+    )
+    assert "not counted: 1 of the queries" in _run("check").stdout
+
+
 def test_a_session_judges_the_exact_nearest_and_resumes_where_it_stopped(
     workspace: Path, retriever: Retriever
 ) -> None:
@@ -762,7 +773,7 @@ def test_check_still_counts_a_query_whose_labels_it_refuses(workspace: Path) -> 
     result = _run("check")
     assert result.exit_code == 1
     assert "harbour-boat is tagged few_matches" in result.stderr
-    assert "refused and not counted: 1 of the queries" in result.stdout
+    assert "not counted: 1 of the queries" in result.stdout
     assert "Any boat in Harbour" in result.stderr
 
 

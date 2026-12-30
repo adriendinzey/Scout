@@ -176,14 +176,14 @@ def _judged_by(labels: QueryLabels) -> str:
     return "person" if person else "claude"
 
 
-def _judges(judged: Sequence[QueryLabels], refused: int) -> str:
+def _judges(judged: Sequence[QueryLabels], not_counted: int) -> str:
     """How much of the judging each judge did, over the whole set, and what is left out."""
 
     def share(judge: Judge) -> str:
         counts = [len(labels.judged_by(judge)) for labels in judged]
         return f"{sum(counts):,} listings, in {sum(map(bool, counts))} of the queries"
 
-    left_out = f"; refused and not counted: {refused} of the queries" if refused else ""
+    left_out = f"; not counted: {not_counted} of the queries" if not_counted else ""
     return f"judged by a person: {share('person')}; by Claude: {share('claude')}{left_out}"
 
 
@@ -214,7 +214,7 @@ def check(queries: QueriesOption = DEFAULT_QUERIES, labels: LabelsOption = DEFAU
     few = settings.thin_result_threshold
     problems: list[str] = []
     usable: list[QueryLabels] = []
-    refused = 0
+    not_counted = 0
 
     typer.echo(f"{'query':<36} {'matches':>8} {'judged':>7} {'relevant':>9}  {'by':<6}  kinds")
     with _open_corpus(settings) as corpus:
@@ -223,6 +223,7 @@ def check(queries: QueriesOption = DEFAULT_QUERIES, labels: LabelsOption = DEFAU
                 matches = count_listings(corpus.filters_for(query), corpus.listings).count
             except EvalSetError as exc:
                 problems.append(str(exc))
+                not_counted += 1
                 continue
             try:
                 found = load_labels(labels, query, corpus.snapshot)
@@ -233,7 +234,7 @@ def check(queries: QueriesOption = DEFAULT_QUERIES, labels: LabelsOption = DEFAU
                 problems.append(str(exc))
                 judged = relevant = "refused"
                 by = "-"
-                refused += 1
+                not_counted += 1
             typer.echo(
                 f"{query.slug:<36} {matches:>8,} {judged:>7} {relevant:>9}  {by:<6}  "
                 f"{', '.join(query.kinds)}"
@@ -247,7 +248,7 @@ def check(queries: QueriesOption = DEFAULT_QUERIES, labels: LabelsOption = DEFAU
     problems += _unclaimed(labels, eval_set)
     kinds = ", ".join(f"{kind} {count}" for kind, count in count_kinds(eval_set).items())
     typer.echo(f"\n{len(eval_set)} queries: {kinds}")
-    typer.echo(_judges(usable, refused))
+    typer.echo(_judges(usable, not_counted))
     for problem in problems:
         typer.secho(problem, fg=typer.colors.RED, err=True)
     if problems:

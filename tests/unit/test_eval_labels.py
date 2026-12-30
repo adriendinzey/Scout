@@ -214,6 +214,7 @@ class TestALabelFile:
         with pytest.raises(LabelError, match="a person has judged"):
             labels.judge(11, relevant=False, by="claude", at=NOW)
         replaced = no_labels().judge(11, relevant=True, by="claude", at=NOW)
+        assert replaced.judge(11, relevant=False, by="claude", at=NOW).relevant == frozenset()
         assert replaced.judge(11, relevant=False, by="person", at=NOW).judged_by("person") == {11}
 
     def test_a_file_no_query_owns_is_found(self, tmp_path: Path) -> None:
