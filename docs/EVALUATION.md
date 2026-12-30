@@ -226,7 +226,7 @@ down with whom it could favour:
 | **The third group has ordinary indexes on the filters.** | That is pgvector's own first advice for a filtered search. It favours pgvector over a database set up as Scout's is, at the price of 29 more indexes. They cover the columns Brindle's index does, so nobody picked them to suit the queries |
 | **"Either of two areas" is one statement for pgvector and one for each area for Brindle,** up to four. | It is how Scout runs Brindle, which at the pinned version cannot test a list in its index. Past four, Scout tests the list afterwards. pgvector tests a list as easily as one value, and somebody using it would write one statement. It favours Brindle on what is found, since it gets up to four times the search effort, and pgvector on time, since Brindle's counts every statement. Those queries have a column of their own |
 | **Both indexes at the same `ef_search`.** | It does not mean the same amount of work for both. That is why the page has the whole range, where recall can be read against time |
-| **Two distances within 0.000001 count as the same.** | The extensions round differently, and the truth is computed with Brindle's arithmetic. Without this, a tie for tenth place would go Brindle's way |
+| **Two distances within 0.000001 count as the same.** | The extensions round differently, and the truth is computed with Brindle's arithmetic. Without this, a tie for tenth place could go Brindle's way |
 | **PostgreSQL's just-in-time compilation is off for every method.** | PostgreSQL turns it on for plans it thinks expensive, and an index it was steered to looks expensive. It would add time to pgvector's side only, for plans PostgreSQL would not have chosen. Scout's own searches leave it on |
 | **Vectors are stored in Brindle's type.** | pgvector's index holds its own copy, so its scans do not notice. But it converts the ten vectors it returns, which costs little, and where Postgres picks an exact plan it converts every one it compares, which costs a lot over thousands. **That counts against pgvector, mostly in the third group,** and a table made for pgvector would not have it |
 | **Both indexes are built on one core.** | It makes the two build times comparable and favours Brindle, which at the pinned version can use no more. pgvector can, and would normally finish sooner |
@@ -248,14 +248,15 @@ server that has only just started.
 an index was not built over the listings that are loaded, when labels belong to another snapshot
 or a query has none, when an exact method does not find the exact answer, when Brindle tests a
 condition after its scan that belongs inside it, and when a search gives another answer while it
-is timed than when its plan was read. It writes one file to `eval/runs/`,
-with the manifest of § 1 and no listing in it, neither id nor title.
+is timed than when its plan was read. It writes one file to `eval/runs/`, with the manifest of
+§ 1 and no listing in it, neither id nor title.
 
 **What the numbers will not show.** Whether Brindle is better in general: they are one city, one
 snapshot, one machine, about 90,000 listings and one search at a time, and an exact scan gets worse
 with size while an index hardly does. Nor whether answers are good: recall is about finding the
 nearest listings, not the right ones, and precision rests on ten queries judged by a person and
-61 by Claude.
+61 by Claude. And the page makes many comparisons at 95%, so about one in twenty would look clear by
+chance alone.
 
 ### Agent behaviour
 

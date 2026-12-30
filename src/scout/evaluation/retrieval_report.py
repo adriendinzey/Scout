@@ -67,7 +67,7 @@ _BANDS: Final[Mapping[str, Belongs]] = {
 }
 
 #: Kinds of query that ask for something no filter holds. In the others every ask is a
-#: filter, and whatever meets it is nearly always a fair answer.
+#: filter, and every listing a method returns meets those (`docs/EVALUATION.md` § 2).
 _MORE_THAN_FILTERS: Final = {"character", "character_with_filters", "unsupported", "negation"}
 _JUDGES: Final[Mapping[str, Belongs]] = {
     "a person": lambda query: query.judged_by == "person",
@@ -338,17 +338,7 @@ def report(run: dict[str, Any]) -> Iterator[str]:
         (
             "",
             [
-                [
-                    "",
-                    "found of",
-                    "came back",
-                    "warm, ms",
-                    "",
-                    "cold, ms",
-                    "",
-                    "memory per",
-                    "index",
-                ],
+                ["", "found of", "came back", "warm, ms", "", "cold, ms", "", "memory of", "index"],
                 ["", f"true {TOP}", "short", "p50", "p95", "p50", "p95", "connection", "chosen"],
                 *_titled(groups, headline),
             ],
