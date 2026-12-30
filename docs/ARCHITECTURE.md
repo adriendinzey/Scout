@@ -956,6 +956,10 @@ The script reads the listings file again and writes that one column, in one tran
 and a search refuses to run until it is done. Loading the snapshot again would do as well, but
 it builds every document again too, and one that comes out different loses its embedding.
 
+Leave nothing else open on that server while it builds, in any database. PostgreSQL does not use
+an index built over rows that were just updated until every older transaction has ended, and the
+build's own check then reports an index that is not used. It is good once they have.
+
 ## 6. What gets embedded
 
 One document per listing: name, description, neighbourhood name, room and property
