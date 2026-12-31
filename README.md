@@ -120,7 +120,7 @@ All but the last row are recorded runs on one machine, on the London snapshot of
 
 ### Does Brindle beat pgvector? It is a trade-off
 
-Brindle is my own project, so what would count as a win was [written down before the run](docs/EVALUATION.md#retrieval). 71 searches, each for the ten nearest of the London listings:
+Brindle is my own project, so what would count as a win was [written down before the run](docs/EVALUATION.md#retrieval). 71 searches, each for the ten nearest of the London listings, with Brindle `025b131` and pgvector 0.8.0:
 
 | | Found of the true ten | Warm search, median and p95 | First search on a connection | Memory for each connection |
 |---|---|---|---|---|
@@ -129,9 +129,9 @@ Brindle is my own project, so what would count as a win was [written down before
 | pgvector, filtered afterwards | 60.8% | 3.4 and 4.3 ms | 7 ms | 4 MiB |
 | No vector index, every match compared | 100% | 46 and 177 ms | 63 ms | 4 MiB |
 
-- **Against pgvector's iterative scan,** what they find is too close to call. Brindle is faster on searches that very few listings match, and much slower on a connection's first search.
-- **At this size, Scout does not need a vector index.** An ordinary PostgreSQL scan finds everything, and nobody would notice 46 ms beside the 20 seconds a model takes.
-- **Both are older versions.** Brindle 0.5.0 and pgvector 1.0.0 are measured next with the same code, and published whatever they show.
+- **Against pgvector's iterative scan,** what they find is too close to call. Brindle is faster on searches that very few listings match, where ordinary indexes on the filters beat both, and much slower on a connection's first search.
+- **At this size, and with one search at a time, Scout does not need a vector index.** An ordinary PostgreSQL scan finds everything, and nobody would notice 46 ms beside the 20 seconds a model takes. What Scout runs, Brindle with a scan when it comes back short, found 91.5%.
+- **Newer versions of both are out.** Brindle 0.5.0 and pgvector 1.0.0 are measured next with the same code, and published whatever they show.
 
 [The whole result, and what it does not say](docs/RETRIEVAL_RESULTS.md).
 

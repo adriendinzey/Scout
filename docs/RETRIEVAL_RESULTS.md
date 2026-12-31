@@ -6,9 +6,11 @@ on the first search. **At this size, plain PostgreSQL finds more than either.**
 
 One run, on 30 December 2026: 71 searches from the eval set, each for the ten nearest of 92,633
 London listings. The method, and every choice that could tilt it, is in
-[EVALUATION.md](EVALUATION.md#retrieval). What would count as a win was
-[written down and pushed](https://github.com/adriendinzey/Scout/commit/7f69edd85570124595fa3f89dfbfadf02d7d1901)
-before the run, and this is the first run that was made.
+[EVALUATION.md](EVALUATION.md#retrieval). What would count as a win was committed
+([`7f69edd`](https://github.com/adriendinzey/Scout/commit/7f69edd85570124595fa3f89dfbfadf02d7d1901)) and
+posted in the description of [#116](https://github.com/adriendinzey/Scout/pull/116) at 00:16 UTC on 31
+December. The run started at 00:18, and GitHub keeps the description's history. The commit itself was
+pushed only after the run. This is the first run that was made.
 
 ## Brindle against pgvector's iterative scan
 
@@ -20,9 +22,11 @@ before the run, and this is the first run that was made.
 | Memory each connection holds | 197 MiB | 4 MiB | |
 
 - **The 4.7 ms comes from ten searches.** They are the ones that fewer than ten listings match, where
-  Brindle averaged 9 ms and the iterative scan 45. Over the other 61 the iterative scan was faster by
-  0.5 ms on average. Brindle was the faster on 50 of the 71, on 27 of those by less than a
-  millisecond.
+  Brindle averaged 9 ms and the iterative scan 45. Over the other 61 there is no
+  clear difference: Brindle lost 9 ms on average on the eight that ask for any of several areas or
+  kinds, and was 0.8 ms faster on the rest.
+- **On those ten searches ordinary indexes beat both.** With PostgreSQL's own indexes on the filters, an
+  exact scan found everything in 2.3 ms at the median. Brindle found 84% in 8.8 ms.
 - **The slow start and the memory have one cause.** This version of Brindle decodes its whole index for
   each new connection and keeps the copy.
 - **More effort helps Brindle find more.** With `ef_search` at 200 it found 95% and the iterative scan 91%,
@@ -47,8 +51,9 @@ before the run, and this is the first run that was made.
 
 - **That either is better in general.** It is one city, one machine, one search at a time and queries that
   Claude wrote.
-- **Anything about newer versions.** Brindle 0.5.0 and pgvector 1.0.0 are out, and Brindle no longer decodes
-  its index for each connection. The same code measures those two next, and the result is published
+- **Anything about newer versions.** Brindle 0.5.0 and pgvector 1.0.0 are out, and both change what is
+  measured here. Brindle no longer decodes its index for each connection, and pgvector computes
+  distances faster on some processors. The same code measures those two next, and the result is published
   here whatever it is.
 - **That answers are good.** Finding the nearest listings is not finding the right ones.
 
