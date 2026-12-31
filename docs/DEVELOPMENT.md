@@ -29,12 +29,12 @@ cd ~/code/scout
 uv sync --all-extras       # --all-extras pulls torch for the embedder: 5.8 GB installed
 cp .env.example .env       # then add your ANTHROPIC_API_KEY
 
-docker compose up -d --wait   # first build compiles Brindle; takes a few minutes
+docker compose up -d --wait   # the first time, builds the image in about a minute
 uv run scout doctor           # confirms Postgres + both extensions
 ```
 
 `--all-extras` is needed for `scout data embed`, `scout eval label`, `scout eval retrieval`,
-`scout ask`, `scripts/measure_index.py`, `scripts/answer_check.py` and `scripts/whole_runs.py`,
+`scout ask`, `scripts/answer_check.py` and `scripts/whole_runs.py`,
 which all load the embedding model. For everything else `uv sync` is enough and much faster — which is why CI does not
 use it.
 
@@ -54,8 +54,13 @@ Green on all four is the bar for opening a PR. CI runs exactly these.
 
 `docker/Dockerfile` builds one Postgres 17 image carrying **both** extensions:
 
-- **Brindle**, compiled with `cargo-pgrx` from a **pinned commit** (`BRINDLE_REF`).
-- **pgvector**, the evaluation baseline, pinned by tag.
+- **Brindle**, its published package for one release, refused unless its SHA-256 is the one
+  written in the Dockerfile.
+- **pgvector**, the evaluation baseline, pinned by tag and compiled for any x86-64 processor.
+
+**The image is for x86-64 only,** because Brindle's package is. On another processor the build
+stops and says so. Compiling Brindle instead is not offered: it needs a Rust toolchain and more than
+3 GB of memory, and nobody has tried it here on another processor.
 
 They share one database on purpose: comparing retrieval methods across different
 copies of the data would prove nothing.
@@ -66,134 +71,81 @@ The running container records which Brindle it carries:
 docker compose exec db cat /etc/brindle-commit.txt
 ```
 
-### Bumping Brindle
+### Bumping Brindle or pgvector
 
-`BRINDLE_REF` is a deliberate decision, not a chore — Dependabot is configured
-not to touch it. Changing it invalidates every published number, so it comes with
-an eval re-run and an update of the README and `docs/STATUS.md`. If Scout needs something Brindle cannot do,
-**open an issue on Brindle** rather than working around it here; this repo never
-modifies Brindle.
+Both are deliberate decisions, not chores — Dependabot is configured not to touch them. They move
+together, because a new version of one against an old version of the other would be an unfair
+comparison. Changing them invalidates every published number, so it comes with an eval re-run and
+an update of the README and `docs/STATUS.md`. For Brindle that is three lines of the Dockerfile,
+the version, its commit and its checksum, and the image's name in `docker-compose.yml`. If Scout
+needs something Brindle cannot do, **open an issue on Brindle** rather than working around it here;
+this repo never modifies Brindle.
 
-## 5. Memory: the constraint that surprises people
+### A database set up before 0.5.0
 
-Brindle decodes its own copy of the index **per backend connection**, and keeps
-it only if it fits `brindle.cache_max_mb` (default 256 MB). Measured on the
-London index, 92,633 listings with 384-dimension vectors and 29 filter columns:
-
-| | Total | Per listing |
-|---|---|---|
-| Private memory of a connection that has searched | **198 MiB** (3.1 MiB before its first search) | 2,201 bytes |
-| Size Brindle counts against `brindle.cache_max_mb` | **204 MiB of 256** | about 2,310 bytes |
-
-**The index fits, using 80% of the cap, and stops fitting at about 116,000
-listings.** Past that, nothing is cached and every search decodes the whole index
-again. Measured with the cache turned off, that is 143 ms per search instead of
-4.3 ms.
-
-The two sizes differ because Brindle counts the memory it reserved and the kernel
-counts the memory it used. The first decides whether the copy is kept, and the
-second is what a connection costs the machine.
-
-**So pool size is a memory multiplier, not just a concurrency knob:**
-
-| `SCOUT_DB_POOL_SIZE` | Decoded indexes in memory |
-|---|---|
-| 1 | 198 MiB |
-| **4 (default)** | **790 MiB** |
-| 8 | 1.5 GiB |
-
-**Keep it at 4, and do not go above 5 without raising the container's memory
-limit.** `docker-compose.yml` gives the database 4 GB. `shared_buffers` takes 1 GB
-of it, and 2 GB is set aside for an index rebuild, which can run while searches go
-on. That 2 GB is `maintenance_work_mem`, an allowance rather than a measurement:
-pgvector's build stays within it, and Brindle's does not read it. The 1 GB left
-holds 5 connections at 198 MiB. Past the limit the kernel kills a server process,
-and PostgreSQL then restarts every connection.
-
-A larger default would buy nothing yet either. Nothing in Scout runs more than one
-search at a time, and the pool opens a second connection only when two overlap.
-
-### Why this is more than was predicted
-
-This section used to predict 1.9 KB per listing, 172 MB for London, by scaling
-Brindle's own figure of 887 bytes per node at 128 dimensions. That was wrong in
-two directions:
-
-- **It left out the filter columns,** which is the larger error. Brindle decodes
-  every filter column of every listing, at 16 bytes each.
-- **It was a little high for the rest.** Brindle's 887 counts the memory it
-  reserved, and the figures here count the memory it used.
-
-A separate experiment shows both, on two synthetic indexes over 20,000 random
-384-dimension vectors. It was run once, `measure_index.py` does not repeat it, and
-its output is not kept:
-
-| Key columns | Private memory per listing |
-|---|---|
-| The vector only | 1,735 bytes |
-| The vector and 29 filter columns | 2,214 bytes |
-
-So a filter column costs about 1.5 MB per connection on London, whether or not
-a query uses it.
-
-### Measuring it again
+If you loaded listings while Scout ran Brindle 0.0.1, `scout doctor`, `scout data index` and every command
+that searches refuse to use that database, whether its old server is still running or the new image
+was started on it. Move it across. It takes seconds, and the index build after it a few minutes. **Nothing is
+embedded again.** Stop anything that uses the database first.
 
 ```bash
-uv sync --extra embed
-uv run python scripts/measure_index.py
+git pull
+scripts/db_copy.sh keep                 # stops the server, and keeps a copy of its volume to go back to
+docker compose up -d --wait             # builds the new image, about a minute, and starts it on your data
+docker compose exec -T db psql -U scout -d scout < scripts/upgrade_extensions.sql
+uv run scout data index
 ```
 
-It only reads, takes about a minute, and writes the run with its full manifest to
-`eval/runs/`. It refuses to record timings while other work uses more than half a
-core, so close other sessions first.
+- **The copy** needs as much disk as the database. It is compared with the original, byte for byte, and
+  then sealed with a checksum of all of it. Without the seal it is never used. The script ends by naming the
+  volume it made.
+- **The move** is one transaction. It takes the embeddings out of Brindle's old type and puts them into the
+  new one, because Brindle has no update from 0.0.1, and it updates pgvector. It commits only if every
+  embedding and every document is what it was. If you interrupt it, run it again: it may have finished in the
+  server all the same, and it says so.
+- **To go back,** until you remove the copy. It needs the image you ran before,
+  `scout-postgres:17-brindle`, so keep that too.
 
-- **Cold and warm latency are always reported separately.** A new connection pays
-  for one decode, and quoting only warm numbers would flatter Scout. Each sample
-  records how many index pages it read: a decode reads all of them and a warm
-  search reads one, so neither kind can be filed under the other.
-- **Private memory is `RssAnon` plus `VmSwap`** from the backend's
-  `/proc/self/status`. Total RSS would also count the shared buffers the decode
-  read through, which exist once for the server. `pg_backend_memory_contexts`
-  reports about 2 MiB for the same connection, because Brindle's cache is not in
-  PostgreSQL's allocator.
+  ```bash
+  scripts/db_copy.sh restore            # checks the copy, and only then replaces what is there
+  git switch --detach a3975d1           # the last commit before the move
+  docker compose up -d --wait
+  ```
 
-### What a search costs
+- **When `scout doctor` is content and a search works,** remove the copy: `docker volume rm` with the name the
+  script gave, such as `scout_pgdata_before`.
 
-| London, `ef_search` 100, 100 rows asked for | p50 | p95 | Range | Searches |
-|---|---|---|---|---|
-| **Cold:** the first search on a new connection | 156 ms | 210 ms | 149–241 ms | 40 |
-| **Warm:** later searches on the same connection | 4.3 ms | 10.6 ms | 3.8–13.6 ms | 200 |
-| Cache off: a decode on every search | 143 ms | 172 ms | 134–180 ms | 40 |
+**From a later version than 0.0.1** the script is not needed, and refuses. `ALTER EXTENSION brindle UPDATE;` and
+`ALTER EXTENSION vector UPDATE;` do it, and the release notes say whether to build the indexes again. A
+database newer than its server needs the newer image.
 
-Five fixed queries, each under four filter sets, timed at the client from sending
-the statement to its last row. Embedding the query is not included. "Cold" is a new
-connection to a running server that already holds the index in shared buffers. A
-server that has just started also has to read it from disk, which is not measured
-here.
+A database with nothing in it worth keeping can go instead: `docker compose down -v`, and set it up again.
 
-Warm latency depends on how selective the filter is:
+## 5. Memory and connections
 
-| Filter | Listings that match | Returned | Warm p50 | Warm p95 |
-|---|---|---|---|---|
-| None | 92,633 | 100 | 4.0 ms | 4.4 ms |
-| Up to £200, sleeps 2 | 28,185 | 100 | 4.1 ms | 4.5 ms |
-| Westminster, up to £200, sleeps 2 | 1,983 | 100 | 4.3 ms | 10.5 ms |
-| Westminster, up to £150, sleeps 4, rated 4.8+, workspace | 22 | 6–15 | 10.2 ms | 12.1 ms |
+**A connection is cheap.** Both vector indexes are read through PostgreSQL's shared buffers, which
+exist once for the server. On 92,633 made-up listings, a connection that had searched held about 4 MiB
+of its own, against 3 before. Brindle 0.0.1 kept a copy of its whole index for each connection, 198 MiB
+for London, so older notes about Scout warn against a larger pool. That is over.
 
-The last row is slower and also incomplete. Fewer listings match than the 100 asked
-for, and the index does not find all of them. That is a recall question, which the
-evaluation will measure (`docs/EVALUATION.md` § 3). These are the index's own figures: a
-search that falls short now goes on to check every listing (`docs/ARCHITECTURE.md` § 4).
+`SCOUT_DB_POOL_SIZE` is the most searches at once, 4 by default. Nothing in
+Scout runs more than one at a time yet, and the pool opens a second connection only when two overlap.
 
-**The run.** London 2026-06-19, 92,633 listings, 2026-12-25 19:11 UTC, on an Intel
-Core i7-9700K CPU @ 3.60GHz (8 cores, 15.6 GiB) under WSL2, with PostgreSQL 17.11,
-Brindle `025b1315`, pgvector 0.8.0, `shared_buffers` 1 GB and the container limited
-to 4 GB. Other work on the machine used up to 0.19 cores between the timed phases
-and at least 0.33 during them; load on the Windows host outside WSL is not visible
-to it. The index itself built in 325 seconds (325–359 over the 5 builds with its
-column order; one earlier build had the same columns in another order) and takes
-183.7 MiB on disk. The pgvector baseline took 42 seconds (41–46 over 6) and
-180.8 MiB.
+**What the database container does need memory for.** `docker-compose.yml` gives it 4 GB:
+`shared_buffers` takes 1 GB, and an index build is allowed 2 GB (`maintenance_work_mem`). pgvector's build
+stays within that, and Brindle's does not read it. Past the container's limit the kernel kills a
+server process, and PostgreSQL then restarts every connection.
+
+**What a search costs** is measured by `scout eval retrieval`, which times every method warm and on a
+new connection, and weighs the connections. [Its first run](RETRIEVAL_RESULTS.md) was on Brindle
+0.0.1 and pgvector 0.8.0. The second will say what these versions cost on London.
+
+**Expect a filtered search to be slower than it was on a used connection.** On 92,633 made-up listings, 0.5.0 found
+as much as 0.0.1 or more for each of ten filters. Where most listings match it took 1.1 to 1.2 times as long, for
+one neighbourhood 2.7 times, and for the strictest filters 5 times. Another made-up set gave 1.2 to 2.5 times, so how
+much depends on the listings. 0.0.1 walked a copy of the index in the connection's own memory.
+0.5.0 reads pages from the shared buffers, and looks further. It keeps the filter values beside each link
+of the graph only up to 13 columns, and this index has 29, so it reads a page for each listing it tests.
 
 ## 6. Parallel development with git worktrees
 

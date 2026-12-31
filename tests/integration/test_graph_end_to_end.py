@@ -252,17 +252,15 @@ def test_the_attempt_records_what_was_searched_what_came_back_and_how_long_it_to
     assert attempt.semantic_query == result.parsed.semantic_query
     assert (attempt.limit, attempt.ef_search) == (MAX_SEARCH_LIMIT, EF_SEARCH)
     # One neighbourhood is no disjunction: one statement, pinned to nothing.
-    assert attempt.requested_branches == len(attempt.branches) == 1
+    assert len(attempt.branches) == 1
     assert attempt.branches[0].branch == {}
     # The real count, three ways: what the statement returned, what the merge
     # kept, and what the run hands on.
     assert attempt.branches[0].rows == attempt.rows == len(result.candidates)
     # Everything pushed into the index; the price ceiling leaves out unpriced
     # listings, and the answer will have to say so.
-    assert not attempt.fanout_capped and not attempt.post_filtered
+    assert not attempt.post_filtered
     assert attempt.null_excluding_columns == ("price_gbp",)
-    # The first search on a fresh pool's connection pays the index decode.
-    assert attempt.cold
 
     assert attempt.branches[0].latency_ms > 0
     assert attempt.embed_ms >= 0
@@ -343,9 +341,8 @@ def test_a_disjunction_runs_a_branch_per_value_and_merges_without_losing_or_repe
     result = outcome.result
     (attempt,) = result.attempts
 
-    # Brindle does not push down OR, so each neighbourhood is its own statement.
-    assert attempt.requested_branches == len(attempt.branches) == 2
-    assert not attempt.fanout_capped and not attempt.post_filtered
+    assert len(attempt.branches) == 2
+    assert not attempt.post_filtered
     pinned = [dict(branch.branch) for branch in attempt.branches]
     assert sorted(pinned, key=lambda b: b["neighbourhood_ids"]) == sorted(
         ({"neighbourhood_ids": hood} for hood in wanted.values()),
@@ -420,7 +417,7 @@ def test_a_query_nothing_matches_completes_with_no_candidates_and_no_error(
     assert attempt.latency_ms > 0
     # Every listing was checked, so the empty result is proof and not a miss.
     assert attempt.exact and attempt.found_all
-    assert not attempt.post_filtered and not attempt.fanout_capped
+    assert not attempt.post_filtered
     # Thin, and with relaxing turned off there was nothing to do about it.
     assert result.stop_reason == "search_budget"
     assert result.unmet_filters == ("neighbourhoods", "room_types")
@@ -544,9 +541,8 @@ def test_the_redacted_json_of_a_real_run_loses_names_ids_and_search_text_and_not
 def test_one_graph_and_one_set_of_services_serve_query_after_query(settings: Settings) -> None:
     """How the evaluation harness runs: services opened once, then query after query.
 
-    Each run keeps its own records and its own bill, the second search is served
-    warm by the connection the first one decoded the index on, and the two parse
-    requests share their cacheable prefix byte for byte. Anything in the system
+    Each run keeps its own records and its own bill, and the two parse requests share
+    their cacheable prefix byte for byte. Anything in the system
     prompt or the response schema that varied by query -- the query itself, a
     timestamp, a set iterated in hash order -- would cost every query a cache
     miss, and the only symptom would be the bill. (Both runs share one
@@ -571,7 +567,6 @@ def test_one_graph_and_one_set_of_services_serve_query_after_query(settings: Set
     # Nothing was found the second time, so there was nothing to ask the model about.
     assert [call.label for call in first.usage.calls] == ["parse", "answer"]
     assert [call.label for call in second.usage.calls] == ["parse"]
-    assert [first.attempts[0].cold, second.attempts[0].cold] == [True, False]
 
     one, _, two = backend.calls
     assert one.system == two.system

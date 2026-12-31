@@ -44,6 +44,7 @@ from tests.integration.graph_corpus import (
     Connection,
     corpus,
     count_where,
+    from_the_index,
     graph_settings,
     not_matching,
     outbound_connections,
@@ -186,7 +187,7 @@ def test_two_filters_that_exclude_each_other_are_untangled(
     corpus: Connection, config: Settings
 ) -> None:
     """Private rooms exist and Harbour exists, but there is no private room in Harbour."""
-    final, _ = run(config, NOTHING_MATCHES_QUERY, NOTHING_MATCHES_BODY)
+    final, _ = run(from_the_index(config), NOTHING_MATCHES_QUERY, NOTHING_MATCHES_BODY)
 
     assert [attempt.rows for attempt in final["attempts"]] == [0, MAX_SEARCH_LIMIT]
     (step,) = final["relaxations"]
@@ -205,18 +206,20 @@ def test_two_filters_that_exclude_each_other_are_untangled(
     assert database_queries(final["attempts"], final["tool_calls"]) == 2 + 1 + 3
 
 
+@pytest.mark.parametrize("by_index", [True, False])
 def test_without_relaxing_the_same_request_is_searched_once(
-    corpus: Connection, config: Settings
+    corpus: Connection, config: Settings, by_index: bool
 ) -> None:
-    final, _ = run(without_relaxing(config), NOTHING_MATCHES_QUERY, NOTHING_MATCHES_BODY)
+    config = without_relaxing(from_the_index(config) if by_index else config)
+    final, _ = run(config, NOTHING_MATCHES_QUERY, NOTHING_MATCHES_BODY)
 
     assert [call.name for call in final["tool_calls"]] == ["search_listings"]
     assert len(final["attempts"]) == 1
     assert final["candidates"] == ()
     assert final["stop_reason"] == "search_budget"
     assert final["unmet_filters"] == ("neighbourhoods", "room_types")
-    # The scan, and then every row, because it found nothing.
-    assert database_queries(final["attempts"], final["tool_calls"]) == 2
+    # The index, and then every row, because it found nothing. Or every row at once.
+    assert database_queries(final["attempts"], final["tool_calls"]) == (2 if by_index else 1)
 
 
 @contextlib.contextmanager
@@ -232,8 +235,7 @@ def test_a_database_that_stalls_ends_the_run_on_time_with_what_it_had(
     corpus: Connection, config: Settings
 ) -> None:
     """The first search returns, and the server cancels the count that follows it."""
-    # Five seconds to search in. Long enough for a cold first search on a slow machine:
-    # the clock covers it too.
+    # Five seconds to search in. Long enough for a first search on a slow machine.
     impatient = config.model_copy(update={"query_timeout_s": 25.0, "thin_result_threshold": 20})
     with contextlib.ExitStack() as held:
 

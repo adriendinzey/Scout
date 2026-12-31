@@ -2,22 +2,19 @@
 
 The index evaluates a predicate *during* graph traversal, which is the whole
 reason Scout exists -- but only for the predicate shapes it can push down: `=`,
-`<`, `<=`, `>`, `>=` and `BETWEEN`, joined by `AND`. `OR` and `NOT` are applied
-after the scan instead, and a post-scan filter throws away candidates the ranked
-scan already paid for.
+`<`, `<=`, `>`, `>=`, `BETWEEN` and `= ANY`, joined by `AND`. `OR` and `NOT` are
+applied after the scan instead, and a post-scan filter throws away candidates the
+ranked scan already paid for.
 
-Everything below follows from that one constraint:
+What follows from that, and from how much one scan can find:
 
-* **Disjunctions fan out.** "Hackney or Islington" becomes one query per
-  neighbourhood, each a pushed-down equality, merged by distance downstream.
-* **Fan-out is capped.** The cross-product grows multiplicatively -- three
-  neighbourhoods by two room types is already six queries -- so past the cap a
-  single query expresses the disjunction as `= ANY(...)` and the plan records
-  that it did. That weakens recall, and a silent fallback would quietly corrupt
-  every number measured on top of it.
+* **Disjunctions fan out, up to a cap.** "Hackney or Islington" becomes one query
+  per neighbourhood, merged by distance downstream. The cross-product grows
+  multiplicatively -- three neighbourhoods by two room types is already six -- so
+  past the cap one query carries the disjunction whole, as `= ANY(...)`.
 * **Some conditions can only ever be post-filters.** An amenity with no indexed
   boolean column is an array containment test, and the longest stay a listing
-  takes is not in the index. Both are recorded the same way.
+  takes is not in the index. A plan records them, because they weaken recall.
 
 Nothing here performs I/O: a filter set goes in, composed SQL and its parameters
 come out. The schema facts it needs -- which amenities have boolean columns --
@@ -269,19 +266,18 @@ def _between(column: str, low: float, high: float) -> Condition:
     )
 
 
+# TODO: send every disjunction this way and drop the fan-out. Brindle takes a list into the
+# index now, which it did not when this was written. It waits for the second run of
+# `scout eval retrieval`, whose rules say that Scout sends a statement for each area.
 def _any_of(column: str, values: Sequence[int]) -> Condition:
-    """`= ANY(...)`, the single-query form of a disjunction.
-
-    Correct, but evaluated after the scan rather than inside it -- the reason
-    fan-out exists and the reason exceeding the cap is worth recording.
-    """
+    """`= ANY(...)`, the single-query form of a disjunction."""
     return Condition(
         clause=sql.SQL("{column} = ANY({values})").format(
             column=sql.Identifier(column), values=sql.Placeholder()
         ),
         params=(list(values),),
         column=column,
-        pushed_down=False,
+        pushed_down=True,
     )
 
 
@@ -377,12 +373,9 @@ def _single_valued_conditions(filters: Filters) -> list[Condition]:
 class WhereClause:
     """A composed `WHERE` body, or None when nothing is constrained.
 
-    `post_filter_columns` names the conditions the index cannot evaluate *in
-    this statement*. On a ranked search that is a recall cost, and `QueryPlan`
-    is the authority on it. On the un-ranked form it is not: a count scans rows
-    and returns an exact answer whether or not a predicate could have been
-    pushed down, so the same filter set is legitimately reported differently by
-    the two -- see `where_clause`.
+    `post_filter_columns` names the conditions the index cannot evaluate. On a
+    ranked search that is a recall cost. On the un-ranked form it is not: a count
+    scans rows, and is exact whether or not a predicate could have been pushed down.
     """
 
     clause: sql.Composed | None
@@ -416,13 +409,9 @@ def where_clause(filters: Filters, *, indexed_amenities: Mapping[str, str]) -> W
     """Build a single `WHERE` body covering every filter, disjunctions included.
 
     This is the un-ranked form, for queries with no vector to order by -- a count
-    or a field's distribution. Those scan rows rather than index nodes, so
-    expressing a disjunction as `= ANY(...)` costs them nothing and one query is
-    simply cheaper than several. Ranked search wants `filters_to_sql` instead.
-
-    Because of that the two forms deliberately disagree about a disjunction:
-    here it is one un-pushed condition, there it is several pushed-down
-    branches. Neither is degraded -- an exact count has no recall to lose.
+    or a field's distribution. Those scan rows rather than index nodes, so one
+    query is simply cheaper than several. Ranked search wants `filters_to_sql`
+    instead.
     """
     return _assemble(_whole_filter_set(filters, indexed_amenities))
 
@@ -454,18 +443,13 @@ class RetrievalQuery:
 class QueryPlan:
     """Every query one filter set becomes, and what it cost to express it.
 
-    The bookkeeping is not diagnostics. `fanout_capped` and `post_filter_columns`
-    record where the plan had to fall back to filtering after the scan, which
-    weakens recall -- an evaluation that did not know which runs were degraded
-    would be comparing two different things and reporting one number.
+    The bookkeeping is not diagnostics. `post_filter_columns` records what is
+    filtered after the scan, which weakens recall -- an evaluation that did not know
+    which runs were degraded would be comparing two different things and reporting
+    one number.
     """
 
     queries: tuple[RetrievalQuery, ...]
-    # Branches the cross-product asked for, which exceeds len(queries) exactly
-    # when the cap forced the fallback.
-    requested_branches: int
-    fanout_cap: int
-    fanout_capped: bool
     post_filter_columns: tuple[str, ...]
     null_excluding_columns: tuple[str, ...]
 
@@ -488,8 +472,7 @@ def filters_to_sql(
     Returns one query per disjunction branch, each ordered by cosine distance to
     `query_embedding` and returning at most `limit` rows -- so the caller gets up
     to `limit x len(queries)` rows in total and merges them by distance. Past
-    `fanout_cap` branches it returns a single query that applies the disjunction
-    after the scan, with `fanout_capped` set.
+    `fanout_cap` branches it returns a single query with the whole disjunction in it.
 
     `indexed_amenities` maps an amenity name to its boolean column; anything
     absent from it is matched against the amenity array as a post-filter.
@@ -511,9 +494,6 @@ def filters_to_sql(
         raise ValueError("select_columns is empty; the statement would have no select list")
 
     fanout = _fanout_fields(filters)
-    requested_branches = math.prod(len(values) for _, _, values in fanout)
-    capped = requested_branches > fanout_cap
-
     shared = [
         *_single_valued_conditions(filters),
         *_scalar_conditions(filters),
@@ -522,7 +502,7 @@ def filters_to_sql(
     ]
 
     branch_conditions: list[tuple[list[Condition], dict[str, int]]]
-    if capped:
+    if math.prod(len(values) for _, _, values in fanout) > fanout_cap:
         branch_conditions = [([_any_of(column, values) for _, column, values in fanout], {})]
     else:
         branch_conditions = [
@@ -541,7 +521,7 @@ def filters_to_sql(
     post_filter_columns: set[str] = set()
     null_excluding_columns: set[str] = set()
     for conditions, branch in branch_conditions:
-        where = _assemble([*conditions, *shared])
+        where = _assemble([_IS_EMBEDDED, *conditions, *shared])
         post_filter_columns.update(where.post_filter_columns)
         null_excluding_columns.update(where.null_excluding_columns)
         queries.append(
@@ -555,16 +535,13 @@ def filters_to_sql(
 
     return QueryPlan(
         queries=tuple(queries),
-        requested_branches=requested_branches,
-        fanout_cap=fanout_cap,
-        fanout_capped=capped,
         post_filter_columns=_distinct(post_filter_columns),
         null_excluding_columns=_distinct(null_excluding_columns),
     )
 
 
-# A ranked index scan never returns a listing with no embedding, so exact search
-# leaves it out as well: it is the reference the indexes are measured against.
+# A ranked index scan never returns a listing with no embedding. A plan that reads
+# every row would, last and with no distance, so every search says it.
 _IS_EMBEDDED: Final = Condition(
     clause=sql.SQL("{} IS NOT NULL").format(_EMBEDDING),
     params=(),

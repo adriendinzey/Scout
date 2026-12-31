@@ -14,21 +14,6 @@ def test_defaults_do_not_spend_money() -> None:
     assert settings.llm_backend == "fake"
 
 
-def test_candidate_pool_above_ef_search_is_rejected() -> None:
-    """Brindle returns at most ef_search rows from a ranked scan.
-
-    Asking for more does not error at the database — it quietly returns fewer
-    rows, which the agent would misread as a genuinely thin result.
-    """
-    with pytest.raises(ValidationError, match="exceeds ef_search"):
-        Settings(_env_file=None, ef_search=64, candidate_pool=100)
-
-
-def test_candidate_pool_equal_to_ef_search_is_allowed() -> None:
-    settings = Settings(_env_file=None, ef_search=100, candidate_pool=100)
-    assert settings.candidate_pool == 100
-
-
 def test_missing_api_key_explains_itself() -> None:
     settings = Settings(_env_file=None, llm_backend="anthropic", anthropic_api_key=None)
     with pytest.raises(RuntimeError, match="SCOUT_LLM_BACKEND=fake"):
@@ -60,7 +45,7 @@ def test_ef_search_is_bounded_by_what_both_indexes_accept() -> None:
         Settings(_env_file=None, ef_search=0)
     with pytest.raises(ValidationError):
         Settings(_env_file=None, ef_search=1_001)
-    assert Settings(_env_file=None, ef_search=1_000, candidate_pool=100).ef_search == 1_000
+    assert Settings(_env_file=None, ef_search=1_000).ef_search == 1_000
 
 
 def test_every_model_defaults_to_haiku_5_5(

@@ -135,7 +135,7 @@ def saved_before_asks_had_a_kind(folder: Path, asked: Filters, *searched: Filter
         ],
     }
     old = {
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": 1,
         "query": "somewhere quiet, free in June, with a piano",
         "parse": {
             "filters": filters_to_json(asked, names),
@@ -165,6 +165,15 @@ def test_a_run_saved_before_asks_had_a_kind_still_has_each_one_s(tmp_path: Path)
     kinds = [(item.constraint, item.kind) for item in ask.parsed.unsupported_constraints]
     assert kinds == [("free in June", "dates"), ("Piano", "amenity")]
     assert ask.stop_reason == "timeout"
+
+
+def test_a_run_saved_today_can_be_searched_again_too(tmp_path: Path) -> None:
+    """The two shapes differ in what they say of how each search went, which is not read."""
+    saved = saved_before_asks_had_a_kind(tmp_path, Filters(), Filters())
+    older = from_saved_run(saved, VOCABULARY)
+    saved.write_text(json.dumps(json.loads(saved.read_text()) | {"schema_version": SCHEMA_VERSION}))
+    assert SCHEMA_VERSION != 1
+    assert from_saved_run(saved, VOCABULARY) == older
 
 
 def test_a_saved_search_is_held_to_the_request_s_stay_when_it_is_run_again(tmp_path: Path) -> None:

@@ -80,11 +80,13 @@ Scout's value is that its numbers are trustworthy. So:
 - If the eval set needs to change, change it **before** seeing the new numbers,
   and say why in the PR.
 
-## Changing Brindle's pin
+## Changing Brindle's or pgvector's pin
 
-`BRINDLE_REF` in `docker/Dockerfile` is pinned deliberately, and Dependabot is
-configured not to touch it. Bumping it invalidates every published number, so it
-comes with an eval re-run, and an update of the README and `docs/STATUS.md`, in the same PR.
+The versions in `docker/Dockerfile` are pinned deliberately, and Dependabot is
+configured not to touch them. They move together, so that neither is compared with an old
+version of the other. Bumping them invalidates every published number, so it
+comes with an eval re-run, and an update of the README and `docs/STATUS.md`.
+[The steps](docs/DEVELOPMENT.md#bumping-brindle-or-pgvector).
 
 If Scout needs something Brindle cannot do, **open an issue on
 [Brindle](https://github.com/adriendinzey/Brindle/issues)** describing the gap.

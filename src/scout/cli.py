@@ -42,7 +42,7 @@ from scout.data.embed import (
     format_duration,
     load_encoder,
 )
-from scout.data.index import IndexBuildError, build_indexes, format_bytes
+from scout.data.index import IndexBuildError, build_indexes, format_bytes, stale_extensions
 from scout.data.load import LoadError, load_data
 from scout.data.migrate import MigrationError, run_migrations
 from scout.evaluation.cli import eval_app
@@ -134,6 +134,7 @@ def _check_database(settings: Settings) -> bool:
                 "SELECT extname, extversion FROM pg_extension "
                 "WHERE extname IN ('brindle', 'vector') ORDER BY extname"
             ).fetchall()
+            stale = stale_extensions(conn)
     except psycopg.Error as exc:
         typer.secho(f"  database unreachable: {exc}", fg=typer.colors.RED, err=True)
         typer.secho("  start it with: docker compose up -d", err=True)
@@ -149,6 +150,9 @@ def _check_database(settings: Settings) -> bool:
         else:
             typer.secho(f"  {required:<15}: MISSING", fg=typer.colors.RED, err=True)
             ok = False
+    if stale is not None:
+        typer.secho(f"  {stale}", fg=typer.colors.RED, err=True)
+        ok = False
     return ok
 
 
@@ -935,7 +939,7 @@ def data_index() -> None:
         typer.echo(f"  {message} ...", err=True)
 
     typer.echo(
-        "building indexes: Brindle's build is single-threaded and takes minutes on the full corpus",
+        "building both indexes, on one core each: minutes on the full corpus",
         err=True,
     )
     # Autocommit: each build commits as it finishes, so a failure at the end --

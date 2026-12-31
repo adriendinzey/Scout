@@ -43,6 +43,7 @@ from tests.integration.graph_corpus import (
     asks_for_an_answer,
     corpus,
     count_where,
+    from_the_index,
     graph_settings,
     not_matching,
     outbound_connections,
@@ -214,6 +215,32 @@ def test_the_same_request_can_be_compared_across_modes_on_one_set_of_services(
     # One node answers for both, so what they are compared on is what they found.
     assert len(agent.answer.recommendations) == len(fixed.answer.recommendations) == 2
     assert control.answer.opening[0].startswith("None of the listings I can search")
+
+
+@pytest.mark.parametrize("by_index", [True, False])
+@pytest.mark.parametrize("mode", ["agent", "fixed"])
+def test_either_mode_says_whether_the_index_answered(
+    corpus: Connection, mode: SearchMode, by_index: bool
+) -> None:
+    """Postgres decides for each search. The rows look the same, and one of the two is exact."""
+    settings = graph_settings()
+    with open_services(
+        from_the_index(settings) if by_index else settings, FakeBackend(router=the_model)
+    ) as services:
+        result = run_query(NOTHING_MATCHES_QUERY, in_mode(services, mode))
+        document = run_to_json(result, LookupNames.from_grounding(services.grounding))
+        shown = trace_of(result, services)
+
+    found = document["attempts"][-1]
+    assert found["rows"] > 0
+    assert [branch["from_index"] for branch in found["branches"]] == [by_index]
+    whole = "every searchable listing was checked, without the index"
+    if by_index:
+        assert (found["exact"], found["index_rows"]) == (False, found["rows"])
+        assert whole not in shown
+    else:
+        assert (found["exact"], found["index_rows"]) == (True, None)
+        assert whole in shown
 
 
 @pytest.mark.parametrize("mode", ["agent", "fixed"])

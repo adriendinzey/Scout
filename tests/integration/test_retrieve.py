@@ -14,8 +14,8 @@ What is asserted is what fails *silently* everywhere else:
   really executed, in the transaction it really executed them in;
 * a database failure raising rather than coming back as "no results", including
   a failure partway through a fan-out;
-* one pooled connection serving search after search instead of a fresh, cold
-  connection per query.
+* the record of a search saying truly whether the index answered it;
+* one pooled connection serving search after search.
 """
 
 from __future__ import annotations
@@ -52,6 +52,7 @@ from scout.retrieval.search import (
     SearchResult,
     merge_candidates,
 )
+from tests.integration.graph_corpus import FROM_THE_INDEX
 
 pytestmark = pytest.mark.integration
 
@@ -98,9 +99,14 @@ def _search_path(schema: str) -> sql.Composed:
     return sql.SQL("SET search_path TO {}, public").format(sql.Identifier(schema))
 
 
-def _conninfo(schema: str) -> str:
-    """This sandbox's database, with `listings` resolving to the test schema."""
-    return make_conninfo(get_settings().database_url, options=f"-c search_path={schema},public")
+def _conninfo(schema: str, *, steered: bool = True) -> str:
+    """This sandbox's database, with `listings` resolving to the test schema.
+
+    ``steered``, Postgres answers from the index, as it does on a table the size of a
+    city's. One this small it reads instead, because that is quicker.
+    """
+    options = f"-c search_path={schema},public {FROM_THE_INDEX if steered else ''}"
+    return make_conninfo(get_settings().database_url, options=options)
 
 
 @pytest.fixture(scope="module")
@@ -312,13 +318,14 @@ def test_the_attempt_records_what_was_searched_and_what_came_back(
     assert (attempt.limit, attempt.ef_search) == (15, EF_SEARCH)
     # The real count, not the requested one.
     assert attempt.rows == len(result.candidates) == 15
-    assert len(attempt.branches) == attempt.requested_branches == 1
+    assert len(attempt.branches) == 1
     assert attempt.branches[0].branch == {}
+    assert attempt.branches[0].from_index
     assert attempt.branches[0].rows == 15
     assert attempt.branches[0].latency_ms > 0
     assert attempt.embed_ms >= 0
     assert attempt.latency_ms >= attempt.embed_ms + attempt.branches[0].latency_ms
-    assert not attempt.fanout_capped and not attempt.post_filtered
+    assert not attempt.exact and not attempt.post_filtered
 
 
 # ------------------------------------------------------------ ef_search --
@@ -327,9 +334,7 @@ def test_the_attempt_records_what_was_searched_and_what_came_back(
 def test_ef_search_is_raised_for_the_search_and_reset_after_it(
     pool: Pool, retriever: Retriever
 ) -> None:
-    """The trap: Brindle's default is 64, a ranked scan returns at most
-    ef_search rows, and asking for more returns fewer *without an error* -- an
-    agent would read 64 rows as an over-constrained query."""
+    """Brindle's default is 64, and a ranked scan returns at most ef_search rows."""
     assert EF_SEARCH > BRINDLE_DEFAULT_EF_SEARCH
     # The retriever was prepared without a ranked scan, so the extension is not
     # loaded on this backend yet and the search sets a placeholder. It has to
@@ -407,8 +412,8 @@ def test_disjunctions_fan_out_one_branch_each_and_merge_by_distance(
     result = retriever.search(filters, "family house", limit=30)
     attempt = result.attempt
 
-    assert attempt.requested_branches == len(attempt.branches) == 4
-    assert not attempt.fanout_capped and not attempt.post_filtered
+    assert len(attempt.branches) == 4
+    assert not attempt.post_filtered
     assert {
         (b.branch["neighbourhood_ids"], b.branch["room_type_ids"]) for b in attempt.branches
     } == {(hood, room) for hood in hoods for room in rooms}
@@ -437,19 +442,18 @@ def test_disjunctions_fan_out_one_branch_each_and_merge_by_distance(
     assert result.candidates == expected
 
 
-def test_past_the_fanout_cap_one_post_filtered_query_runs_and_says_so(
-    retriever: Retriever, neighbourhoods: dict[str, int]
+def test_past_the_fanout_cap_one_query_takes_the_whole_list_into_the_index(
+    retriever: Retriever, neighbourhoods: dict[str, int], executed_plans: list[dict[str, Any]]
 ) -> None:
     every = tuple(neighbourhoods.values())
     assert len(every) > SETTINGS.disjunction_fanout_cap
-    result = retriever.search(Filters(neighbourhood_ids=every), "anything", limit=20)
-    attempt = result.attempt
+    attempt = retriever.search(Filters(neighbourhood_ids=every), "anything", limit=20).attempt
 
-    assert attempt.fanout_capped
-    assert attempt.requested_branches == len(every)
-    assert len(attempt.branches) == 1
-    assert attempt.post_filter_columns == ("neighbourhood_id",)
-    assert attempt.rows == len(result.candidates) > 0
+    assert (attempt.rows, attempt.exact, attempt.post_filter_columns) == (20, False, ())
+    (plan,) = executed_plans
+    scan = _brindle_scan(plan)
+    assert "neighbourhood_id = ANY" in str(scan["Index Cond"]), render_plan(plan)
+    assert "neighbourhood_id" not in str(scan.get("Filter", "")), render_plan(plan)
 
 
 def _true_nearest(
@@ -516,7 +520,7 @@ def test_past_the_fanout_cap_a_short_result_is_every_match_too(
 
     result = retriever.search(filters, QUERY_TEXT, limit=EF_SEARCH)
 
-    assert result.attempt.fanout_capped
+    assert len(result.attempt.branches) == 1
     assert [found.id for found in result.candidates] == _true_nearest(
         corpus, retriever, filters, FEW_SQL
     )
@@ -636,6 +640,182 @@ def test_a_database_that_fails_during_the_check_is_a_failure_however_little_time
 
     with pytest.raises(RetrievalError):
         retriever.with_deadline(lambda: 1.0).search(FEW, QUERY_TEXT, limit=EF_SEARCH)
+
+
+# ------------------------------------------- what answered, and saying so --
+
+
+@pytest.fixture
+def unsteered(corpus: Connection) -> Iterator[Retriever]:
+    """On connections where Postgres is free to read this small a table, as it then does."""
+    with open_pool(_conninfo(TEST_SCHEMA, steered=False), max_size=1) as opened:
+        yield Retriever.from_pool(opened, TextEncoder(), settings=SETTINGS)
+
+
+def test_a_search_postgres_answers_by_reading_the_table_is_recorded_as_exact(
+    corpus: Connection, unsteered: Retriever, executed_plans: list[dict[str, Any]]
+) -> None:
+    """The index did none of it, so it gets no credit, and nothing is left to check."""
+    truth = _true_nearest(corpus, unsteered, FEW, FEW_SQL)
+    short = unsteered.search(FEW, QUERY_TEXT, limit=EF_SEARCH)
+    full = unsteered.search(FEW, QUERY_TEXT, limit=10)
+
+    assert [found.id for found in short.candidates] == truth
+    assert [found.id for found in full.candidates] == truth[:10]
+    for attempt in (short.attempt, full.attempt):
+        assert (attempt.exact, attempt.index_rows, attempt.scans) == (True, None, 1)
+        assert [branch.from_index for branch in attempt.branches] == [False]
+    assert (short.attempt.found_all, full.attempt.found_all) == (True, False)
+    # One statement each, and the plan it ran agrees with the record.
+    assert len(executed_plans) == 2
+    assert not [
+        node for plan in executed_plans for node in plan_nodes(plan) if "Index Name" in node
+    ]
+
+
+def test_more_rows_than_the_index_can_return_are_read_from_the_table(
+    corpus: Connection, unsteered: Retriever
+) -> None:
+    """An index scan stops at `ef_search`, and Postgres knows it."""
+    result = unsteered.search(Filters(), QUERY_TEXT, limit=EF_SEARCH + 50)
+    assert (result.attempt.rows, result.attempt.exact) == (EF_SEARCH + 50, True)
+    assert result.candidates == unsteered.search_exact(Filters(), QUERY_TEXT, limit=EF_SEARCH + 50)
+
+
+def test_a_listing_waiting_for_its_embedding_is_in_no_search_however_it_is_answered(
+    corpus: Connection, retriever: Retriever, unsteered: Retriever
+) -> None:
+    """The index has none to return. Reading the table would bring it last, with no distance."""
+    before = unsteered.search(FEW, QUERY_TEXT, limit=EF_SEARCH).candidates
+    waiting = before[0].id
+    set_embedding = sql.SQL("UPDATE {} SET embedding = %s::real[]::brindle_vector WHERE id = %s")
+    set_embedding = set_embedding.format(sql.Identifier(TEST_SCHEMA, "listings"))
+    ((vector,),) = corpus.execute(
+        sql.SQL("SELECT embedding::real[] FROM {} WHERE id = %s").format(
+            sql.Identifier(TEST_SCHEMA, "listings")
+        ),
+        (waiting,),
+    ).fetchall()
+    corpus.execute(set_embedding, (None, waiting))
+    try:
+        for either in (retriever, unsteered):
+            found = either.search(FEW, QUERY_TEXT, limit=EF_SEARCH)
+            assert found.attempt.found_all
+            assert [candidate.id for candidate in found.candidates] == [c.id for c in before[1:]]
+    finally:
+        corpus.execute(set_embedding, (vector, waiting))
+
+
+@pytest.mark.parametrize(
+    ("asked", "limit", "checked"), [(Filters(max_price=300), 10, False), (FEW, EF_SEARCH, True)]
+)
+def test_a_search_answered_in_two_ways_credits_the_index_with_its_own_part(
+    retriever: Retriever,
+    neighbourhoods: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+    asked: Filters,
+    limit: int,
+    checked: bool,
+) -> None:
+    """Postgres chooses for each branch. If the search comes back short, what the index did
+    has to be checked, whoever answered the rest."""
+    first, second = neighbourhoods["Area 1"], neighbourhoods["Area 2"]
+    run_branch = search_module._fetch_branch
+
+    def the_second_from_the_table(
+        cursor: psycopg.Cursor[DictRow], query: RetrievalQuery
+    ) -> list[DictRow]:
+        if second in query.params:
+            for name, to in (("indexscan", "off"), ("seqscan", "on"), ("sort", "on")):
+                cursor.execute("SELECT set_config(%s, %s, true)", (f"enable_{name}", to))
+        return run_branch(cursor, query)
+
+    monkeypatch.setattr(search_module, "_fetch_branch", the_second_from_the_table)
+    areas = asked.model_copy(update={"neighbourhood_ids": (first, second)})
+    attempt = retriever.search(areas, QUERY_TEXT, limit=limit).attempt
+
+    by_index, read_whole = attempt.branches
+    assert (by_index.from_index, read_whole.from_index) == (True, False)
+    assert by_index.rows and read_whole.rows
+    assert attempt.index_rows == by_index.rows
+    assert (attempt.exact, attempt.scans) == (checked, 3 if checked else 2)
+    assert attempt.found_all is checked
+
+
+def test_what_answered_is_what_ran_and_not_what_was_planned_beside_it(
+    corpus: Connection, unsteered: Retriever, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """New statistics can land at any moment, and change Postgres's mind between a plan that is
+    read and the one that runs. Then an answer of the index's would be called complete."""
+    run_branch = search_module._fetch_branch
+
+    def changes_its_mind(cursor: psycopg.Cursor[DictRow], query: RetrievalQuery) -> list[DictRow]:
+        for name in ("enable_seqscan", "enable_sort"):
+            cursor.execute("SELECT set_config(%s, 'off', true)", (name,))
+        rows = run_branch(cursor, query)
+        monkeypatch.setattr(search_module, "_fetch_branch", run_branch)
+        return rows
+
+    monkeypatch.setattr(search_module, "_fetch_branch", changes_its_mind)
+    attempt = unsteered.search(FEW, QUERY_TEXT, limit=EF_SEARCH).attempt
+    assert attempt.branches[0].from_index and attempt.index_rows is not None
+    assert attempt.index_rows < attempt.rows, "the index found them all, so this proves nothing"
+    assert (attempt.found_all, attempt.scans) == (True, 2)
+
+
+@pytest.mark.parametrize(
+    "unseen",
+    ["track_counts=off", "debug_parallel_query=on", "enable_indexscan=off -c enable_seqscan=off"],
+    ids=["nothing is counted", "a worker ran it", "another index served it"],
+)
+@pytest.mark.parametrize("steered", [True, False], ids=["by the index", "as Postgres likes"])
+def test_what_nobody_saw_is_neither_called_complete_nor_credited_to_the_index(
+    corpus: Connection, retriever: Retriever, unseen: str, steered: bool
+) -> None:
+    """The index may have answered or not. Both would be a guess, so a short answer is checked."""
+    options = f"-c search_path={TEST_SCHEMA},public {FROM_THE_INDEX if steered else ''} -c {unseen}"
+    table = sql.Identifier(TEST_SCHEMA, "listings")
+    corpus.execute(sql.SQL("CREATE INDEX an_ordinary_one ON {} (price_gbp)").format(table))
+    try:
+        with open_pool(
+            make_conninfo(get_settings().database_url, options=options), max_size=1
+        ) as opened:
+            searched = Retriever.from_pool(opened, TextEncoder(), settings=SETTINGS)
+            short = searched.search(FEW, QUERY_TEXT, limit=EF_SEARCH)
+            full = searched.search(Filters(max_price=200), QUERY_TEXT, limit=10).attempt
+    finally:
+        corpus.execute(
+            sql.SQL("DROP INDEX {}").format(sql.Identifier(TEST_SCHEMA, "an_ordinary_one"))
+        )
+    assert [branch.from_index for branch in short.attempt.branches] == [None]
+    assert (short.attempt.found_all, short.attempt.scans) == (True, 2)
+    truth = _true_nearest(corpus, retriever, FEW, FEW_SQL)
+    assert [found.id for found in short.candidates] == truth
+    assert (full.rows, full.exact, full.index_rows, full.scans) == (10, False, None, 1)
+
+
+def test_a_table_read_by_several_processes_is_seen(corpus: Connection) -> None:
+    """As on a table the size of a city's. Only what this connection did can be counted."""
+    several = ["parallel_setup_cost=0", "parallel_tuple_cost=0", "min_parallel_table_scan_size=0"]
+    for leader in ("on", "off"):
+        options = " ".join(
+            f"-c {option}"
+            for option in (
+                f"search_path={TEST_SCHEMA},public",
+                "enable_indexscan=off",
+                f"parallel_leader_participation={leader}",
+                *several,
+            )
+        )
+        with open_pool(
+            make_conninfo(get_settings().database_url, options=options), max_size=1
+        ) as opened:
+            searched = Retriever.from_pool(opened, TextEncoder(), settings=SETTINGS)
+            with opened.connection() as conn:
+                plan = conn.execute("EXPLAIN SELECT id FROM listings ORDER BY name").fetchall()
+            attempt = searched.search(FEW, QUERY_TEXT, limit=EF_SEARCH).attempt
+        assert any("Parallel Seq Scan" in line for (line,) in plan), plan
+        assert (attempt.found_all, attempt.scans, attempt.index_rows) == (True, 1, None)
 
 
 def test_an_amenity_without_a_column_is_a_recorded_post_filter(
@@ -758,7 +938,8 @@ def test_every_statement_a_search_runs_takes_its_filters_as_index_cond(
         condition = str(scan.get("Index Cond", ""))
         missing = [column for column in PUSHED_COLUMNS if column not in condition]
         assert not missing, f"{missing} applied outside the index:\n{text}"
-        assert "Filter" not in scan, f"part of the predicate ran after the scan:\n{text}"
+        # That a listing has a vector is the one thing left to ask, and in the index each has.
+        assert scan.get("Filter") == "(embedding IS NOT NULL)", text
         assert "Order By" in scan, f"the ranking was not served by the index:\n{text}"
 
 
@@ -953,11 +1134,19 @@ def test_a_reload_cannot_drop_the_index_between_the_check_and_the_search(
     assert outcomes == ["waited"], "a reload could drop the index between the check and the search"
 
 
+def test_a_database_set_up_under_another_version_is_refused_at_startup(
+    monkeypatch: pytest.MonkeyPatch, pool: Pool
+) -> None:
+    """Its index cannot be read, and the first search would only say so once Parse is paid for."""
+    monkeypatch.setattr(search_module, "stale_extensions", lambda conn: "see docs/DEVELOPMENT.md")
+    with pytest.raises(RetrievalError, match=r"docs/DEVELOPMENT\.md"):
+        Retriever.from_pool(pool, TextEncoder(), settings=SETTINGS)
+
+
 def test_a_table_without_the_brindle_index_is_refused(
     admin: Connection, corpus: Connection
 ) -> None:
-    """Without the index nothing errors: the planner scans and sorts exactly,
-    and every number measured afterwards is exact search under Brindle's name."""
+    """Without the index nothing errors: every search reads the whole table, slowly."""
     if not _schema_exists(admin, BARE_SCHEMA):
         _migrate(admin, BARE_SCHEMA)
         admin.execute(_search_path(TEST_SCHEMA))
@@ -973,7 +1162,7 @@ def test_an_index_dropped_under_a_running_retriever_stops_the_next_search(
 ) -> None:
     """The startup check is not enough: a reload drops the index under a
     process that is already running. Every search checks again, so the first
-    one after the drop refuses rather than quietly becoming an exact scan."""
+    one after the drop says what is missing."""
     if not _schema_exists(admin, BARE_SCHEMA):
         _migrate(admin, BARE_SCHEMA)
         admin.execute(_search_path(TEST_SCHEMA))
@@ -1083,14 +1272,8 @@ def test_an_unreachable_database_fails_to_open_rather_than_hanging(corpus: Conne
 
 
 def test_one_pooled_connection_serves_every_search(pool: Pool, retriever: Retriever) -> None:
-    """A connection per query would make every query a cold one: each new
-    backend decodes the whole index before its first scan."""
-    attempts = [
-        retriever.search(Filters(max_price=150.0), query, limit=5).attempt
-        for query in ("one", "two", "three", "four")
-    ]
-    # Only the first paid the decode; latency is compared within each group.
-    assert [attempt.cold for attempt in attempts] == [True, False, False, False]
+    for query in ("one", "two", "three", "four"):
+        retriever.search(Filters(max_price=150.0), query, limit=5)
     stats = pool.get_stats()
     # One checkout to prepare the retriever, then one per search.
     assert stats["requests_num"] == 5
@@ -1109,8 +1292,6 @@ def test_a_connection_the_server_dropped_is_replaced_not_reported_as_a_failure(
 
     assert result.attempt.rows == 5
     assert pool.get_stats().get("connections_lost", 0) == 1
-    # A new backend has to decode the index again, and the attempt says so.
-    assert result.attempt.cold
 
 
 def _wait_until_gone(admin: Connection, pid: int, timeout_s: float = 5.0) -> None:
@@ -1127,18 +1308,14 @@ def _wait_until_gone(admin: Connection, pid: int, timeout_s: float = 5.0) -> Non
         time.sleep(0.05)
 
 
-def test_a_rebuilt_index_is_cold_again_on_a_warm_connection(
+def test_a_rebuild_under_a_running_process_is_searched_on_the_same_connection(
     corpus: Connection, pool: Pool, retriever: Retriever
 ) -> None:
-    """A rebuild swaps a new index in under a running process. The connection
-    is the same and already warm, but the index it decoded is gone, so the
-    next search pays the decode again and has to say so. Last in the module:
-    it replaces the index the other tests search."""
-    assert retriever.search(Filters(), "anything", limit=5).attempt.cold
-    assert not retriever.search(Filters(), "anything", limit=5).attempt.cold
-
+    """Last in the module: it replaces the index the other tests search."""
+    before = retriever.search(Filters(), "anything", limit=5)
     build_indexes(corpus, dims=DIMS, ef_search=EF_SEARCH)
 
-    after = retriever.search(Filters(), "anything", limit=5).attempt
-    assert after.cold, "a search on a freshly swapped-in index was reported warm"
-    assert pool.get_stats()["connections_num"] == 1, "the connection itself was not replaced"
+    after = retriever.search(Filters(), "anything", limit=5)
+    assert after.attempt.index_rows == 5
+    assert after.candidates == before.candidates
+    assert pool.get_stats()["connections_num"] == 1

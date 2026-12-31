@@ -18,12 +18,11 @@ Load, embed, and index the London Inside Airbnb snapshot, with the privacy rules
 enforced and tested. **In:** the schema, the migration runner (`scout data
 migrate`), `scout data load`, which drops host and reviewer identity while
 parsing instead of nulling it afterwards, the amenity columns, the document
-template, `scout data embed`, `scout data index`, which builds the Brindle
-index and the pgvector baseline and checks `Index Cond` on the real table, and
-`scripts/measure_index.py`, which measures what that index costs to search.
+template, `scout data embed`, and `scout data index`, which builds the Brindle
+index and the pgvector baseline and checks `Index Cond` on the real table.
 *Exit: every listing is embedded, the Brindle index builds, `EXPLAIN` shows
-`Index Cond`, and cold and warm latency and backend memory are measured.* **Met.**
-The measurements are in `docs/DEVELOPMENT.md` § 5.
+`Index Cond`, and cold and warm latency and backend memory are measured.* **Met**, on
+Brindle 0.0.1. `scout eval retrieval` measures all of it now.
 
 ## M2: Parse and Retrieve ✅ *(priority)*
 Natural language becomes validated filters, and those filters become a filtered
@@ -84,7 +83,7 @@ latency and dollars. **In:** the 75 queries with their expected filters, exact
 search as the reference, `scout eval check` and `scout eval label`, relevance labels:
 mine for 10 queries and Claude's for 61, and `scout eval retrieval`, which compares Brindle,
 pgvector and exact search, with [its first result](RETRIEVAL_RESULTS.md). **Not in:** the same on
-their newest versions, every other metric, and the report.
+the newer versions Scout has moved to since, every other metric, and the report.
 *Exit: one command produces the full report from a single run, in both modes.*
 
 ## M6: Stretch ⬜

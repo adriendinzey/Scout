@@ -688,67 +688,54 @@ The whole point. Given `WHERE price < 200 AND accommodates >= 2 ORDER BY embeddi
 3. **Pushdown** — evaluate the predicate *during* graph traversal, so the search
    budget is spent on nodes that can actually be returned. This is Brindle.
 
-Scout is built to measure all three, plus exact search as ground truth. That has not been
-run yet. If pushdown does not win on real queries, the report will say so.
+Scout measures all three, plus exact search as ground truth
+([the result](RETRIEVAL_RESULTS.md)).
 
 ### The constraints Brindle imposes
 
-Verified against Brindle at the pinned commit. These are not guesses — they shape
+Verified against Brindle 0.5.0, the version in the image. These are not guesses — they shape
 the schema.
 
 | Constraint | Consequence for Scout |
 |---|---|
-| Filterable columns must be `bool`, `int2`, `int4`, `int8`, `float4`, `float8` | Neighbourhood, room type, and property type are **integer foreign keys**, not text. Timestamps are refused |
+| Numbers, booleans, dates and text can be filter columns, and text only by equality | Neighbourhood, room type, and property type are **integer foreign keys**, chosen when Brindle took numbers alone. They still suit it: an id is compared as it is, where text is compared by a hash and then again on the row |
 | Filter columns must be **key columns after the vector**, never `INCLUDE` | `EXPLAIN` must show `Index Cond`, not `Filter`. An integration test asserts this |
-| Only `=`, `<`, `<=`, `>`, `>=`, `BETWEEN` joined by `AND` are pushed down | `OR` and `NOT` are not. Disjunctions fan out into one query per branch and merge (§5) |
+| `=`, `<`, `<=`, `>`, `>=`, `BETWEEN` and `= ANY`, joined by `AND`, are pushed down | `OR` and `NOT` are not. "Either of two areas" is a list, so it is |
 | PostgreSQL allows ≤ 32 key columns per index | The vector plus every filter column must fit in 32. The amenity boolean budget is what is left over |
-| A ranked scan returns at most `brindle.ef_search` rows | `SET brindle.ef_search` ≥ the candidate pool. Config rejects a pool larger than `ef_search` at startup rather than letting `LIMIT` silently under-return |
-| A NULL vector is skipped by ranked scans | Every indexed listing must have an embedding. The index build asserts this |
-| Each connection decodes its own copy of the index | Measured on London: **198 MiB per connection**, 2,201 bytes per listing. Brindle decodes each of the 29 filter columns too, at 16 bytes per listing. Pool size is a memory multiplier — default 4 (`docs/DEVELOPMENT.md` § 5) |
-| A decoded copy larger than `brindle.cache_max_mb` (256 MB) is not kept | London counts as 204 MiB, so it fits. At about 116,000 listings it would not, and every search would be a cold one |
-| A new connection pays a one-time decode cost | Use a long-lived pool. Report **cold and warm latency separately**, never just warm |
-| Storage is a whole-index blob; every write rewrites it | Load all rows, *then* `CREATE INDEX`. Never insert row-by-row into an indexed table |
-| Build is single-threaded | Index builds take minutes. Record the time in the eval report |
+| A ranked scan returns at most `brindle.ef_search` rows | Postgres knows it. Where it expects a scan to come back short, or thinks it dearer, it reads the whole table instead, which is exact. So **the record of every search says which it was** |
+| A NULL vector is skipped by ranked scans, and not by a plan that reads the table | Every search asks for listings with an embedding, and the index build refuses a listing without one |
+| Adding rows to an indexed table is far slower than indexing them afterwards | Load all rows, *then* build the index |
 
 ### Disjunctions
 
-Brindle does not push down `OR`, so `filters.neighbourhoods = ["Hackney", "Islington"]`
-becomes two retrievals merged by distance and deduplicated by listing id. Fan-out
-is capped (default 4). Past the cap, Scout falls back to a post-filter and
-**records in the attempt that it did**, because that weakens recall and a silent
-fallback would corrupt the evaluation.
+`filters.neighbourhoods = ["Hackney", "Islington"]` becomes two retrievals merged by distance and
+deduplicated by listing id. Fan-out is capped (default 4). Past the cap, one statement carries the
+whole list, as `= ANY`, and the index tests it as it walks.
 
-How much it weakens recall is not small. On the London index, three
-neighbourhoods by two room types (six branches, past the cap) asked for 100
-candidates and got **11**, while 5,276 listings match: the `= ANY` conditions run
-after a ranked scan that only ever returns `ef_search` rows from the whole city.
-Every recorded run gave the same 11, which is still not a measurement; the
-evaluation measures it. That is what the index gives by itself: a search that comes back
-short now goes on to check every listing (below).
+Brindle has taken lists since 0.4.0, so one statement would do below the cap as well. The fan-out
+is from before that. It stays until the comparison of search methods has run on this version,
+because its rules, written before the first run, say that Scout sends a statement for each area
+([EVALUATION.md](EVALUATION.md#retrieval)).
 
 ### The one filter that is not in the index
 
 The longest stay a listing takes (`maximum_nights`) is tested after the ranked scan. As a key
-column it would be the 31st of 32, every index would have to be built again, and the sizes and
-speeds measured here would describe an index that is gone. It could not be pushed down as it
-stands in any case: a listing that states no longest stay is kept, and "at least this, or not
-stated" is an `OR`. So a search with a length of stay always has `maximum_nights` among its
-`post_filter_columns`.
+column it would be the 31st of 32. It could not be pushed down as it stands in any case: a listing
+that states no longest stay is kept, and "at least this, or not stated" is an `OR`. So a search
+with a length of stay always has `maximum_nights` among its `post_filter_columns`.
 
 When a search fills its limit, the trace does not mark that as a weakness, as it does any
-other condition tested after the scan, because it costs next to nothing. Most listings take the stays guests ask for, and the
-scan has up to 100 to give for the at most 20 a search returns. On 92,633 made-up listings, 60
-searches for the closest 20 found 97.7% of them with no length of stay, and 97.6% with one of 90
-nights, which one listing in six did not take. Inside one neighbourhood it was 84.2% and 83.5%.
-None came back short. One that does checks every listing, as below, and if it could not, the
-trace names the condition.
+other condition tested after the scan, because it costs little. Most listings take the stays guests
+ask for, and the scan has up to 100 to give for the at most 20 a search returns. If Postgres expects
+too few of them to be left, it reads every listing instead. Otherwise, a search that comes back
+short checks every listing, as below, and if it could not, the trace names the condition.
 
-**That was measured for stays of up to 90 nights, and no further.** The longer the stay, the fewer
-listings take it, and the more of what the scan returns is thrown away: two London listings in
-three do not take one of over a year. On another set of made-up listings, a full search inside one
-neighbourhood began to miss more closer matches from a stay of about 200 nights. The trace does not say
-so: for a stay of more than 90 nights, a full search with no note under it may still have missed
-one.
+**It does cost something, and the trace does not say so.** How much depends on the listings. On
+92,633 made-up ones, 60 searches for the closest 20 inside one neighbourhood found 0.7 points fewer of
+them with a stay of 90 nights than with none, on Brindle 0.0.1. On a harder made-up set they found 4 to
+5 points fewer, on that version and on 0.5.0 alike. The longer the stay, the more it costs, because
+fewer listings take it: two London listings in three do not take one of over a year. Over the whole
+city almost nothing was lost, and no search came back short.
 
 ### The search path
 
@@ -758,23 +745,26 @@ branches above, run them, merge, record. Both modes reach it through the
 depend on, rather than in the graph, which they may not.
 
 - **One long-lived pool, grown only under real concurrency.** It opens with one
-  connection and grows towards `SCOUT_DB_POOL_SIZE` only while searches overlap.
-  psycopg's pool hands out connections first-in, first-out, so a pool opened at
-  full size would rotate a one-query-at-a-time caller through every connection,
-  paying the cold index decode on each and holding that many decoded copies. The
-  same rotation applies once a burst of overlapping searches *has* grown it:
-  later one-at-a-time searches alternate between those connections, each warming
-  its own copy, until the pool shrinks back by one connection every ten idle
-  minutes. psycopg's pool has no last-in-first-out mode to avoid that;
-  `Attempt.cold` marks each extra decode. Each checkout is checked with a round
-  trip, so a connection the server dropped is replaced instead of failing a
-  search.
+  connection and grows towards `SCOUT_DB_POOL_SIZE` only while searches overlap. Each
+  checkout is checked with a round trip, so a connection the server dropped is replaced
+  instead of failing a search.
+- **Postgres chooses how to answer, and the record says how.** It counts, for each connection, how often
+  the table was read from end to end and how often an index was searched. Scout reads both counts
+  around every statement. So the attempt says of every branch whether Brindle's index answered it
+  (`from_index`), and whether the whole search is `exact`. It goes by what ran: a plan read beside the
+  statement could differ from the one that ran, if new statistics arrived in between.
+- **Only a table that was seen to be read makes an answer complete.** Neither count moves when the server
+  has `track_counts` off, when a parallel worker ran the whole statement (`debug_parallel_query`), or when some
+  other index served it, such as one you added on a filter. Then `from_index` is not known. Nothing is
+  claimed for the index, and a short result is checked. So the cost of not knowing is a second scan, never
+  a wrong "no others match".
+- **An older Brindle than 0.5.0 is refused,** by `scout doctor`, `scout data index` and every command that
+  searches. It does not count its searches, and it does less inside its index than the plan here says.
 - **`brindle.ef_search` is set per attempt, transaction-locally.** A pooled
   connection keeps session state, so a session-level `SET` would leak to the
   next caller, and a lower value someone else left behind would quietly cap this
   search. `set_config(..., true)` at the start of the attempt's transaction does
-  neither. A limit above `ef_search` is refused rather than silently cut short.
-  The same round trip sets `statement_timeout` to the query's wall-clock
+  neither. The same round trip sets `statement_timeout` to the query's wall-clock
   budget. On its own that is a backstop against a hung statement, not the
   query's clock: each statement gets the whole budget, so a search of several
   branches can still outlast what is left of it. The agent loop, which owns the
@@ -783,8 +773,7 @@ depend on, rather than in the graph, which they may not.
   bounded the same way. The server enforces it, so it does not bound a connection
   that has gone silent (§ 2).
 - **Branches run sequentially**, on one connection, in that one transaction.
-  Running them concurrently would need a connection per branch, and each
-  connection decodes its own copy of the index: hundreds of megabytes for a few
+  Running them concurrently would need a connection per branch, to save a few
   milliseconds.
 - **The merge is deterministic.** Sorted by distance with ties broken on listing
   id, each listing kept once at its smallest distance, truncated to the limit.
@@ -792,46 +781,27 @@ depend on, rather than in the graph, which they may not.
   raises with the attempt's context and discards the branches that succeeded.
   A search also refuses a table the Brindle index is not on, checked at startup
   and again at the start of every attempt, since a reload drops the index under
-  a running process: the search would still return correct rows, from an exact
-  scan, and every number measured afterwards would be exact search under
-  Brindle's name. The attempt takes its lock on `listings` *before* that check,
-  so a `DROP INDEX` cannot land between the check and the first branch.
+  a running process: the search would still return correct rows, slowly, from a
+  database that is not set up. The attempt takes its lock on `listings` *before* that
+  check, so a `DROP INDEX` cannot land between the check and the first branch.
 
 A search returns `Candidate`s (the fields ranking and an answer need, lookups
-resolved to names) and one `Attempt`: the filters, each branch's real row count
-and latency, the post-filtered and NULL-excluding columns, whether it ran
-`cold` (the first search on its connection against this index, which paid
-the decode; a rebuild swapping a new index in makes it cold again), and
-the embedding and total time. Over three runs the first search on a
-fresh connection took 227, 249 and 284 ms in the database and its warm repeat
-7 ms each time, which is the decode cost the pool exists to pay once. The pool still
-replaces each connection after an hour, so a long evaluation run meets cold
-searches again; `cold` is what lets it report them apart.
+resolved to names) and one `Attempt`: the filters, each branch's real row count,
+latency and whether the index answered it, the post-filtered and NULL-excluding
+columns, and the embedding and total time.
 
 **A short result is every listing that matches.** The index cannot promise that by
 itself. Its walk through the graph has a fixed budget, set by `ef_search`, and when a
-handful of the 92,633 listings match, it often ends before it has reached them. On
-London, over five search texts for each filter, asking for 20:
+handful of listings match, it often ends before it has reached them. On London, with
+Brindle 0.0.1, a filter that 8 listings match found 4 of them on average. On its first real
+run the agent was told that nothing matched, and repeated it to the guest, when one listing
+did. Brindle 0.5.0 looks further, and on made-up listings it still misses some.
 
-| Filter | Match | Index alone, mean | Time with the check |
-|---|---|---|---|
-| Hackney, up to £60, 3 bedrooms, rated 5 | 1 | 0.2 | 50 ms |
-| Hackney, up to £60, 2 bedrooms, rated 5 | 2 | 0.4 | 47 ms |
-| Hackney, up to £60, 3 bedrooms | 8 | 4.0 | 61 ms |
-| Hackney, up to £120, 2 bedrooms, rated 4.8 | 12 | 5.4 | 57 ms |
-| Three areas and two room types, past the fan-out cap | 16,660 | 11.8 of 20 | 142 ms |
-| Hackney, up to £150 (the index fills the limit, so no check) | 1,263 | 20 of 20 | 19 ms |
-
-These are medians from one recorded run on a shared machine, not the evaluation. It was
-not only a matter of recall. On its first real run the agent was told that nothing
-matched, and repeated it to the guest, when one listing did.
-
-So when the index returns fewer than the limit, the search reads every row instead, by
-the same statement as `search_exact`. That is the classic pre-filter, which is right
-exactly when few rows match and wrong when many do. Raising `ef_search` to its ceiling
-of 1,000 was no faster, at about 110 ms, and still missed some. A search whose index fills
-the limit never pays for the check. It is still approximate: it may not hold the very
-closest.
+So when fewer than the limit came back, the search reads every row as
+well, by the same statement as `search_exact`. That is the classic pre-filter, which is right
+exactly when few rows match and wrong when many do. When Postgres was seen to have read every
+listing already, there is nothing left to check. A search whose index fills the limit never pays for
+the check. It is still approximate: it may not hold the very closest.
 
 The promise has three edges. It covers *searchable* listings, those with an embedding: one
 waiting to be embedded again after its text changed is in no search and no count. If the
@@ -840,9 +810,10 @@ says that it may not be all. And if a listing the index found is gone by the tim
 listing is checked, the data has changed in between, and the search raises.
 
 **Nothing exact is counted as the index's work.** The attempt keeps what the index found
-by itself in `index_rows`, and says in `exact` whether every listing was then checked.
-`SCOUT_EXACT_WHEN_SHORT=false` turns the check off, and the index has to be measured
-that way.
+by itself in `index_rows`, which is empty when it was not used, and says in `exact` whether every
+listing was checked, by Postgres's own choice or afterwards.
+`SCOUT_EXACT_WHEN_SHORT=false` turns the check off. To measure the index, Postgres has to be steered to
+it as well, as `scout eval retrieval` does, or it may read every listing by its own choice.
 
 **Exact search is also the reference.** `Retriever.search_exact` ranks the same listings by the same distance under the
 same conditions, by reading every row. It switches index scans off for its
@@ -960,8 +931,8 @@ uv run scout data index                                  # builds them again
 ```
 
 The script reads the listings file again and writes that one column, in one transaction. On
-92,633 made-up listings it took 3 seconds. The build is the rest, about 6 minutes on London (§ 6),
-and a search refuses to run until it is done. Loading the snapshot again would do as well, but
+92,633 made-up listings it took 3 seconds. The build is the rest (§ 6), and a search refuses to run
+until it is done. Loading the snapshot again would do as well, but
 it builds every document again too, and one that comes out different loses its embedding.
 
 Leave nothing else open on that server while it builds, in any database. PostgreSQL does not use
@@ -1159,7 +1130,7 @@ in `index_builds` (`migrations/0004`). The code is `src/scout/data/index.py`.
   to `max_parallel_maintenance_workers = 0` to match. Both run with
   `maintenance_work_mem = 2GB`. Any difference the evaluation finds is then down
   to the filtering strategy, not to build effort or core count.
-- **Key column order.** At the pinned commit, Brindle tests a node's attributes
+- **Key column order.** Brindle tests a node's attributes
   as a conjunction, in key order, and stops at the first atom that fails. So the
   order is: equality on lookup ids first (neighbourhood, property type, room
   type), then price and guest count, then the quality and size floors, then the
@@ -1178,7 +1149,8 @@ in `index_builds` (`migrations/0004`). The code is `src/scout/data/index.py`.
   holds a write) rather than hanging with every later writer queued behind it.
   `statement_timeout` is switched off for the build, so a default sized for
   queries cannot cancel it minutes in.
-- **What would fail late is refused early.** The build refuses an `ef_search`
+- **What would fail late is refused early.** The build refuses a database set up under
+  other versions of the extensions than its server has (`docs/DEVELOPMENT.md` § 4), an `ef_search`
   above pgvector's 1000, a vector wider than the 2,000 dimensions pgvector's
   HNSW accepts, a missing extension, and a missing `index_builds` table. All
   of these are checked before Brindle builds, not discovered several minutes
@@ -1204,28 +1176,26 @@ in `index_builds` (`migrations/0004`). The code is `src/scout/data/index.py`.
   searched at 100. pgvector accepts 1 to 1000, so the build refuses a larger
   value before it builds anything.
 - **It checks its own result.** After the swap, the command explains a
-  filtered query on the real table, as a JSON plan tree. It exits non-zero
-  unless the Brindle scan node carries every filter column in its own
+  filtered query on the real table, as a JSON plan tree, with Postgres steered to an
+  index. Left alone it may read a small table instead, which says nothing about the
+  index. It exits non-zero unless the Brindle scan node carries every filter column in its own
   `Index Cond`, with no `Filter` and with the distance `Order By`, and unless
   the baseline query is ranked by the HNSW index. The new pair is already live
   by then, and a failed check says so.
 
-Measured on the 2026-06-19 London snapshot (92,633 listings, 384 dimensions, 8
-CPU cores, both builds single-threaded), over six complete builds. The ranges
-are run-to-run spread, not separate configurations:
+One build of each on 92,633 made-up listings of 384 dimensions, both on one core, on a machine
+doing a little else:
 
 | Index | Key columns | Build | Size |
 |---|---|---|---|
-| `listings_embedding_brindle` (Brindle 0.0.1 @ `025b1315`) | 30 | 5m25s – 5m59s | 183.7 MiB |
-| `listings_embedding_hnsw` (pgvector 0.8.0) | 1 | 41s – 46s | 180.8 MiB |
+| `listings_embedding_brindle` (Brindle 0.5.0) | 30 | 84 s | 199.9 MiB |
+| `listings_embedding_hnsw` (pgvector 1.0.0) | 1 | 33 s | 180.9 MiB |
 
-Brindle builds about 8× slower than pgvector on the same graph parameters. It
-also stores the 29 attribute columns inline, yet comes out almost the same size.
-Both figures belong in the evaluation report beside the query numbers.
+Brindle stores the 29 attribute columns too, and comes out a tenth larger. The same rows took
+Brindle 0.0.1 295 s and pgvector 0.8.0 34 s. London's own build on these versions is not recorded yet.
 
-**Writing to an indexed table is slow.** Brindle rewrites its whole blob on every
-write. A `scout data load` or `scout data embed` run after the index exists
-therefore writes into it row by row. Drop the indexes before reloading, and run
+**Writing to an indexed table is slow.** Each row is linked into both graphs as it is written. Drop
+the indexes before running `scout data load` or `scout data embed` over all the listings, and run
 `scout data index` again afterwards.
 
 ## 7. State, the trace, and cost
@@ -1320,7 +1290,6 @@ Suggested:   Dedicated workspace. Hinted at and not asked for, so not required
                                                                       412 listings
  3  count_matches    max_price £90 → £115                             14 matches               41 ms
  4  search_listings  max_price £90 → £115                             5 listings (limit)      336 ms
-                     cold: the first search on this connection, which loads the index
                      leaves out listings that do not state their price or rating
 
 Stopped:     the agent decided it was done (finished)
@@ -1363,11 +1332,12 @@ says what was wrong with it, and a repeated one that nothing ran.
 do not state a value a filter needs, a median taken over only the listings that state
 theirs, and a search that stopped at its limit, which is not a count of matches. When
 the index came back short it says what the index had found, and that every listing was
-then checked (§ 4). If a short search was not checked, because the check is turned off or
+then checked (§ 4). When Postgres answered by reading every listing, it says that the index
+was not used. If a short search was not checked, because the check is turned off or
 the query ran out of time, it says that more may match, and why: the index can miss some,
-a condition was checked after the scan, or the fan-out was capped. A search that filled its
+or a condition was checked after the scan. A search that filled its
 limit with a condition checked after the scan is marked too, because a closer match may be
-missing: on the 3,000-row test table one such filter found 86% of the closest 10.
+missing: with Brindle 0.0.1, on the 3,000-row test table, one such filter found 86% of the closest 10.
 
 **`Not met` is there however the run ended**, because `finished` does not mean that
 enough was found, or that nothing was given up. It is worked out by code
@@ -1388,9 +1358,7 @@ from the table, and that some of its time may have gone there.
 
 The startup line is kept apart from the run's own time. A one-shot `scout ask`
 pays it on every call, and a long-lived process such as the evaluation harness
-pays it once, so folding it into the run would make neither number true. For the
-same reason, the first search of every `scout ask` runs cold: a new process means
-a new connection, and that connection decodes the index first.
+pays it once, so folding it into the run would make neither number true.
 
 `--redact` prints the same answer and trace with each listing's name, the reasons, what
 guests wrote, any `near` filter's point, the search text the agent wrote and the closing
@@ -1452,7 +1420,7 @@ disagree on any key.
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "scout_version": "0.0.1",
   "redacted": false,
   "query": "quiet flat for two in Hackney or Islington under 150 a night with wifi",
@@ -1515,19 +1483,16 @@ disagree on any key.
       "limit": 20,
       "ef_search": 100,
       "branches": [
-        {"branch": {"neighbourhood": "Hackney"}, "rows": 20, "latency_ms": 241.3},
-        {"branch": {"neighbourhood": "Islington"}, "rows": 20, "latency_ms": 18.0}
+        {"branch": {"neighbourhood": "Hackney"}, "rows": 20, "latency_ms": 9.3, "from_index": true},
+        {"branch": {"neighbourhood": "Islington"}, "rows": 20, "latency_ms": 8.0, "from_index": true}
       ],
-      "requested_branches": 2,
-      "fanout_capped": false,
       "post_filter_columns": [],
       "null_excluding_columns": ["price_gbp"],
       "index_rows": 20,
       "exact": false,
       "rows": 20,
-      "cold": true,
       "embed_ms": 75.4,
-      "latency_ms": 336.1
+      "latency_ms": 101.1
     }
   ],
   "candidates": [
@@ -1617,13 +1582,13 @@ if the agent finishes without calling a tool or a limit ends the run first.
 | `parse.unsupported_constraints[].kind` | The sort of ask, as Parse labelled it: `dates`, `named_place`, `amenity`, `currency`, `quality` or `other`, or as code did: `kind_of_place`. It decides what the answer says it could not check |
 | `parse.ungrounded` | Names the model emitted that the vocabulary does not hold. Each one is also listed in `unsupported_constraints`, and none reaches SQL |
 | `parse.responses` | Every Parse call in order, with the model's raw output. The accepted call comes last, and a rejected one carries the `error` that was fed back to the model |
-| `attempts[].branches` | One entry per statement that ran. `branch` is the disjunction value the statement pinned, and is `{}` when there was nothing to fan out or the fan-out was capped |
-| `attempts[].index_rows` | What the index found by itself, after merging, deduplicating and truncating to `limit` |
-| `attempts[].exact` | Whether every listing was then checked, because `index_rows` was below `limit`. The candidates are then the true closest, and if `rows` is below `limit`, they are all that match |
-| `attempts[].rows` | Candidates returned: `index_rows`, unless the search was exact. When it equals `limit`, the pool is full, and that is not a count of matches |
+| `attempts[].branches` | One entry per statement that ran. `branch` is the disjunction value the statement pinned, and is `{}` when there was nothing to fan out or more to fan out than the cap allows. `from_index` is `true` when Brindle's index was seen to answer it, `false` when Postgres was seen to read the whole table, and so to compare every listing that matches, and `null` when neither was seen |
+| `attempts[].index_rows` | What the index found by itself, in the branches it answered, after merging, deduplicating and truncating to `limit`. `null` when it was seen to answer none |
+| `attempts[].exact` | Whether every listing was checked: by Postgres, seen to do so in every branch, or afterwards, because fewer than `limit` came back. The candidates are then the true closest, and if `rows` is below `limit`, they are all that match |
+| `attempts[].rows` | Candidates returned. When it equals `limit`, the pool is full, and that is not a count of matches |
 | `attempts[].post_filter_columns` | Conditions checked after the ranked scan rather than inside it. Unless `exact`, a short result does not mean fewer listings match. `maximum_nights` is here for every search with a length of stay (§ 4) |
 | `attempts[].null_excluding_columns` | Nullable columns a condition was applied to. Listings with no value were excluded |
-| `attempts[].cold` | This attempt's first scan decoded the index on its connection. Compare latencies only between attempts that agree on this and on `exact`, whose check is part of `latency_ms` |
+| `attempts[].latency_ms` | The whole search, the check of every listing included. Compare it only between attempts that agree on `exact` |
 | `candidates` | Every distinct listing the run's searches returned, each once, with nothing cut. A listing found twice is kept as the later search returned it. When every search used the same text they are closest first. Otherwise the latest search's come first, in its order, then those only an earlier search found, most recent first |
 | `candidates[].distance` | Cosine distance to the text of the search that found the listing, where smaller is closer. Compare two only when their searches used the same `semantic_query`. `null` in any other candidate field means the source did not publish the value |
 | `tool_calls` | Every call either mode made, in order. Each `search_listings` that ran, one neither refused nor repeated, is one entry of `attempts`, in the same order |

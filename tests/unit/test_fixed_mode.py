@@ -162,7 +162,8 @@ class Corpus:
         # One branch per neighbourhood asked for, as the real search fans out.
         areas = filters.neighbourhood_ids
         branches = tuple(
-            BranchRun(branch={"neighbourhood_ids": area}, rows=0, latency_ms=1.0) for area in areas
+            BranchRun({"neighbourhood_ids": area}, rows=0, latency_ms=1.0, from_index=True)
+            for area in areas
         )
         if len(areas) < 2:
             return found

@@ -1,32 +1,8 @@
 """The long-lived connection pool every search runs on.
 
-Two Brindle facts decide its shape (see `docs/DEVELOPMENT.md` § 5):
-
-**The first ranked scan on a connection decodes the index.** 198 MiB for
-London, paid once per backend and reused by every later scan on it. A
-connection per query would make every query a cold query, so a process opens one
-pool and keeps it.
-
-**Every open connection holds its own decoded copy.** Pool size multiplies
-memory, not just concurrency. So the pool starts with a single connection and
-grows towards `max_size` only while callers genuinely overlap. That matters more
-than it looks: psycopg_pool hands connections out first-in, first-out, so a pool
-opened at full size would rotate a caller that searches one query at a time
-through every connection in turn -- paying a cold decode on each of them, and
-holding that many copies of the index to serve one query at a time.
-
-The same rotation applies once the pool *has* grown: after one burst of
-overlapping searches, a caller back to one query at a time alternates between
-the connections that burst opened, each warming its own copy. psycopg_pool has
-no last-in-first-out mode; it does shrink back, closing one surplus connection
-every `max_idle` (ten minutes) while at least one sat idle throughout, so the
-extra copies outlive a burst by minutes. `Attempt.cold` marks each extra
-decode.
-
-psycopg_pool still replaces each connection after an hour (`max_lifetime`), and
-a reconnect after the server drops one starts a new backend too. Either way the
-next search on it decodes the index again. Rather than pretend that never
-happens, each search records whether it ran cold (see `Attempt.cold`).
+A new connection costs a search a few milliseconds more than a used one, so a process
+opens one pool and keeps it. It starts with a single connection and grows towards
+`max_size` only while callers genuinely overlap.
 
 Session state is deliberately not configured here. A pooled connection keeps
 whatever was `SET` on it, which would let one caller's setting leak into the
@@ -53,8 +29,8 @@ CONNECT_TIMEOUT_S: Final = 5.0
 #: does a thread wait of infinity.
 _MAX_CONNECT_TIMEOUT_S: Final = 86_400.0
 
-#: Shown in `pg_stat_activity`, so the backends holding a decoded index can be
-#: told apart from a psql session or a running load.
+#: Shown in `pg_stat_activity`, so the backends that search can be told apart from a
+#: psql session or a running load.
 APPLICATION_NAME: Final = "scout-retrieval"
 
 

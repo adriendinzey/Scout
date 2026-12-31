@@ -225,12 +225,12 @@ def database_queries(attempts: Sequence[Attempt], tool_calls: Sequence[ToolCall]
     """How many queries this path ran: one per scan, one per count.
 
     A search that fans out over a disjunction is one scan per branch, and one more
-    if the index fell short and every listing was checked. The
-    session settings and the index check around each are not counted, nor is a
-    call the clock cut off, which leaves no record. Read from the run's own
-    records, so it can be worked out for a stored run too.
+    if the index fell short and every listing was checked. The session settings, the
+    index check and the reading of what each scan did are not counted, nor is a call the
+    clock cut off, which leaves no record. Read from the run's own records, so it can be
+    worked out for a stored run too.
     """
-    scans = sum(len(attempt.branches) + attempt.exact for attempt in attempts)
+    scans = sum(attempt.scans for attempt in attempts)
     return scans + sum(call.name == "count_matches" for call in tool_calls)
 
 

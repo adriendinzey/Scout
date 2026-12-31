@@ -45,6 +45,7 @@ measured at means nothing.
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -78,19 +79,18 @@ EF_CONSTRUCTION: Final = 64
 # its graph outgrows this; 92k vectors at 384 dimensions is a few hundred MB.
 MAINTENANCE_WORK_MEM: Final = "2GB"
 
-# Brindle's build is single-threaded. pgvector can build in parallel, but then
-# the two build times would measure core count rather than the index, so the
-# baseline is held to one thread too and the record says so.
+# Both builds are held to one core, so that their times say something about the two
+# indexes rather than about how many cores each found free. The comparison's page says
+# that they were. Brindle builds the same index on any number of cores.
 PARALLEL_WORKERS: Final = 0
 
 # The order of the filter columns after the vector.
 #
-# At the pinned Brindle commit a node's attributes are tested as a conjunction
-# that stops at the first atom that fails, and the scan keys reach it in index
-# column order. So a column that rejects most rows belongs early: when the
-# predicate includes it, the remaining atoms are rarely evaluated. Columns a
-# query does not filter cost nothing wherever they sit, so the order only
-# matters among the columns a query actually uses.
+# Brindle tests a node's attributes as a conjunction that stops at the first atom
+# that fails, and the scan keys reach it in index column order. So a column that
+# rejects most rows belongs early: when the predicate includes it, the remaining
+# atoms are rarely evaluated. Columns a query does not filter cost nothing wherever
+# they sit, so the order only matters among the columns a query actually uses.
 #
 # Equality on a lookup id first -- one neighbourhood of ~33 keeps about 3% of
 # London, a property type less. Then the asks nearly every query carries: the
@@ -138,6 +138,11 @@ SWAP_RETRY_PAUSE_S: Final = 1.0
 # indexes at one value. Checked before the builds rather than discovered after.
 PGVECTOR_MAX_EF_SEARCH: Final = 1_000
 
+# The oldest Brindle this code is right about. An older one does not count its searches,
+# prices them without a thought for how many rows it can return, and before 0.4.0 tests a
+# list after the scan, where the plan here says that it is tested inside.
+OLDEST_BRINDLE: Final = "0.5.0"
+
 # pgvector's HNSW refuses a `vector` wider than this. Checked before the Brindle
 # build, so a model too wide for the baseline costs nothing to find out about.
 PGVECTOR_MAX_HNSW_DIMS: Final = 2_000
@@ -154,6 +159,13 @@ _RUN_LOCK_PREFIX: Final = "scout.data_index:"
 # an idle transaction holding a write would otherwise stall the build and every
 # writer behind it, with nothing printed.
 BUILD_LOCK_TIMEOUT_MS: Final = 30_000
+
+# What steers Postgres to a vector index for that check. Whether it would choose one is
+# another question, which it answers for each search by its cost, and on a small table
+# it reads the rows instead. Costs and not bans, so the plan is read all the same.
+_STEER_TO_AN_INDEX: Final = (
+    "SELECT set_config('enable_seqscan', 'off', true), set_config('enable_sort', 'off', true)"
+)
 
 # The query the build checks its own work with. The same shape the card and the
 # pushdown contract tests use: a price ceiling and a guest floor, ranked by
@@ -616,6 +628,37 @@ def preflight(conn: Connection, schema: str, *, dims: int) -> Preflight:
     )
 
 
+def _numbers(version: str) -> tuple[int, ...]:
+    """A version as something that compares: 0.10.0 is later than 0.9.0."""
+    return tuple(int(part) for part in re.findall(r"\d+", version))
+
+
+def stale_extensions(conn: Connection) -> str | None:
+    """Why this database's extensions do not suit this code, or ``None`` if they do.
+
+    Two ways to get here, both by updating the code of a database that was set up earlier.
+    The server is still the old one, whose Brindle this code would misread. Or the server is
+    new and the database is not: the library changes with the image, and the database keeps
+    what the old one created until it is moved across. Brindle's old index cannot be read
+    then, and a new one would be recorded under the old version.
+    """
+    rows = conn.execute(
+        "SELECT name, installed_version, default_version FROM pg_available_extensions "
+        "WHERE name IN ('brindle', 'vector') AND installed_version IS NOT NULL ORDER BY name"
+    ).fetchall()
+    for name, _, server in rows:
+        if name == "brindle" and _numbers(server) < _numbers(OLDEST_BRINDLE):
+            why = f"the database server runs Brindle {server}, and Scout needs {OLDEST_BRINDLE}"
+            return f"{why} or later. docs/DEVELOPMENT.md § 4 says what to do"
+    apart = [f"{name} {here} (the server has {has})" for name, here, has in rows if here != has]
+    if not apart:
+        return None
+    return (
+        f"this database was set up with {' and '.join(apart)}. "
+        "docs/DEVELOPMENT.md § 4 says what to do"
+    )
+
+
 def _extension_version(conn: Connection, extension: str) -> str:
     row = conn.execute(
         "SELECT extversion FROM pg_extension WHERE extname = %s", (extension,)
@@ -889,9 +932,14 @@ def _set_ef_search(conn: Connection, ef_search: int) -> None:
 
 
 def explain(conn: Connection, query: sql.Composed, *, ef_search: int) -> PlanNode:
-    """The plan for `query` as a tree of nodes, at the ef_search Scout queries with."""
+    """How a vector index would answer `query`, as a tree of plan nodes.
+
+    At the ef_search Scout queries with, and with Postgres steered away from reading the
+    whole table, so that the plan says what the index can do and not what is cheapest.
+    """
     with conn.transaction():
         _set_ef_search(conn, ef_search)
+        conn.execute(_STEER_TO_AN_INDEX)
         row = _one_row(
             conn.execute(sql.SQL("EXPLAIN (COSTS OFF, FORMAT JSON) {}").format(query)).fetchone(),
             "the query plan",
@@ -942,6 +990,9 @@ def build_indexes(
         # the Brindle build would cost minutes to say so.
         _extension_version(conn, "brindle")
         _extension_version(conn, "vector")
+        stale = stale_extensions(conn)
+        if stale is not None:
+            raise IndexBuildError(stale)
         lock_key = _RUN_LOCK_PREFIX + schema
         _take_run_lock(conn, lock_key)
         try:

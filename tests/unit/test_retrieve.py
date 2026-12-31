@@ -172,19 +172,31 @@ def test_an_attempt_is_post_filtered_exactly_when_a_column_was() -> None:
         limit=10,
         ef_search=100,
         branches=(),
-        requested_branches=1,
-        fanout_capped=False,
         post_filter_columns=(),
         null_excluding_columns=(),
         index_rows=0,
         exact=False,
         rows=0,
-        cold=False,
         embed_ms=1.0,
         latency_ms=2.0,
     )
     assert not attempt.post_filtered
-    assert replace(attempt, post_filter_columns=("amenities",)).post_filtered
+    filtered = replace(attempt, post_filter_columns=("amenities",))
+    assert filtered.post_filtered
+    # Which costs nothing once every listing was checked.
+    assert not replace(filtered, exact=True).post_filtered
+
+
+def test_the_check_of_every_listing_counts_as_a_scan_and_a_plan_that_did_it_does_not() -> None:
+    by_index = search_result(Filters(), limit=10).attempt
+    assert by_index.scans == 1
+    assert replace(by_index, exact=True).scans == 2
+    (only,) = by_index.branches
+    read_whole = replace(by_index, branches=(replace(only, from_index=False),), exact=True)
+    assert read_whole.scans == 1
+    # Nobody saw what answered, so what makes it exact is the check.
+    unseen = replace(by_index, branches=(replace(only, from_index=None),), exact=True)
+    assert unseen.scans == 2
 
 
 def test_the_longest_stay_is_recorded_as_a_post_filter_and_weakens_only_a_short_search() -> None:
@@ -299,15 +311,6 @@ def test_a_database_failure_while_measuring_raises_with_context() -> None:
 # --------------------------------------------------- refusals before the DB --
 
 
-def test_a_limit_above_ef_search_is_refused_rather_than_silently_cut_short() -> None:
-    """A ranked scan returns at most ef_search rows. Asked for more it returns
-    fewer without an error, which reads exactly like a thin result."""
-    encoder = FixedEncoder()
-    with pytest.raises(ValueError, match=r"limit \(101\) exceeds ef_search \(100\)"):
-        retriever(encoder=encoder).search(Filters(), "quiet", limit=101)
-    assert encoder.calls == [], "the query was embedded before the limit was checked"
-
-
 @pytest.mark.parametrize("limit", [0, -3])
 def test_a_limit_below_one_is_refused(limit: int) -> None:
     with pytest.raises(ValueError, match="limit must be at least 1"):
@@ -364,20 +367,15 @@ def test_a_database_failure_raises_with_context_and_is_never_an_empty_result() -
 
 
 def test_a_missing_brindle_index_is_refused() -> None:
-    """The search would still return rows -- from an exact scan, slowly, and
-    reported as Brindle's."""
+    """The search would still return rows, but slowly: the database is not set up."""
     with pytest.raises(RetrievalError, match=r"is not on the listings table.*scout data index"):
         _require_brindle_index(None)
 
 
 def test_an_invalid_brindle_index_is_refused() -> None:
     with pytest.raises(RetrievalError, match="exists but is not valid"):
-        _require_brindle_index((False, 41))
-
-
-def test_a_valid_brindle_index_is_accepted_and_named_by_oid() -> None:
-    """The oid is what tells a warm connection a rebuilt index is new to it."""
-    assert _require_brindle_index((True, 41)) == 41
+        _require_brindle_index((False,))
+    _require_brindle_index((True,))
 
 
 @pytest.mark.parametrize(

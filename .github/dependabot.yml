@@ -50,8 +50,8 @@ updates:
     # will not touch them — bumping Brindle is a decision with an eval re-run
     # attached. See docs/DEVELOPMENT.md.
     ignore:
-      # Brindle supports PostgreSQL 16 and 17 ONLY. A major bump breaks
-      # `CREATE EXTENSION brindle` and the pgrx build with it, so the postgres
+      # Brindle supports PostgreSQL 16 and 17 ONLY, and its package is for one of
+      # them. A major bump breaks `CREATE EXTENSION brindle`, so the postgres
       # major is a deliberate decision gated on Brindle adding support — never a
       # routine dependency update. Patch and minor bumps within 17 are welcome.
       - dependency-name: "postgres"

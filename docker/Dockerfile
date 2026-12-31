@@ -1,5 +1,5 @@
 # Postgres 17 carrying both extensions Scout measures against each other:
-#   - Brindle  (filter-aware vector index, built from a pinned commit)
+#   - Brindle  (filter-aware vector index, from its published package)
 #   - pgvector (the baseline: HNSW post-filter and iterative scan)
 #
 # Both live in ONE database so the retrieval comparison in docs/EVALUATION.md
@@ -12,56 +12,42 @@
 # ---------------------------------------------------------------- builder ---
 FROM postgres:17-bookworm AS builder
 
-# Pinned deliberately. Scout's README and docs/STATUS.md say which Brindle commit
-# produced its numbers; bumping this is a decision with an eval re-run attached, not a chore.
-ARG BRINDLE_REPO=https://github.com/adriendinzey/Brindle.git
-ARG BRINDLE_REF=025b1315f40a1384695d81ff846bfc8c104c5aea
-ARG PGVECTOR_REF=v0.8.0
-# Must match the `pgrx = "=x.y.z"` pin in Brindle's Cargo.toml at BRINDLE_REF.
-ARG PGRX_VERSION=0.12.9
+# Pinned deliberately. Scout's README and docs/STATUS.md say which versions produced
+# its numbers; moving either is a decision with an eval re-run attached, not a chore,
+# and they move together or not at all. docker-compose.yml names the image after
+# Brindle's version, so that an image built before a move is never taken for the new one.
+ARG BRINDLE_VERSION=0.5.0
+# The commit that version's tag names, and the package its release built from it.
+ARG BRINDLE_REF=bc83d275351216d86b55a592ac7d4806a51871b4
+ARG BRINDLE_SHA256=28c8d082d109feffd6a11178de2ecdb9c0add3447c8ca95612f773ad48bb86b7
+ARG PGVECTOR_REF=v1.0.0
+
+# Brindle publishes for x86-64 alone. On another processor its library would install
+# all the same, and only fail to load once the database started.
+RUN test "$(dpkg --print-architecture)" = amd64 \
+    || { echo "Scout's database image is for x86-64 only, as Brindle's package is" >&2; exit 1; }
+
+# The build stops here if what came down is not the package named above. Checked in a step
+# of its own, because the older builder takes `ADD --checksum` and does not look.
+ADD https://github.com/adriendinzey/Brindle/releases/download/v${BRINDLE_VERSION}/brindle-${BRINDLE_VERSION}-pg17-linux-x86_64.tar.gz \
+    /tmp/brindle.tar.gz
+RUN echo "${BRINDLE_SHA256}  /tmp/brindle.tar.gz" | sha256sum -c -
 
 ENV DEBIAN_FRONTEND=noninteractive
-ENV CARGO_TERM_COLOR=always
-
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        postgresql-server-dev-17 \
-        build-essential clang libclang-dev pkg-config \
-        libssl-dev libreadline-dev zlib1g-dev \
-        curl ca-certificates git \
+        postgresql-server-dev-17 build-essential ca-certificates git \
     && rm -rf /var/lib/apt/lists/*
 
-# --- pgvector (plain C, quick) ---
+# OPTFLAGS="" compiles for any x86-64 processor, not for the one that builds it.
 RUN git clone --depth 1 --branch "${PGVECTOR_REF}" \
         https://github.com/pgvector/pgvector.git /tmp/pgvector \
     && cd /tmp/pgvector \
     && make OPTFLAGS="" \
     && make install DESTDIR=/out
 
-# --- Rust toolchain for pgrx ---
-RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-ENV PATH="/root/.cargo/bin:${PATH}"
-
-RUN cargo install --locked cargo-pgrx --version "${PGRX_VERSION}"
-
-# Point pgrx at the image's own Postgres rather than letting it compile one.
-RUN cargo pgrx init --pg17 /usr/lib/postgresql/17/bin/pg_config
-
-# --- Brindle ---
-# A full clone, because a pinned SHA is generally not a branch tip and cannot be
-# reached by `clone --depth 1 --branch`.
-RUN git clone "${BRINDLE_REPO}" /tmp/brindle \
-    && cd /tmp/brindle \
-    && git checkout --quiet "${BRINDLE_REF}" \
-    && git rev-parse HEAD > /brindle-commit.txt
-
-WORKDIR /tmp/brindle
-RUN cargo pgrx package --pg-config /usr/lib/postgresql/17/bin/pg_config
-
-# `cargo pgrx package` emits a tree rooted at / under target/release/brindle-pg17.
-# Fold it into the same /out prefix pgvector used so the runtime has one COPY.
-RUN cp -a target/release/brindle-pg17/. /out/ \
-    && ls -la /out/usr/lib/postgresql/17/lib/ \
-    && ls -la /out/usr/share/postgresql/17/extension/
+# The package mirrors the paths Postgres installs to, as pgvector's install does here.
+RUN tar -xzf /tmp/brindle.tar.gz -C /out \
+    && echo "${BRINDLE_REF}" > /brindle-commit.txt
 
 # ---------------------------------------------------------------- runtime ---
 FROM postgres:17-bookworm

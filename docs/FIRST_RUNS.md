@@ -5,7 +5,7 @@ under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 **Both runs are from before Scout wrote an answer, so neither shows one.** A run now prints its answer first, with a trace like these under it.
 
-This is the agent on the real model and the real London index, on 2026-12-26. It is what `scout ask --redact` printed then, made through a small script that calls the same code, saves every form of the output, and lowers the cost ceiling to $0.03. Redaction leaves out what the agent wrote after reading listing titles. The eight listings are cut as well, because this repository holds no listing data.
+This is the agent on the real model and the real London index, on 2026-12-26, with Brindle 0.0.1. Newer versions have no cold first search like the one it shows. It is what `scout ask --redact` printed then, made through a small script that calls the same code, saves every form of the output, and lowers the cost ceiling to $0.03. Redaction leaves out what the agent wrote after reading listing titles. The eight listings are cut as well, because this repository holds no listing data.
 
 ```
 Query:       3-bed in Hackney under £60 a night, 5-star, good for working remotely

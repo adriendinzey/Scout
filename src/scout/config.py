@@ -51,8 +51,7 @@ class Settings(BaseSettings):
 
     # --- Database ----------------------------------------------------------
     database_url: str = "postgresql://scout:scout@localhost:5433/scout"
-    # Brindle decodes a private copy of the index per backend, so pool size is a
-    # memory multiplier, not just a concurrency knob. See docs/DEVELOPMENT.md.
+    # The most searches at once. See docs/DEVELOPMENT.md § 5.
     db_pool_size: int = Field(default=4, ge=1, le=32)
 
     # --- Embeddings --------------------------------------------------------
@@ -70,8 +69,8 @@ class Settings(BaseSettings):
     ef_search: int = Field(default=100, ge=1, le=1_000)
     candidate_pool: int = Field(default=100, ge=1)
     # When the index returns fewer listings than asked for, read every row instead,
-    # so that a short result is all there is. Off, a search is the index's alone,
-    # which is how the index has to be measured.
+    # so that a short result is all there is. Off, what the index found stands, which is
+    # for measuring it. Postgres may read every row by its own choice either way.
     exact_when_short: bool = True
 
     # --- Agent loop --------------------------------------------------------
@@ -131,25 +130,6 @@ class Settings(BaseSettings):
         if isinstance(key, str) and not key.strip():
             return None
         return key
-
-    @field_validator("candidate_pool")
-    @classmethod
-    def _pool_must_fit_ef_search(cls, pool: int, info: object) -> int:
-        """A ranked Brindle scan returns at most ef_search rows.
-
-        Asking for a larger candidate pool does not error — it silently returns
-        fewer rows than requested, which would look like a thin-result problem
-        and send the loop chasing a phantom. Catch it at startup instead.
-        """
-        data = getattr(info, "data", {})
-        ef = data.get("ef_search")
-        if isinstance(ef, int) and pool > ef:
-            raise ValueError(
-                f"candidate_pool ({pool}) exceeds ef_search ({ef}); a ranked "
-                f"Brindle scan returns at most ef_search rows, so the extra "
-                f"would be silently dropped. Raise SCOUT_EF_SEARCH."
-            )
-        return pool
 
     @field_validator("max_searches")
     @classmethod

@@ -98,9 +98,21 @@ NOTHING_MATCHES_BODY: dict[str, Any] = {
 # ------------------------------------------------------------------ the corpus --
 
 
+#: What has Postgres answer from the index, as it does on a table the size of a city's. It
+#: reads one as small as a fixture instead, because that is quicker.
+FROM_THE_INDEX = "-c enable_seqscan=off -c enable_sort=off"
+
+
 def _conninfo() -> str:
     """This sandbox's database, asked of settings, with `listings` in the test schema."""
     return make_conninfo(get_settings().database_url, options=f"-c search_path={SCHEMA},public")
+
+
+def from_the_index(settings: Settings) -> Settings:
+    """These settings, on connections that search the index however small the table is."""
+    options = f"-c search_path={SCHEMA},public {FROM_THE_INDEX}"
+    url = make_conninfo(settings.database_url, options=options)
+    return settings.model_copy(update={"database_url": url})
 
 
 def _drop_schema(conn: Connection) -> None:

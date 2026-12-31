@@ -5,8 +5,8 @@ trace under it is a first-class output, not debug logging. It answers, at a glan
 what was parsed, what could not be expressed, every step the search took and what
 each one changed from the request, why it stopped, and what it all cost in time
 and money. It also says so whenever a result is weaker than it looks: a filter
-the listings may not meet, a condition applied after the scan, a capped fan-out,
-listings excluded for a missing value.
+the listings may not meet, a condition applied after the scan, listings excluded for
+a missing value. And it says when a search was answered without the index.
 
 The JSON is a **stable public shape**, not a dump of the state. The bug-report
 template asks for it and the evaluation harness will read it, so it changes only
@@ -57,7 +57,7 @@ from scout.tools.base import filter_arguments
 
 #: Bumped whenever a key is removed, renamed, or changes meaning. Adding a key
 #: is not a breaking change and does not bump it.
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
 
 #: Candidates printed under the trace. ``--json`` carries every one.
 SHOWN_CANDIDATES: Final = 10
@@ -568,12 +568,11 @@ def _came_back(call: ToolCall) -> str:
 def _caveats(attempt: Attempt, names: LookupNames) -> list[str]:
     """What the row of a search does not say, most of it a way the result is weak."""
     notes = []
-    if attempt.cold:
-        notes.append("cold: the first search on this connection, which loads the index")
     if len(attempt.branches) > 1:
         each = "; ".join(
             f"{_describe_branch(branch_run, names)}: {_plural(branch_run.rows, 'row')} "
             f"in {_duration(branch_run.latency_ms)}"
+            f"{', without the index' if branch_run.from_index is False else ''}"
             for branch_run in attempt.branches
         )
         notes.append(f"{len(attempt.branches)} scans merged: {each}")
@@ -601,30 +600,33 @@ def _describe_unchecked(attempt: Attempt) -> list[str]:
     """Why more may match, when a search came back short and nothing else was read."""
     if not attempt.post_filtered:
         return ["not every listing was checked, and the index can miss some that match"]
-    notes = []
-    if attempt.fanout_capped:
-        notes.append(
-            f"fan-out capped: {attempt.requested_branches} branches were needed, so one "
-            f"statement ran with the alternatives checked after the scan"
-        )
-    notes.append(
+    return [
         f"checked after the scan: {_checked_after(attempt)}. Only the "
         f"{attempt.ef_search} closest listings were checked, so a short result does "
         f"not mean fewer listings match"
-    )
-    return notes
+    ]
 
 
 def _describe_exact(attempt: Attempt) -> str:
-    """That every searchable listing was checked, and what the index had missed."""
-    if attempt.rows > attempt.index_rows:
+    """That every searchable listing was checked, and what the index had missed.
+
+    Where the index answered some of the branches, what it found is only its part, so
+    nothing is said to have been missed.
+    """
+    by_index = attempt.index_rows
+    answered = {branch_run.from_index for branch_run in attempt.branches}
+    if by_index is not None and answered <= {True} and attempt.rows > by_index:
         found = f"all {attempt.rows}" if attempt.found_all else f"the closest {attempt.rows}"
         return (
-            f"the index found only {attempt.index_rows}, so every searchable listing was checked, "
+            f"the index found only {by_index}, so every searchable listing was checked, "
             f"which found {found}"
         )
-    others = "no others match" if attempt.rows else "none matches"
-    return f"every searchable listing was checked: {others}"
+    how = "every searchable listing was checked"
+    if by_index is None and answered <= {False}:
+        how += ", without the index"
+    if not attempt.found_all:
+        return how
+    return f"{how}: {'no others match' if attempt.rows else 'none matches'}"
 
 
 def _missed(call: ToolCall, attempt: Attempt, calls: Iterable[ToolCall]) -> list[str]:
@@ -760,7 +762,7 @@ def _render_results(run: RunResult, names: LookupNames, *, redact: bool) -> list
             found = "none: every searchable listing was checked, and none matches these searches"
             return [*_labelled("Results:", found), *unmet]
         caveat = ""
-        if any(attempt.post_filtered and not attempt.exact for attempt in attempts):
+        if any(attempt.post_filtered for attempt in attempts):
             caveat = (
                 ". Some conditions were checked after the scan, so listings meeting "
                 "them may still exist beyond the closest ones searched"
@@ -1096,17 +1098,15 @@ def _attempt_to_json(attempt: Attempt, names: LookupNames) -> dict[str, Any]:
                 },
                 "rows": branch_run.rows,
                 "latency_ms": branch_run.latency_ms,
+                "from_index": branch_run.from_index,
             }
             for branch_run in attempt.branches
         ],
-        "requested_branches": attempt.requested_branches,
-        "fanout_capped": attempt.fanout_capped,
         "post_filter_columns": list(attempt.post_filter_columns),
         "null_excluding_columns": list(attempt.null_excluding_columns),
         "index_rows": attempt.index_rows,
         "exact": attempt.exact,
         "rows": attempt.rows,
-        "cold": attempt.cold,
         "embed_ms": attempt.embed_ms,
         "latency_ms": attempt.latency_ms,
     }
@@ -1269,16 +1269,14 @@ POSTABLE: Final[Mapping[str, Spec]] = {
                     "branch": {spec.branch_key: SCALAR for spec in _ID_FIELDS.values()},
                     "rows": SCALAR,
                     "latency_ms": SCALAR,
+                    "from_index": SCALAR,
                 }
             ),
-            "requested_branches": SCALAR,
-            "fanout_capped": SCALAR,
             "post_filter_columns": SCALARS,
             "null_excluding_columns": SCALARS,
             "index_rows": SCALAR,
             "exact": SCALAR,
             "rows": SCALAR,
-            "cold": SCALAR,
             "embed_ms": SCALAR,
             "latency_ms": SCALAR,
         }

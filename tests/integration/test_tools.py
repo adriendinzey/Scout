@@ -61,6 +61,7 @@ from scout.retrieval.vocabulary import NamedFilters, resolve_names
 from scout.tools import ToolContext, ToolOutcome, ToolServices, call_tool
 from scout.tools.counts import STATS_COLUMNS, count_listings
 from scout.tools.search import SearchListingsResult
+from tests.integration.graph_corpus import FROM_THE_INDEX
 
 pytestmark = pytest.mark.integration
 
@@ -114,7 +115,9 @@ class UnitEncoder:
 
 
 def _conninfo() -> str:
-    return make_conninfo(get_settings().database_url, options=f"-c search_path={SCHEMA},public")
+    """Postgres would read a table this small. Here it answers from the index, as on a city's."""
+    options = f"-c search_path={SCHEMA},public {FROM_THE_INDEX}"
+    return make_conninfo(get_settings().database_url, options=options)
 
 
 def _drop_schema(conn: Connection) -> None:
@@ -664,14 +667,12 @@ def test_a_search_returns_no_more_than_the_count_and_every_row_fits_the_filters(
     assert body["excludes_unknown"] == ["max_price"]
 
 
-def test_a_search_past_the_fan_out_cap_says_its_conditions_ran_after_the_scan(
-    tools: ToolContext,
-) -> None:
+def test_a_search_of_many_areas_has_nothing_to_warn_of(tools: ToolContext) -> None:
+    """Past the fan-out cap too, because the index takes the whole list."""
     arguments = COUNTED["a disjunction past the fan-out cap"]
     body = _ok(call_tool("search_listings", {**arguments, "semantic_query": "flat"}, tools))
-    assert body["post_filtered"] == ["neighbourhoods", "room_types"]
-    if body["returned"] < body["limit"]:
-        assert "count_matches" in body["note"]
+    assert body["returned"] == body["limit"]
+    assert "post_filtered" not in body and "note" not in body
 
 
 def test_a_search_that_fails_raises_and_is_never_an_empty_result(

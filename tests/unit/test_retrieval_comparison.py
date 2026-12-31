@@ -281,12 +281,12 @@ def late(filter_after: str, asked: Filters | None = None, index: str = BRINDLE_I
 def test_brindle_is_held_to_testing_the_filter_in_the_index() -> None:
     """Afterwards it would return the same kind of rows, under a name that says otherwise."""
     assert late("((price_gbp <= '90'::real) AND (beds >= 2))") == ["beds", "price_gbp"]
-    # It cannot do it for the longest stay, or for more areas than Scout fans out to, and
-    # Scout's own statement says so.
+    # It cannot do it for the longest stay, and Scout's own statement says so.
     assert late("((maximum_nights < 9) IS NOT TRUE)", Filters(stay_nights=9)) == []
+    # Nor does it owe anything for the condition that says a listing has a vector.
+    assert late("(embedding IS NOT NULL)") == []
     areas = "(neighbourhood_id = ANY ('{1,2}'::integer[]))"
-    assert late(areas, Filters(neighbourhood_ids=(1, 2))) == []
-    assert late(areas) == ["neighbourhood_id"]
+    assert late(areas, Filters(neighbourhood_ids=(1, 2))) == ["neighbourhood_id"]
     # pgvector never claimed to.
     assert late("(price_gbp <= '90'::real)", index=PGVECTOR_INDEX) == []
 

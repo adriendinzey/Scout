@@ -99,7 +99,8 @@ A limit that lives only in the prompt is a suggestion. Each of these has a test 
 - **The agent loop is written out in full**, with no prebuilt agent helper anywhere, so its control flow can be read and tested. [`agent.py`](src/scout/graph/agent.py), [`limits.py`](src/scout/graph/limits.py)
 - **It has a rival.** `--mode fixed` answers the same request with hardcoded rules and the same tools. It uses the model only to parse and, as the agent does, to write the answer. If it turns out as good for less money, this page will say so. [What the two share, and what they do not](docs/STATUS.md#the-baseline---mode-fixed)
 - **A failure is never an empty result.** If the database breaks, the run stops with an error. Otherwise an agent would read "no results" and loosen filters to fix a broken connection.
-- **The vector index misses matches when few exist, and Scout checks for that.** For one strict filter it found 4 of 8 on average. A search that comes back short now reads every listing, unless time runs out first. That took about 60 ms and found all 8. In the real run above, the index alone missed the one listing that fits. [The details](docs/ARCHITECTURE.md#4-retrieval)
+- **The vector index misses matches when few exist, and Scout checks for that.** With the Brindle it ran first (0.0.1), one strict filter found 4 of 8 on average. A search that comes back short now reads every listing, unless time runs out first. That took about 60 ms and found all 8. The version it runs now still needs the check. [The details](docs/ARCHITECTURE.md#4-retrieval)
+- **It says what answered each search.** PostgreSQL uses the vector index only where it expects that to be quicker, and reads every listing otherwise. The rows look the same, so Scout has PostgreSQL count what each search read, and records which it was. An answer is called complete only if the whole table was seen to be read.
 - **The name and id columns are dropped as the files are read**, for hosts and reviewers alike. Names that people typed into reviews, titles and descriptions are still stored as written. A filter removes names from review text before it is embedded, shown or sent to Claude. That is best effort: it catches 96.5% of mentions of the host's name, and about one word in five that it removes is not a name. [How that was measured](docs/DATA.md)
 - **Nothing is spent by default.** Until you choose the real model, `scout ask` refuses to run. Tests use a scripted fake, and CI has no API key.
 
@@ -107,7 +108,7 @@ Over 3,300 tests run on every pull request, against a real PostgreSQL database w
 
 ## Measured so far
 
-All but the last row are recorded runs on one machine, on the London snapshot of 19 June 2026. They describe speed and cost, not whether the results are good.
+All but the last row are recorded runs on one machine, on the London snapshot of 19 June 2026, before Scout moved to Brindle 0.5.0 and pgvector 1.0.0. They describe speed and cost, not whether the results are good.
 
 | | |
 |---|---|
@@ -131,7 +132,7 @@ Brindle is my own project, so what would count as a win was [written down before
 
 - **Against pgvector's iterative scan,** what they find is too close to call. Brindle is faster on searches that very few listings match, where ordinary indexes on the filters beat both, and much slower on a connection's first search.
 - **At this size, and with one search at a time, Scout does not need a vector index.** An ordinary PostgreSQL scan finds everything, and nobody would notice 46 ms beside the 20 seconds a model takes. What Scout runs, Brindle with a scan when it comes back short, found 91.5%.
-- **Newer versions of both are out.** Brindle 0.5.0 and pgvector 1.0.0 are measured next with the same code, and published whatever they show.
+- **Scout has moved to newer versions of both since.** Brindle 0.5.0 and pgvector 1.0.0 are measured next, [by the same rules](docs/EVALUATION.md#retrieval), and published whatever they show. The table says nothing about them.
 
 [The whole result, and what it does not say](docs/RETRIEVAL_RESULTS.md).
 
@@ -139,11 +140,11 @@ Brindle is my own project, so what would count as a win was [written down before
 
 ## Try it
 
-**You need** Linux, macOS or WSL2, Docker, [uv](https://docs.astral.sh/uv/), and Claude API credits for the last step. The setup takes about 8.5 GB of disk, most of it PyTorch, and more while Brindle compiles. The database container may use up to 4 GB of memory. Scout does not ship the data, so [download two files from Inside Airbnb](docs/DATA.md#1-getting-the-data) first.
+**You need** an x86-64 processor, because Brindle's package is for no other, with Linux, macOS or WSL2, Docker, [uv](https://docs.astral.sh/uv/), and Claude API credits for the last step. The setup takes about 8.5 GB of disk, most of it PyTorch. The database container may use up to 4 GB of memory. Scout does not ship the data, so [download two files from Inside Airbnb](docs/DATA.md#1-getting-the-data) first.
 
 ```bash
 git clone https://github.com/adriendinzey/Scout.git && cd Scout
-docker compose up -d --wait      # PostgreSQL with Brindle and pgvector. The first build takes minutes
+docker compose up -d --wait      # PostgreSQL with Brindle and pgvector. The first build takes about a minute
 uv sync --all-extras
 mkdir -p data/london             # Put the two files here
 cp .env.example .env             # Then set SCOUT_SNAPSHOT_DATE, the files' release date, and ANTHROPIC_API_KEY
@@ -152,11 +153,13 @@ uv run scout doctor              # Checks the database and settings
 uv run scout data migrate        # Creates the tables
 uv run scout data load           # Reads the two files
 uv run scout data embed          # About 30 minutes on 8 CPU cores. Safe to interrupt and resume
-uv run scout data index          # About 6 minutes
+uv run scout data index          # A few minutes
 
 # This one costs money: about half a cent for a first query, less for others soon after. It stops at 10 cents
 SCOUT_LLM_BACKEND=anthropic uv run scout ask "quiet place near the water for two, under £200, good for working remotely"
 ```
+
+**Set Scout up before it moved to Brindle 0.5.0?** Your database [has to be moved across](docs/DEVELOPMENT.md#a-database-set-up-before-050), without embedding anything again.
 
 Add `--mode fixed` for the hardcoded rules, `--json` for output a program can read, or `--redact` before posting a run in public.
 

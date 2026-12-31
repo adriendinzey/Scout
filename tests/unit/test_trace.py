@@ -131,7 +131,9 @@ def candidate(listing_id: int, distance: float, **fields: Any) -> Candidate:
 
 
 def branch(field: str, lookup_id: int, rows: int, latency_ms: float) -> BranchRun:
-    return BranchRun(branch=MappingProxyType({field: lookup_id}), rows=rows, latency_ms=latency_ms)
+    return BranchRun(
+        MappingProxyType({field: lookup_id}), rows=rows, latency_ms=latency_ms, from_index=True
+    )
 
 
 def attempt(**fields: Any) -> Attempt:
@@ -144,14 +146,11 @@ def attempt(**fields: Any) -> Attempt:
             branch("neighbourhood_ids", HACKNEY, 30, 41.0),
             branch("neighbourhood_ids", ISLINGTON, 17, 12.0),
         ),
-        requested_branches=2,
-        fanout_capped=False,
         post_filter_columns=(),
         null_excluding_columns=("price_gbp",),
         index_rows=47,
         exact=False,
         rows=47,
-        cold=False,
         embed_ms=8.0,
         latency_ms=62.0,
     )
@@ -519,7 +518,8 @@ def test_new_search_words_are_shown_and_withheld_from_a_redacted_trace() -> None
 
 def test_a_repeated_search_does_not_take_the_next_one_s_record() -> None:
     """It ran nothing, so it has no attempt, and the search after it still has its own."""
-    first, second = attempt(branches=()), attempt(filters=LOOSER, branches=(), cold=True)
+    first = attempt(branches=())
+    second = attempt(filters=LOOSER, branches=(), rows=2, exact=True, index_rows=None)
     again = replace(search_call(first), latency_ms=0.0, repeated=True)
     result = run(
         attempts=(first, second), tool_calls=(search_call(first), again, search_call(second))
@@ -529,8 +529,8 @@ def test_a_repeated_search_does_not_take_the_next_one_s_record() -> None:
     assert "as asked" in one and "as asked" in repeat
     assert "max_price £150 → £172.5" in two
     listed = steps(result)
-    assert "cold:" in "".join(listed[listed.index(two) :])
-    assert "cold:" not in "".join(listed[: listed.index(two)])
+    assert "without the index" in "".join(listed[listed.index(two) :])
+    assert "without the index" not in "".join(listed[: listed.index(two)])
 
 
 def test_an_opened_listing_is_named_by_its_place_in_the_results_never_by_id() -> None:
@@ -664,33 +664,54 @@ def test_a_search_that_fanned_out_shows_each_branch() -> None:
     )
 
 
+def test_a_branch_the_index_did_not_answer_says_so() -> None:
+    by_index = branch("neighbourhood_ids", HACKNEY, 30, 41.0)
+    read_whole = replace(branch("neighbourhood_ids", ISLINGTON, 2, 12.0), from_index=False)
+    mixed = attempt(branches=(by_index, read_whole), rows=100, index_rows=98)
+    text = flat(render_trace(run(attempts=(mixed,)), NAMES))
+
+    assert (
+        "neighbourhood=Hackney: 30 rows in 41 ms; "
+        "neighbourhood=Islington: 2 rows in 12 ms, without the index" in text
+    )
+
+
 def test_a_single_statement_lists_no_branches() -> None:
-    single = attempt(branches=(BranchRun(MappingProxyType({}), 5, 9.0),), requested_branches=1)
+    single = attempt(branches=(BranchRun(MappingProxyType({}), 5, 9.0, from_index=True),))
     text = render_trace(run(attempts=(single,)), NAMES)
 
     assert "merged" not in text
     assert "rows in" not in text
 
 
-def test_a_cold_search_says_so() -> None:
-    text = render_trace(run(attempts=(attempt(cold=True, latency_ms=336.0),)), NAMES)
-
-    assert "cold: the first search on this connection" in text
-    assert "cold" not in render_trace(run(), NAMES)
+@pytest.mark.parametrize(
+    ("rows", "says"),
+    [
+        (100, "every searchable listing was checked, without the index"),
+        (3, "every searchable listing was checked, without the index: no others match"),
+        (0, "every searchable listing was checked, without the index: none matches"),
+    ],
+)
+def test_a_search_the_index_did_not_answer_says_so(rows: int, says: str) -> None:
+    """Postgres reads the whole table where it expects that to be quicker, and the index
+    must not get the credit, nor be said to have missed anything."""
+    read_whole = attempt(
+        branches=(), null_excluding_columns=(), rows=rows, index_rows=None, exact=True
+    )
+    _, *notes = steps(run(attempts=(read_whole,)))
+    assert flat("\n".join(notes)).strip() == says
 
 
 def test_every_way_a_result_is_weaker_than_it_looks_is_stated() -> None:
     weakened = attempt(
-        branches=(BranchRun(MappingProxyType({}), 5, 22.0),),
-        requested_branches=6,
-        fanout_capped=True,
-        post_filter_columns=("neighbourhood_id", "room_type_id"),
+        filters=FILTERS.model_copy(update={"amenities": ("Sauna",)}),
+        branches=(BranchRun(MappingProxyType({}), 5, 22.0, from_index=True),),
+        post_filter_columns=("amenities", "maximum_nights"),
         null_excluding_columns=("bedrooms", "price_gbp"),
     )
     text = flat(render_trace(run(attempts=(weakened,)), NAMES))
 
-    assert "fan-out capped: 6 branches were needed" in text
-    assert "checked after the scan: neighbourhoods and room_types" in text
+    assert "checked after the scan: amenities and maximum_nights" in text
     assert "Only the 100 closest listings were checked" in text
     assert "a short result does not mean fewer listings match" in text
     assert "leaves out listings that do not state their bedrooms or price" in text
@@ -716,15 +737,12 @@ def test_a_search_that_filled_its_limit_is_not_warned_about_being_short() -> Non
     filled = attempt(
         rows=100,
         index_rows=100,
-        fanout_capped=True,
-        requested_branches=6,
-        post_filter_columns=("neighbourhood_id",),
+        post_filter_columns=("has_gym",),
     )
     text = flat(render_trace(run(attempts=(filled,)), NAMES))
 
     assert "short result" not in text
-    assert "capped" not in text
-    assert "checked after the scan: neighbourhoods, so a closer match may be missing" in text
+    assert "checked after the scan: has_gym, so a closer match may be missing" in text
 
 
 def test_a_length_of_stay_adds_no_caveat_to_a_full_search_and_is_shown_once() -> None:
@@ -1147,15 +1165,33 @@ def test_a_search_that_checked_every_listing_says_what_the_index_had_missed(
         index_rows=index_rows,
         rows=rows,
         exact=True,
-        fanout_capped=True,
-        requested_branches=6,
-        post_filter_columns=("neighbourhood_id",),
+        post_filter_columns=("has_gym",),
     )
     text = flat(render_trace(run(attempts=(checked,)), NAMES))
 
     assert says in text
-    assert "capped" not in text
     assert "does not mean fewer listings match" not in text
+
+
+def test_where_the_index_answered_only_a_part_it_is_not_said_to_have_missed_the_rest() -> None:
+    by_index = branch("neighbourhood_ids", HACKNEY, 3, 41.0)
+    read_whole = replace(branch("neighbourhood_ids", ISLINGTON, 5, 12.0), from_index=False)
+    mixed = attempt(branches=(by_index, read_whole), index_rows=3, rows=8, exact=True)
+    text = flat(render_trace(run(attempts=(mixed,)), NAMES))
+
+    assert "every searchable listing was checked: no others match" in text
+    assert "the index found only" not in text
+
+
+def test_where_nobody_saw_what_answered_the_trace_does_not_say() -> None:
+    unseen = replace(branch("neighbourhood_ids", HACKNEY, 3, 41.0), from_index=None)
+    checked = attempt(branches=(unseen,), index_rows=None, rows=8, exact=True)
+    text = flat(render_trace(run(attempts=(checked,)), NAMES))
+
+    assert "every searchable listing was checked: no others match" in text
+    assert "without the index" not in text and "the index found" not in text
+    full = attempt(branches=(unseen, unseen), index_rows=None, rows=100)
+    assert "without the index" not in flat(render_trace(run(attempts=(full,)), NAMES))
 
 
 def test_no_match_after_a_post_filter_says_more_may_exist() -> None:
@@ -1175,7 +1211,7 @@ def test_a_long_name_is_cut_with_an_ellipsis_and_every_line_fits() -> None:
             parsed=parsed(unsupported_constraints=asks),
             attempts=(
                 attempt(filters=everything, semantic_query="a long way of saying it " * 9),
-                attempt(cold=True, fanout_capped=True, post_filter_columns=("bedrooms",) * 9),
+                attempt(post_filter_columns=("bedrooms",) * 9),
             ),
             relaxations=(RAISED,),
         ),
@@ -1451,7 +1487,7 @@ def test_the_top_level_keys_are_the_documented_ones_in_order() -> None:
     document = run_to_json(run(), NAMES)
 
     assert list(document) == TOP_LEVEL_KEYS
-    assert document["schema_version"] == SCHEMA_VERSION == 1
+    assert document["schema_version"] == SCHEMA_VERSION == 2
     assert document["scout_version"] == __version__
 
 
@@ -1531,17 +1567,24 @@ def test_an_attempt_carries_its_record_in_full() -> None:
         "limit": 100,
         "ef_search": 100,
         "branches": [
-            {"branch": {"neighbourhood": "Hackney"}, "rows": 30, "latency_ms": 41.0},
-            {"branch": {"neighbourhood": "Islington"}, "rows": 17, "latency_ms": 12.0},
+            {
+                "branch": {"neighbourhood": "Hackney"},
+                "rows": 30,
+                "latency_ms": 41.0,
+                "from_index": True,
+            },
+            {
+                "branch": {"neighbourhood": "Islington"},
+                "rows": 17,
+                "latency_ms": 12.0,
+                "from_index": True,
+            },
         ],
-        "requested_branches": 2,
-        "fanout_capped": False,
         "post_filter_columns": [],
         "null_excluding_columns": ["price_gbp"],
         "index_rows": 47,
         "exact": False,
         "rows": 3,
-        "cold": False,
         "embed_ms": 8.0,
         "latency_ms": 62.0,
     }
@@ -1690,7 +1733,6 @@ def documented_run() -> RunResult:
         branches=(),
         limit=5,
         rows=5,
-        cold=True,
         latency_ms=335.0,
         null_excluding_columns=("price_gbp", "rating"),
     )

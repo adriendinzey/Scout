@@ -3,7 +3,10 @@ services:
     build:
       context: ./docker
       dockerfile: Dockerfile
-    image: scout-postgres:17-brindle
+    # Named after Brindle's version, so that a machine with an older image builds this one
+    # rather than running new code on it. A database loaded under the older one has to be
+    # moved across first: docs/DEVELOPMENT.md § 4.
+    image: scout-postgres:17-brindle-0.5.0
     environment:
       POSTGRES_USER: scout
       POSTGRES_PASSWORD: scout
@@ -16,17 +19,13 @@ services:
       - pgdata:/var/lib/postgresql/data
     command:
       - postgres
-      # An index build rewrites the whole Brindle blob and pgvector's HNSW build
-      # is memory-hungry; both are one-shot loads, so give them room.
+      # Both vector indexes are built in memory, once for each load, so give them room.
       - -c
       - maintenance_work_mem=2GB
       - -c
       - shared_buffers=1GB
       - -c
       - work_mem=64MB
-      # Every backend that searches decodes its own copy of the Brindle index,
-      # 198 MiB for London. Keep the connection pool small; see
-      # docs/DEVELOPMENT.md § 5.
       - -c
       - max_connections=50
     # Every worktree runs its own database on one shared machine, so cap each one.

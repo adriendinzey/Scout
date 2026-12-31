@@ -62,7 +62,7 @@ from scout.graph.evidence import rank_candidates
 from scout.graph.limits import ANSWER_READS_S, answer_call_s
 from scout.graph.parse import Grounding, ParseResult, ground
 from scout.graph.state import RunStopReason, Services, gather_candidates
-from scout.graph.trace import SCHEMA_VERSION, render_answer
+from scout.graph.trace import render_answer
 from scout.llm.anthropic_backend import DEFAULT_TIMEOUT_S, AnthropicBackend, to_create_params
 from scout.llm.backend import (
     LlmApiError,
@@ -78,6 +78,10 @@ from scout.retrieval.search import RetrievalError
 from scout.retrieval.vocabulary import NamedFilters, resolve_names
 
 ROOT = Path(__file__).resolve().parents[1]
+
+#: The versions of `scout ask --json` whose searches can be run again. What the second
+#: changed is what a run says of how each search went, which nothing here reads.
+SEARCHABLE = (1, 2)
 
 #: How many bytes of a request make a token. English is about four and Chinese about two,
 #: and the names and brackets of JSON fewer, so the first is a fair guess and the second a
@@ -132,10 +136,11 @@ def from_saved_run(path: Path, grounding: Grounding) -> Ask:
         run = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise CheckError(f"could not read the run at {path}: {exc}") from exc
-    if run.get("schema_version") != SCHEMA_VERSION or run.get("redacted"):
+    if run.get("schema_version") not in SEARCHABLE or run.get("redacted"):
         raise CheckError(
             f"{path} is not a run this can search again: it has to be the whole of what "
-            f"`scout ask --json` prints at schema version {SCHEMA_VERSION}, without --redact"
+            f"`scout ask --json` prints, without --redact, at schema version "
+            f"{' or '.join(map(str, SEARCHABLE))}"
         )
 
     def filters_of(saved: dict[str, Any], stay_nights: int | None = None) -> Filters:
