@@ -89,7 +89,7 @@ seconds, and the index build after it a few minutes. **Nothing is embedded again
 uses the database first.
 
 ```bash
-docker compose stop db                                   # then keep a copy to go back to
+docker compose stop -t 120 db                            # time to close its files; then a copy to go back to
 docker volume create scout_pgdata_before
 docker run --rm --memory 1g -v scout_pgdata:/from:ro -v scout_pgdata_before:/to alpine cp -a /from/. /to/
 
