@@ -57,9 +57,9 @@ Notable changes to Scout. Format loosely follows
   searches it served. It also measures what ordinary indexes on the filter columns do, in a
   transaction it rolls back. It calls no model, and stops when other work is running. It
   measures Brindle 0.0.1 with pgvector 0.8.0, and 0.5.0 with 1.0.0, by the same rules. What else
-  differs between the two runs is in `docs/EVALUATION.md` § 3. The first
-  run, on the older pair, is in `docs/RETRIEVAL_RESULTS.md`: against pgvector's iterative scan,
-  Brindle is a trade-off.
+  differs between the two runs is in `docs/EVALUATION.md` § 3. `docs/RETRIEVAL_RESULTS.md`
+  has both. **On the newer pair, pgvector's iterative scan wins:** what they find is too close to call,
+  and Brindle is slower. On the older one it was a trade-off.
   `docs/EVALUATION.md` § 3 lists each choice that could tilt the result, and which way.
 - Project skeleton: `uv` project targeting Python 3.12, ruff, mypy (strict on
   `src/`), and pytest with unit/integration separation.
@@ -413,7 +413,7 @@ Notable changes to Scout. Format loosely follows
 
 - **Brindle 0.5.0 and pgvector 1.0.0,** in place of 0.0.1 and 0.8.0. Both moved together, so that
   neither is compared with an old version of the other. No figure measured before this describes
-  them, and the comparison on them has not been run yet.
+  them.
   - The image installs Brindle's published package, refused unless its checksum is the one in the
     Dockerfile, instead of compiling it. A first build takes about a minute instead of six. **It
     is for x86-64 processors only,** as the package is.

@@ -713,9 +713,9 @@ deduplicated by listing id. Fan-out is capped (default 4). Past the cap, one sta
 whole list, as `= ANY`, and the index tests it as it walks.
 
 Brindle has taken lists since 0.4.0, so one statement would do below the cap as well. The fan-out
-is from before that. It stays until the comparison of search methods has run on this version,
+is from before that. It stayed until the comparison of search methods had run on this version,
 because its rules, written before the first run, say that Scout sends a statement for each area
-([EVALUATION.md](EVALUATION.md#retrieval)).
+([EVALUATION.md](EVALUATION.md#retrieval)). It can go now, and has not yet.
 
 ### The one filter that is not in the index
 
@@ -795,7 +795,8 @@ itself. Its walk through the graph has a fixed budget, set by `ef_search`, and w
 handful of listings match, it often ends before it has reached them. On London, with
 Brindle 0.0.1, a filter that 8 listings match found 4 of them on average. On its first real
 run the agent was told that nothing matched, and repeated it to the guest, when one listing
-did. Brindle 0.5.0 looks further, and on made-up listings it still misses some.
+did. Brindle 0.5.0 still misses some: on ten London searches that fewer
+than ten listings match, it found 71% of them.
 
 So when fewer than the limit came back, the search reads every row as
 well, by the same statement as `search_exact`. That is the classic pre-filter, which is right
@@ -1192,7 +1193,8 @@ doing a little else:
 | `listings_embedding_hnsw` (pgvector 1.0.0) | 1 | 33 s | 180.9 MiB |
 
 Brindle stores the 29 attribute columns too, and comes out a tenth larger. The same rows took
-Brindle 0.0.1 295 s and pgvector 0.8.0 34 s. London's own build on these versions is not recorded yet.
+Brindle 0.0.1 295 s and pgvector 0.8.0 34 s. On the London listings, Brindle took 92 s for 199.9 MiB
+and pgvector 42 s for 180.8 MiB.
 
 **Writing to an indexed table is slow.** Each row is linked into both graphs as it is written. Drop
 the indexes before running `scout data load` or `scout data embed` over all the listings, and run

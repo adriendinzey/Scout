@@ -179,8 +179,8 @@ rather than percentages.
 ### Retrieval
 
 `scout eval retrieval` runs the same searches several ways and compares what each finds and
-what it costs. **The first result is in [RETRIEVAL_RESULTS.md](RETRIEVAL_RESULTS.md): with Brindle 0.0.1 and
-pgvector 0.8.0, which Scout pinned then, Brindle against pgvector's iterative scan is a trade-off.**
+what it costs. **The results are in [RETRIEVAL_RESULTS.md](RETRIEVAL_RESULTS.md): with Brindle 0.5.0 and
+pgvector 1.0.0, pgvector's iterative scan wins. With 0.0.1 and 0.8.0 it was a trade-off.**
 
 It takes the 71 queries that match anything, with their **expected filters** and reference
 phrases, so every method searches the same rows for the same vector under the same
@@ -191,7 +191,7 @@ conditions, and no model is called. Each is asked for its ten nearest listings. 
 September 2026) and pgvector 0.8.0 (30 October 2024). Scout has since moved to Brindle 0.5.0 (28 December
 2026) and pgvector 1.0.0 (8 December), which is faster on some processors when built to run on any. A new
 version of one against an old version of the other would be unfair, so they moved together, and the second
-run is on that pair. It has not been made yet. The page gives each version's commit and date.
+run, on 31 December 2026, is on that pair. The page gives each version's commit and date.
 
 **Decided before any run on the London listings, on 30 December 2026:**
 
@@ -259,7 +259,7 @@ down with whom it could favour:
 |---|---|
 | **In the first group Postgres is steered to the vector index.** | Left alone, it may answer a search that few listings pass by reading the table, which finds everything. To count that as an index at work would flatter the index, and to leave those searches out would hide where the methods differ most. Steering makes an index look worse than it is in use, and that falls on the one Postgres would choose less often. So the page says how many searches Postgres answers from each index when left alone, and the third group lets it choose. **Being chosen more often is not a merit:** before 0.4.0 Brindle prices a search without looking at `ef_search` or at how few listings match, so Postgres takes it nearly every time. A search it will not answer from an index even when steered is left out of every row, because rows over different searches do not compare, and the page counts those too |
 | **The third group has ordinary indexes on the filters.** | That is pgvector's own first advice for a filtered search. It favours pgvector over a database set up as Scout's is, at the price of 29 more indexes. They cover the columns Brindle's index does, so nobody picked them to suit the queries |
-| **"Either of two areas" is one statement for pgvector and one for each area for Brindle,** up to four. | It is how Scout runs Brindle. Version 0.0.1 cannot test a list in its index, and past four areas its list was tested afterwards. 0.5.0 can, and there one statement might do better. Scout goes on sending one for each until the second run is made, so that both runs treat it alike. pgvector tests a list as easily as one value, and somebody using it would write one statement. It favours Brindle on what is found, since it gets up to four times the search effort, and pgvector on time, since Brindle's counts every statement. Those queries have a column of their own |
+| **"Either of two areas" is one statement for pgvector and one for each area for Brindle,** up to four. | It is how Scout runs Brindle. Version 0.0.1 cannot test a list in its index, and past four areas its list was tested afterwards. 0.5.0 can, and there one statement might do better. Scout went on sending one for each until the second run was made, so that both runs treat it alike. pgvector tests a list as easily as one value, and somebody using it would write one statement. It favours Brindle on what is found, since it gets up to four times the search effort, and pgvector on time, since Brindle's counts every statement. Those queries have a column of their own |
 | **Both indexes at the same `ef_search`.** | It does not mean the same amount of work for both. That is why the page has the whole range, where recall can be read against time |
 | **Two distances within 0.000001 count as the same.** | The extensions round differently, and the truth is computed with Brindle's arithmetic. Without this, a tie for tenth place could go Brindle's way |
 | **PostgreSQL's just-in-time compilation is off for every method.** | PostgreSQL turns it on for plans it thinks expensive, and an index it was steered to looks expensive. It would add time to pgvector's side only, for plans PostgreSQL would not have chosen. Scout's own searches leave it on |

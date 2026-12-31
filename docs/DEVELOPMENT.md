@@ -137,8 +137,8 @@ stays within that, and Brindle's does not read it. Past the container's limit th
 server process, and PostgreSQL then restarts every connection.
 
 **What a search costs** is measured by `scout eval retrieval`, which times every method warm and on a
-new connection, and weighs the connections. [Its first run](RETRIEVAL_RESULTS.md) was on Brindle
-0.0.1 and pgvector 0.8.0. The second will say what these versions cost on London.
+new connection, and weighs the connections. [On the London listings](RETRIEVAL_RESULTS.md)
+a search with these versions takes Brindle 14 ms at the median once a connection is warm, and 22 ms on a new one.
 
 **Expect a filtered search to be slower than it was on a used connection.** On 92,633 made-up listings, 0.5.0 found
 as much as 0.0.1 or more for each of ten filters. Where most listings match it took 1.1 to 1.2 times as long, for
