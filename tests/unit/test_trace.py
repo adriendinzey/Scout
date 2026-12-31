@@ -704,6 +704,7 @@ def test_a_search_the_index_did_not_answer_says_so(rows: int, says: str) -> None
 
 def test_every_way_a_result_is_weaker_than_it_looks_is_stated() -> None:
     weakened = attempt(
+        filters=FILTERS.model_copy(update={"amenities": ("Sauna",)}),
         branches=(BranchRun(MappingProxyType({}), 5, 22.0, from_index=True),),
         post_filter_columns=("amenities", "maximum_nights"),
         null_excluding_columns=("bedrooms", "price_gbp"),

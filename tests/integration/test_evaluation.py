@@ -365,14 +365,16 @@ def test_exact_search_uses_no_index_and_would_without_the_guard(
     """The plan it runs, and the plan the same statement gets otherwise.
 
     The second half is what keeps the first honest: on a table where the
-    planner preferred a scan anyway, the guard could be deleted unnoticed.
+    planner could not use an index anyway, the guard could be deleted unnoticed.
     """
     retriever.search_exact(Filters(max_price=150), QUERY_TEXT, limit=10)
     ((query, plan),) = executed
     assert _indexes(plan) == []
     assert "Seq Scan" in {node["Node Type"] for node in plan_nodes(plan)}
 
-    unguarded = corpus.execute(EXPLAIN.format(query.statement), query.params).fetchone()
+    with corpus.transaction():
+        corpus.execute("SET LOCAL enable_seqscan = off")
+        unguarded = corpus.execute(EXPLAIN.format(query.statement), query.params).fetchone()
     assert unguarded is not None
     assert _indexes(unguarded[0][0]["Plan"]) != []
 
@@ -418,12 +420,13 @@ def test_exact_search_is_exact_whatever_the_connection_switched_off(
 
 
 def test_the_next_ordinary_search_uses_the_index_again(
-    retriever: Retriever, executed: list[tuple[RetrievalQuery, Any]]
+    corpus: Connection, settings: Settings, executed: list[tuple[RetrievalQuery, Any]]
 ) -> None:
     """They share a pooled connection. A switch left behind would make every later
     search exact, and recall would compare exact search with itself."""
-    retriever.search_exact(Filters(), QUERY_TEXT, limit=10)
-    retriever.search(Filters(), QUERY_TEXT, limit=10)
+    with _retriever_with(settings, "enable_seqscan=off", "enable_sort=off") as retriever:
+        retriever.search_exact(Filters(), QUERY_TEXT, limit=10)
+        retriever.search(Filters(), QUERY_TEXT, limit=10)
     (_, exact), (_, ordinary) = executed
     assert _indexes(exact) == []
     assert _indexes(ordinary) == ["listings_embedding_brindle"]

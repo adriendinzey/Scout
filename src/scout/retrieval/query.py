@@ -8,12 +8,10 @@ ranked scan already paid for.
 
 What follows from that, and from how much one scan can find:
 
-* **Disjunctions fan out.** "Hackney or Islington" becomes one query per
-  neighbourhood, merged by distance downstream. One query with `= ANY(...)` would
-  push down too, but at the same `ef_search` several scans find more than one.
-* **Fan-out is capped.** The cross-product grows multiplicatively -- three
-  neighbourhoods by two room types is already six queries -- so past the cap a
-  single query expresses the disjunction as `= ANY(...)`.
+* **Disjunctions fan out, up to a cap.** "Hackney or Islington" becomes one query
+  per neighbourhood, merged by distance downstream. The cross-product grows
+  multiplicatively -- three neighbourhoods by two room types is already six -- so
+  past the cap one query carries the disjunction whole, as `= ANY(...)`.
 * **Some conditions can only ever be post-filters.** An amenity with no indexed
   boolean column is an array containment test, and the longest stay a listing
   takes is not in the index. A plan records them, because they weaken recall.
@@ -268,6 +266,9 @@ def _between(column: str, low: float, high: float) -> Condition:
     )
 
 
+# TODO: send every disjunction this way and drop the fan-out. Brindle takes a list into the
+# index now, which it did not when this was written. It waits for the second run of
+# `scout eval retrieval`, whose rules say that Scout sends a statement for each area.
 def _any_of(column: str, values: Sequence[int]) -> Condition:
     """`= ANY(...)`, the single-query form of a disjunction."""
     return Condition(

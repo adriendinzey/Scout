@@ -1,18 +1,18 @@
 # Scout — Getting started
 
 Every step, with what it does. The short version is in the [README](../README.md), with
-what you need first. Before step 5, set `SCOUT_SNAPSHOT_DATE` in `.env`. Before step 12,
+what you need first. Before step 5, set `SCOUT_SNAPSHOT_DATE` in `.env`. Before step 11,
 set `ANTHROPIC_API_KEY`.
 
 These steps work today:
 
 ```bash
-# 1. Database: Postgres 17 with Brindle (pinned) and pgvector in one image.
-#    The first build compiles Brindle from source and takes a few minutes.
+# 1. Database: Postgres 17 with Brindle and pgvector, both pinned, in one image.
+#    The first time, it is built in about a minute. For x86-64 processors only.
 docker compose up -d --wait
 
-# 2. Python environment. The extras pull in torch, which embedding (step 8), the
-#    measurement (step 10) and `scout ask` need. A plain `uv sync` does for the rest.
+# 2. Python environment. The extras pull in torch, which embedding (step 8) and
+#    `scout ask` need. A plain `uv sync` does for the rest.
 uv sync --all-extras
 cp .env.example .env      # This ships SCOUT_LLM_BACKEND=fake and an empty key,
                           # so a fresh copy cannot spend money.
@@ -41,22 +41,18 @@ uv run scout data show-doc 1
 #    8 CPU cores; interrupt it and run it again to resume.
 uv run scout data embed
 
-# 9. Build the Brindle index and the pgvector baseline. About 6 minutes:
-#    Brindle's build is single-threaded. It refuses to start while any listing
-#    lacks an embedding.
+# 9. Build the Brindle index and the pgvector baseline, each on one core. A few
+#    minutes. It refuses to start while any listing lacks an embedding.
 uv run scout data index
 
-# 10. Optional: measure what the index costs to search. Needs an idle machine.
-uv run python scripts/measure_index.py
-
-# 11. Run the tests. The integration tests need the database from step 1.
+# 10. Run the tests. The integration tests need the database from step 1.
 uv run pytest
 ```
 
 Then search. `scout ask` needs the `embed` extra and the real model, so it refuses to run on the default fake backend. **Every query is paid for.** In agent mode it makes one call to Claude to parse the request (two if the first answer fails validation) up to 11 more as the agent searches, and one to write the answer. After parsing, no further call is made once it has cost $0.10. In fixed mode it makes only the first and the last:
 
 ```bash
-# 12. Parse the query, let the agent search, and print an answer, every step and the
+# 11. Parse the query, let the agent search, and print an answer, every step and the
 # listings found.
 SCOUT_LLM_BACKEND=anthropic uv run scout ask "quiet place near the water for two, under £200, good for working remotely"
 

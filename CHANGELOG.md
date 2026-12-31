@@ -56,22 +56,20 @@ Notable changes to Scout. Format loosely follows
   method is called better only when that leaves out zero. An index is credited only with
   searches it served. It also measures what ordinary indexes on the filter columns do, in a
   transaction it rolls back. It calls no model, and stops when other work is running. The same
-  code measures the versions Scout pins and Brindle 0.5.0 with pgvector 1.0.0. The first
-  run is in `docs/RETRIEVAL_RESULTS.md`: against pgvector's iterative scan, Brindle is a trade-off.
+  code measures Brindle 0.0.1 with pgvector 0.8.0, and 0.5.0 with 1.0.0. The first
+  run, on the older pair, is in `docs/RETRIEVAL_RESULTS.md`: against pgvector's iterative scan,
+  Brindle is a trade-off.
   `docs/EVALUATION.md` § 3 lists each choice that could tilt the result, and which way.
 - Project skeleton: `uv` project targeting Python 3.12, ruff, mypy (strict on
   `src/`), and pytest with unit/integration separation.
-- Docker Compose PostgreSQL 17 image carrying **Brindle** (pinned to
-  `025b1315`) and **pgvector 0.8.0** in one database, so retrieval baselines
-  compare identical rows. The container records its Brindle commit at
+- Docker Compose PostgreSQL 17 image carrying **Brindle** and **pgvector**, both
+  pinned, in one database, so retrieval baselines compare identical rows. The container records its Brindle commit at
   `/etc/brindle-commit.txt`.
 - GitHub Actions CI: lint + types, unit tests, and an integration job that builds
   the database image and runs the database-backed tests.
 - Typed settings object covering the LLM backend, database, embeddings,
   retrieval, and the agent loop. Defaults to the **fake** LLM backend so an
-  unconfigured checkout cannot spend money, and rejects a candidate pool larger
-  than `ef_search` at startup rather than letting a ranked scan silently
-  under-return.
+  unconfigured checkout cannot spend money.
 - Cost accounting with published per-model rates, prompt-cache and Batch-API
   discounts, so every run can report dollars alongside tokens.
 - `scout doctor`, which verifies the database and both extensions.
@@ -247,9 +245,7 @@ Notable changes to Scout. Format loosely follows
   using, and the two are swapped in together under a bounded lock, each with its
   record in the new `index_builds` table (`migrations/0004`). The command then
   explains a filtered query on the real table and exits non-zero unless the
-  Brindle scan node carries the filter as `Index Cond`. On the London snapshot,
-  over six builds, Brindle took 5m25s–5m59s at 183.7 MiB and pgvector 41s–46s
-  at 180.8 MiB, on 8 CPU cores.
+  Brindle scan node carries the filter as `Index Cond`.
 - `SCOUT_EF_SEARCH` is capped at 1000, the most `hnsw.ef_search` accepts, since
   the pgvector baseline is queried at the same value as Brindle.
 - The search path both modes run on. A search
@@ -261,27 +257,16 @@ Notable changes to Scout. Format loosely follows
   columns filtered after the scan, and the columns whose NULLs were excluded.
   `brindle.ef_search` is set inside each search's own transaction, so it can
   neither leak to the next user of a pooled connection nor be capped by a lower
-  value one left behind, and a limit above it is refused rather than silently
-  cut short. The pool opens with one connection and grows only under real
-  concurrency, because each connection decodes its own copy of the index and
-  the pool hands connections out in rotation. A database error raises with the
+  value one left behind. The pool opens with one connection and grows only under real
+  concurrency. A database error raises with the
   attempt's context and discards any branch that had already succeeded; it is
   never an empty result. No single statement may run longer than the query's
   whole wall-clock budget, a backstop against a hung branch. A search refuses a
-  table without the Brindle index, where it would silently be an exact scan,
-  and checks again at the start of every attempt, under a lock taken first, so
+  table without the Brindle index, and checks again at the start of every attempt, under a lock taken first, so
   a reload that drops the index under a running process cannot slip between
   the check and the search. Custom plans are forced for the attempt, so the
-  plan the tests check is the plan that runs however often a query shape
-  repeats. Each attempt records whether it ran `cold`, the first search on its
-  connection against the current index, so cold and warm latency can be
-  reported apart; float4 values come back as they were written (4.7, not
-  4.69999981). On the London index every filter the plan pushes down showed
-  as `Index Cond`, generic plans included; over three runs the first search
-  took 227, 249 and 284 ms in the database and its warm repeat 7 ms; and a
-  disjunction past the fan-out cap, which is filtered after the scan by
-  design, returned 11 of the 100 rows asked for while 5,276 listings match. (A search
-  that comes back short has since been made to check every listing: see Fixed.)
+  plan that is read is the plan that runs however often a query shape
+  repeats. float4 values come back as they were written (4.7, not 4.69999981).
 - `scout ask`, over an explicit LangGraph `StateGraph` with no prebuilt agent
   helper, which a unit test enforces. It first parsed a request and searched once;
   the two modes described below replaced that.
@@ -412,16 +397,6 @@ Notable changes to Scout. Format loosely follows
 - `scout graph --mermaid`, which prints either mode's diagram from the compiled
   graph. `docs/ARCHITECTURE.md` carries both, and a test fails when they go stale.
 
-- `scripts/measure_index.py`, which measures what the Brindle index costs to search
-  on the real data: cold and warm latency reported apart, the private memory each
-  connection holds, and whether the decoded index fits `brindle.cache_max_mb`. Every
-  sample records the index pages it read, so a search that decoded the index cannot
-  be reported as warm, nor one that did not as cold. It only reads, refuses to record
-  timings while other work uses more than half a core, and writes the run with its
-  manifest to `eval/runs/`. On London, a first search takes 156 ms and later ones 4.3 ms
-  (medians), and each connection holds 198 MiB. The index counts as 204 MiB of
-  the 256 MiB cap, so it fits until about 116,000 listings.
-
 - **One order for everything a run found, and the reviews an answer may quote.**
   `rank_candidates` measures every listing against the request itself, whichever
   search found it: its distance to Parse's semantic query, and whether it
@@ -435,6 +410,28 @@ Notable changes to Scout. Format loosely follows
 
 ### Changed
 
+- **Brindle 0.5.0 and pgvector 1.0.0,** in place of 0.0.1 and 0.8.0. Both moved together, so that
+  neither is compared with an old version of the other. No figure measured before this describes
+  them, and the comparison on them has not been run yet.
+  - The image installs Brindle's published package, refused unless its checksum is the one in the
+    Dockerfile, instead of compiling it. A first build takes about a minute instead of six. **It
+    is for x86-64 processors only,** as the package is.
+  - **A database loaded before this has to be moved across,** which `scout doctor`, `scout data index`
+    and `scout ask` now say. `scripts/upgrade_extensions.sql` does it in one transaction, without
+    embedding anything again (`docs/DEVELOPMENT.md` § 4).
+  - **A search says what answered it.** The new Brindle lets PostgreSQL read every listing where that is
+    quicker, or where the index would return too few. The plan is read before each statement runs, and
+    the trace and `--json` say whether the index was used. An exact scan is never credited to it.
+  - Nothing is decoded for each connection any more, so a connection holds a few megabytes and its
+    first search is hardly slower. The advice to keep the connection pool small is gone, and so are
+    `scripts/measure_index.py`, which measured the decoded copy, and the `cold` mark on a search.
+    `scout eval retrieval` measures the rest of what the script did.
+  - A list of areas or kinds past the fan-out cap is tested inside the index, where it used to be
+    tested on what the scan returned.
+  - Asking for more listings than `ef_search` is answered in full, by reading every one, where it used
+    to be refused. `SCOUT_CANDIDATE_POOL` may be larger than `SCOUT_EF_SEARCH`.
+  - `--json` is at `schema_version` 2. In `attempts`, `cold`, `requested_branches` and `fanout_capped` are
+    gone, each branch has `from_index`, and `index_rows` is `null` when the index answered nothing.
 - The README is short, and its details moved into `docs/STATUS.md` (what is built, and
   the test or run behind it), `docs/FIRST_RUNS.md`, `docs/COSTS.md` and
   `docs/GETTING_STARTED.md`.
@@ -499,12 +496,6 @@ Notable changes to Scout. Format loosely follows
     ceiling reads. All rates were checked against the published prices on
     2026-12-01.
 
-- The documented memory per connection was too low: 1.9 KB per listing and 172 MB
-  for London, against 2,201 bytes and 198 MiB measured. The estimate left out the
-  filter columns, which Brindle decodes with every listing at 16 bytes each.
-  `SCOUT_DB_POOL_SIZE` stays at 4, now with the arithmetic for a 4 GB database
-  container behind it (`docs/DEVELOPMENT.md` § 5).
-
 ### Fixed
 
 - **A guest could be offered a place that does not take a stay that long.** Scout read the
@@ -532,9 +523,8 @@ Notable changes to Scout. Format loosely follows
   match, the index's walk often ends before it has reached them: on London it
   returned 4 of 8 on average for one filter set, and usually none of 1 for another. When the index
   returns fewer than the limit, a search now reads every row, so a short result is
-  every listing that matches. On London that took about 50 ms when few listings
-  matched and about 140 when 16,660 did, and a search whose index fills the limit
-  never pays it. `index_rows` and `exact` on each attempt keep the index's own
+  every listing that matches. A search whose index fills the limit
+  never pays for it. `index_rows` and `exact` on each attempt keep the index's own
   answer apart, and `SCOUT_EXACT_WHEN_SHORT=false` turns the check off to measure it.
 - Parse turned a purpose into a required amenity ("a first trip with a newborn" into
   a crib) and reported a quality as something Scout cannot search for ("near the

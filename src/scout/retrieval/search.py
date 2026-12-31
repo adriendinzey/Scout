@@ -49,7 +49,7 @@ from psycopg.rows import DictRow, dict_row
 from scout.config import Settings
 from scout.data.document import plain_text
 from scout.data.embed import Encoder, check_vectors
-from scout.data.index import BRINDLE_INDEX, PlanNode, plan_nodes
+from scout.data.index import BRINDLE_INDEX, PlanNode, plan_nodes, stale_extensions
 from scout.retrieval.filters import Filters
 from scout.retrieval.pool import Connection, Pool
 from scout.retrieval.query import (
@@ -178,8 +178,8 @@ class Attempt:
         """The `post_filter_columns` that make this result weaker than it looks.
 
         None in an exact one. And not the longest stay in a search that filled its limit. On
-        92,633 made-up listings a stay of up to 90 nights cost 0.7 points of recall at most. A
-        longer one costs more, and how much was not measured (`docs/ARCHITECTURE.md` § 4).
+        made-up listings a stay of 90 nights cost under a point of recall on one set and 4 to 5
+        on another, and a longer one costs more (`docs/ARCHITECTURE.md` § 4).
         """
         if self.exact:
             return ()
@@ -529,22 +529,25 @@ class Retriever:
 
         Raises:
             RetrievalError: if the Brindle index is missing or invalid, the
-                database has not been migrated to the longest stay, or the
-                lookups cannot be read.
+                database was set up under another version of an extension or has
+                not been migrated to the longest stay, or the lookups cannot be read.
         """
         try:
             with pool.connection() as conn:
                 _require_brindle_index(
                     conn.execute(_BRINDLE_INDEX_STATE, (BRINDLE_INDEX,)).fetchone()
                 )
-                # Now, rather than at the first search with a length of stay, which comes
-                # after Parse has been paid for.
+                # Now, rather than at the first search, which comes after Parse has been
+                # paid for.
+                stale = stale_extensions(conn)
                 migrated = conn.execute(_HAS_COLUMN, (LONGEST_STAY,)).fetchone() is not None
                 lookups = _load_lookups(conn)
         except psycopg.Error as exc:
             raise RetrievalError(
                 f"could not read what a search needs from the database: {exc}"
             ) from exc
+        if stale is not None:
+            raise RetrievalError(stale)
         if not migrated:
             raise RetrievalError(f"listings has no {LONGEST_STAY} column; run `scout data migrate`")
         return cls(pool, encoder, settings=settings, lookups=lookups)

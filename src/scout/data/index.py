@@ -622,6 +622,23 @@ def preflight(conn: Connection, schema: str, *, dims: int) -> Preflight:
     )
 
 
+def stale_extensions(conn: Connection) -> str | None:
+    """What to do about a database set up under other versions than its server now has.
+
+    ``None`` when there is nothing to do. The library changes with the image, and the
+    database keeps what the old one created until it is moved across. Until then Brindle's
+    old index cannot be read, and a new one would be recorded under the old version.
+    """
+    row = conn.execute(
+        "SELECT string_agg(name || ' ' || installed_version || ' (the server has ' "
+        "|| default_version || ')', ' and ' ORDER BY name) FROM pg_available_extensions "
+        "WHERE name IN ('brindle', 'vector') AND installed_version <> default_version"
+    ).fetchone()
+    if row is None or row[0] is None:
+        return None
+    return f"this database was set up with {row[0]}. Move it across: docs/DEVELOPMENT.md § 4"
+
+
 def _extension_version(conn: Connection, extension: str) -> str:
     row = conn.execute(
         "SELECT extversion FROM pg_extension WHERE extname = %s", (extension,)
@@ -953,6 +970,9 @@ def build_indexes(
         # the Brindle build would cost minutes to say so.
         _extension_version(conn, "brindle")
         _extension_version(conn, "vector")
+        stale = stale_extensions(conn)
+        if stale is not None:
+            raise IndexBuildError(stale)
         lock_key = _RUN_LOCK_PREFIX + schema
         _take_run_lock(conn, lock_key)
         try:

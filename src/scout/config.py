@@ -51,7 +51,7 @@ class Settings(BaseSettings):
 
     # --- Database ----------------------------------------------------------
     database_url: str = "postgresql://scout:scout@localhost:5433/scout"
-    # The most searches at once. Each runs on one core. See docs/DEVELOPMENT.md § 5.
+    # The most searches at once. See docs/DEVELOPMENT.md § 5.
     db_pool_size: int = Field(default=4, ge=1, le=32)
 
     # --- Embeddings --------------------------------------------------------

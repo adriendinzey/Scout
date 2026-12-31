@@ -356,9 +356,8 @@ class ScoutState(TypedDict, total=False):
 class Services:
     """What every run in a process shares: built once, used by every query.
 
-    The retriever holds a connection pool whose connections each decode the
-    index once, and the encoder takes seconds to load, so neither may be built
-    per query. ``retriever`` is what the tools run on, in both modes; the real
+    The retriever holds a connection pool, and the encoder takes seconds to load, so
+    neither may be built per query. ``retriever`` is what the tools run on, in both modes; the real
     one is :class:`scout.retrieval.search.Retriever`.
 
     ``settings`` decide how a query runs, its mode included. To run the same

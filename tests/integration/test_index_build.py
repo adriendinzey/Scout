@@ -9,13 +9,16 @@ quietly scanning exactly, and that every refusal fires before any DDL.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 
 import psycopg
 import pytest
 from psycopg import sql
 from psycopg.rows import TupleRow
+from typer.testing import CliRunner
 
+from scout import cli
 from scout.config import get_settings
 from scout.data import index as index_module
 from scout.data.amenities import indexed_amenity_columns
@@ -32,6 +35,7 @@ from scout.data.index import (
     pgvector_embedding,
     plan_key_columns,
     render_plan,
+    stale_extensions,
 )
 from scout.data.migrate import apply_migrations
 
@@ -93,10 +97,8 @@ def listings(conn: Connection) -> Connection:
     # A spelling with no column, which the build must not try to index.
     conn.execute("INSERT INTO amenities (name) VALUES ('Wifi')")
 
-    # One statement, so the fixture can be big enough for the planner to prefer
-    # the index on its own: on a few hundred rows a sequential scan and a sort
-    # really are cheaper, and forcing the index would test a plan Scout never
-    # gets. Every 9th rating is NULL and every 5th listing allows pets.
+    # Few enough that Postgres would rather read them than search an index, which must not
+    # fail the build. Every 9th rating is NULL and every 5th listing allows pets.
     conn.execute(
         """
         INSERT INTO listings (
@@ -381,6 +383,52 @@ def test_an_ef_search_pgvector_refuses_is_refused_before_building(listings: Conn
     with pytest.raises(IndexBuildError, match=r"outside 1\.\.1000"):
         build_indexes(listings, dims=DIMS, ef_search=1_500)
     assert not {BRINDLE_INDEX, PGVECTOR_INDEX} & _index_names(listings)
+
+
+def test_a_database_set_up_under_another_version_is_refused_before_building(
+    listings: Connection,
+) -> None:
+    """As one loaded under an older image is. Its library changed and its catalog did not."""
+    assert stale_extensions(listings) is None
+    # Found before the real one, because `pg_catalog` comes later on the path.
+    listings.execute(
+        "CREATE TEMP TABLE pg_available_extensions AS SELECT * FROM (VALUES "
+        "('brindle', '0.5.0', '0.0.1'), ('vector', '1.0.0', '1.0.0'), ('other', '2', '1')) "
+        "AS e (name, default_version, installed_version)"
+    )
+    try:
+        listings.execute(
+            sql.SQL("SET search_path TO pg_temp, pg_catalog, {}, public").format(
+                sql.Identifier(TEST_SCHEMA)
+            )
+        )
+        with pytest.raises(IndexBuildError, match="Move it across") as refused:
+            build_indexes(listings, dims=DIMS, ef_search=EF_SEARCH)
+    finally:
+        _use_test_schema(listings)
+        listings.execute("DROP TABLE pg_temp.pg_available_extensions")
+    assert "set up with brindle 0.0.1 (the server has 0.5.0). " in str(refused.value)
+    assert BRINDLE_INDEX not in _index_names(listings)
+
+
+@pytest.mark.parametrize("stale", [None, "this database was set up with brindle 0.0.1"])
+def test_doctor_names_both_versions_and_fails_on_an_out_of_date_database(
+    monkeypatch: pytest.MonkeyPatch, listings: Connection, stale: str | None
+) -> None:
+    monkeypatch.setattr(cli, "stale_extensions", lambda conn: stale)
+    result = CliRunner().invoke(cli.app, ["doctor"])
+
+    versions = dict(
+        listings.execute(
+            "SELECT extname, extversion FROM pg_extension WHERE extname IN ('brindle', 'vector')"
+        ).fetchall()
+    )
+    for extension, version in versions.items():
+        assert re.search(rf"^  {extension} +: {re.escape(version)}$", result.stdout, re.MULTILINE)
+    assert len(versions) == 2
+    assert (result.exit_code, "set up with" in result.stderr) == (
+        (1, True) if stale else (0, False)
+    )
 
 
 def test_a_second_concurrent_run_is_refused(listings: Connection) -> None:

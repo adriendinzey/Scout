@@ -85,9 +85,7 @@ def fixture_table(conn: psycopg.Connection[tuple[object, ...]]) -> Iterator[str]
         """,
         (DIMS, ROWS),
     )
-    # All rows first, THEN the index: Brindle's interim storage rewrites the whole
-    # blob on every write, so row-by-row insertion into an indexed table is
-    # pathological.
+    # All rows first, THEN the index: writing into an indexed table is far slower.
     conn.execute("SET maintenance_work_mem = '512MB'")
     conn.execute(f"""
         CREATE INDEX {table}_brindle ON {table} USING brindle (
@@ -151,6 +149,8 @@ def test_predicate_is_pushed_into_the_index(
         ("neighbourhood_id = 5", "int equality"),
         ("price_usd BETWEEN 50 AND 150", "BETWEEN"),
         ("rating >= 4.0 AND price_usd < 300", "conjunction of two ranges"),
+        ("neighbourhood_id = ANY (ARRAY[3, 5, 8])", "a list"),
+        ("neighbourhood_id IN (3, 5) AND room_type_id IN (1, 2)", "two lists"),
     ],
 )
 def test_each_supported_predicate_shape_pushes_down(
@@ -159,7 +159,7 @@ def test_each_supported_predicate_shape_pushes_down(
     where: str,
     description: str,
 ) -> None:
-    """Brindle pushes down =, <, <=, >, >=, BETWEEN joined by AND."""
+    """Brindle pushes down =, <, <=, >, >=, BETWEEN and lists, joined by AND."""
     conn.execute("SET brindle.ef_search = 100")
     conn.execute("SET enable_seqscan = off")
     plan = _plan(
@@ -171,6 +171,7 @@ def test_each_supported_predicate_shape_pushes_down(
         """,
     )
     assert "Index Cond" in plan, f"{description} did not push down:\n{plan}"
+    assert "Filter" not in plan, f"part of {description} ran after the scan:\n{plan}"
 
 
 def test_returned_rows_actually_satisfy_the_predicate(
@@ -193,22 +194,26 @@ def test_returned_rows_actually_satisfy_the_predicate(
         assert wifi is True
 
 
-def test_a_ranked_scan_returns_at_most_ef_search_rows(
+def test_a_ranked_scan_returns_at_most_ef_search_rows_and_postgres_knows_it(
     conn: psycopg.Connection[tuple[object, ...]], fixture_table: str
 ) -> None:
-    """LIMIT above ef_search silently under-returns rather than erroring.
+    """LIMIT above ef_search comes back short from the index, without an error.
 
-    This is the trap scout.config guards against: ask for 100 candidates with
-    ef_search at 10 and you get 10, which the agent would misread as a
-    genuinely thin result and start relaxing filters to fix.
+    So Postgres reads the table instead, unless it is steered away from that. Scout asks for
+    what it wants and relies on it.
     """
-    conn.execute("SET brindle.ef_search = 10")
-    rows = conn.execute(f"""
+    query = f"""
         SELECT id FROM {fixture_table}
         ORDER BY embedding <=> (SELECT embedding FROM {fixture_table} WHERE id = 1)
         LIMIT 100
-    """).fetchall()
-    assert len(rows) <= 10, "ef_search did not bound the ranked scan as documented"
+    """
+    conn.execute("SET brindle.ef_search = 10")
+    conn.execute("SET enable_seqscan = off")
+    conn.execute("SET enable_sort = off")
+    assert len(conn.execute(query).fetchall()) <= 10, "ef_search did not bound the ranked scan"
+    conn.execute("RESET enable_seqscan")
+    conn.execute("RESET enable_sort")
+    assert len(conn.execute(query).fetchall()) == 100
     conn.execute("SET brindle.ef_search = 100")
 
 

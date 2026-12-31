@@ -60,8 +60,8 @@ LimitReached = Literal["tool_budget", "search_budget", "cost_ceiling", "timeout"
 
 
 #: The most that ranking what was found and reading its reviews may take together.
-#: Their medians were 15 and 11 ms. The margin is for a cold first search, seen at
-#: 0.46 s, and for clock jumps of 1.4 s seen under WSL, which cancel a statement early.
+#: Their medians were 15 and 11 ms. The margin is for a busy machine, and for clock jumps
+#: of 1.4 s seen under WSL, which cancel a statement early.
 ANSWER_READS_S: Final = 3.0
 
 #: Kept back from the answer's model call, for checking the reply and printing it.

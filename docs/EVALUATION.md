@@ -128,7 +128,7 @@ uses must exist, and a query meant to have few matches must have one to four.
 
 | Kind | Why it is in the set |
 |---|---|
-| Disjunctions ("Hackney or Islington") | Exercises the fan-out path Brindle cannot push down |
+| Disjunctions ("Hackney or Islington") | Runs a statement for each area and merges what they find |
 | Unsupported constraints ("free in June") | Must be reported, not silently dropped |
 | Contradictory requests ("cheap luxury penthouse under $40") | The loop should give up gracefully and say why |
 | Very few true matches | The case the loop exists for — does the agent notice, and what does it do about it? |
@@ -179,19 +179,19 @@ rather than percentages.
 ### Retrieval
 
 `scout eval retrieval` runs the same searches several ways and compares what each finds and
-what it costs. **The result is in [RETRIEVAL_RESULTS.md](RETRIEVAL_RESULTS.md): with the versions Scout pins, Brindle
-against pgvector's iterative scan is a trade-off.**
+what it costs. **The first result is in [RETRIEVAL_RESULTS.md](RETRIEVAL_RESULTS.md): with Brindle 0.0.1 and
+pgvector 0.8.0, which Scout pinned then, Brindle against pgvector's iterative scan is a trade-off.**
 
 It takes the 71 queries that match anything, with their **expected filters** and reference
 phrases, so every method searches the same rows for the same vector under the same
 conditions, and no model is called. Each is asked for its ten nearest listings. Seven of the
 71 have no filter, and only show how well each index ranks.
 
-**Both extensions are older versions than you would install today.** Scout pins Brindle `025b1315`
-(17 September 2026) and pgvector 0.8.0 (30 October 2024). Brindle 0.5.0 came out on 28 December
-2026, and pgvector 1.0.0, which is faster on some processors when built to run on any, on 8
-December. A new version of one against an old version of the other would be unfair, so the pairs
-are measured one after the other. The page gives each version's commit and date.
+**Two pairs of versions, one after the other.** The first run was on Brindle `025b1315` (0.0.1, 17
+September 2026) and pgvector 0.8.0 (30 October 2024). Scout has since moved to Brindle 0.5.0 (28 December
+2026) and pgvector 1.0.0 (8 December), which is faster on some processors when built to run on any. A new
+version of one against an old version of the other would be unfair, so they moved together, and the second
+run is on that pair. It has not been made yet. The page gives each version's commit and date.
 
 **Decided before any run on the London listings, on 30 December 2026:**
 
@@ -225,11 +225,11 @@ are measured one after the other. The page gives each version's commit and date.
   matches is scored on those. So a method that returns too few loses recall for it, and how
   often that happened is printed beside it.
 - **Time, p50 and p95, cold and warm apart,** from sending a statement to its last row, added up
-  where a method needs several. Cold is the first search on a new connection. At the pinned
-  version Brindle decodes its whole index then, so warm figures alone would flatter it, and cold
-  ones alone its rivals. Both are always given.
-- **What a connection holds in memory** once it has searched. At the pinned version Brindle keeps
-  a copy of its index for each connection, and pgvector does not.
+  where a method needs several. Cold is the first search on a new connection. Brindle 0.0.1
+  decodes its whole index then, so warm figures alone would flatter it, and cold
+  ones alone its rivals. Both are always given. 0.5.0 decodes nothing.
+- **What a connection holds in memory** once it has searched. Brindle 0.0.1 keeps
+  a copy of its index for each connection. 0.5.0 and pgvector do not.
 - **Precision@5** against the labels, for the queries a person judged and for Claude's apart,
   with the most that any method could have scored. A listing nobody judged is never counted as
   a bad one: the score is then a range. No difference in precision is claimed.
@@ -247,13 +247,13 @@ down with whom it could favour:
 |---|---|
 | **In the first group Postgres is steered to the vector index.** | Left alone, it may answer a search that few listings pass by reading the table, which finds everything. To count that as an index at work would flatter the index, and to leave those searches out would hide where the methods differ most. Steering makes an index look worse than it is in use, and that falls on the one Postgres would choose less often. So the page says how many searches Postgres answers from each index when left alone, and the third group lets it choose. **Being chosen more often is not a merit:** before 0.4.0 Brindle prices a search without looking at `ef_search` or at how few listings match, so Postgres takes it nearly every time. A search it will not answer from an index even when steered is left out of every row, because rows over different searches do not compare, and the page counts those too |
 | **The third group has ordinary indexes on the filters.** | That is pgvector's own first advice for a filtered search. It favours pgvector over a database set up as Scout's is, at the price of 29 more indexes. They cover the columns Brindle's index does, so nobody picked them to suit the queries |
-| **"Either of two areas" is one statement for pgvector and one for each area for Brindle,** up to four. | It is how Scout runs Brindle, which at the pinned version cannot test a list in its index. Past four, Scout tests the list afterwards. pgvector tests a list as easily as one value, and somebody using it would write one statement. It favours Brindle on what is found, since it gets up to four times the search effort, and pgvector on time, since Brindle's counts every statement. Those queries have a column of their own |
+| **"Either of two areas" is one statement for pgvector and one for each area for Brindle,** up to four. | It is how Scout runs Brindle. Version 0.0.1 cannot test a list in its index, and past four areas its list was tested afterwards. 0.5.0 can, and there one statement might do better. Scout goes on sending one for each until the second run is made, so that both runs are of the same code. pgvector tests a list as easily as one value, and somebody using it would write one statement. It favours Brindle on what is found, since it gets up to four times the search effort, and pgvector on time, since Brindle's counts every statement. Those queries have a column of their own |
 | **Both indexes at the same `ef_search`.** | It does not mean the same amount of work for both. That is why the page has the whole range, where recall can be read against time |
 | **Two distances within 0.000001 count as the same.** | The extensions round differently, and the truth is computed with Brindle's arithmetic. Without this, a tie for tenth place could go Brindle's way |
 | **PostgreSQL's just-in-time compilation is off for every method.** | PostgreSQL turns it on for plans it thinks expensive, and an index it was steered to looks expensive. It would add time to pgvector's side only, for plans PostgreSQL would not have chosen. Scout's own searches leave it on |
 | **Vectors are stored in Brindle's type.** | pgvector's index holds its own copy, so its scans do not notice. But it converts the ten vectors it returns, which costs little, and where Postgres picks an exact plan it converts every one it compares, which costs a lot over thousands. **That counts against pgvector, mostly in the third group,** so no difference in time is claimed there. A table made for pgvector would not have it |
 | **A table can keep its vectors outside their rows,** as London's does. | An exact scan has to fetch each one it compares from there, and is slower for it. Both vector indexes hold copies of their own. **That favours both indexes over the exact scans.** The page says how the table it measured stores them |
-| **Both indexes are built on one core.** | It makes the two build times comparable and favours Brindle, which at the pinned version can use no more. pgvector can, and would normally finish sooner |
+| **Both indexes are built on one core.** | It makes the two build times comparable. With Brindle 0.0.1, which can use no more, it favours Brindle: pgvector would normally finish sooner. From 0.4.0 on Brindle can use several too |
 | **Neither extension is compiled for this processor.** | Both are built to run on any of its kind. Either may be faster when built for one |
 | **Methods take turns, in an order drawn afresh for each query.** | An exact scan empties the processor's caches for whatever runs next, so none may always follow it |
 | **An exact scan may use several processes,** as Postgres decides. | It is what a person would get. The page says how many. An index search uses one |
