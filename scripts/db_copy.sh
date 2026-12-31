@@ -39,9 +39,19 @@ nobody_else_uses() {
   [[ -z "$users" ]] || die "$1 is in use by $users. Wait for it to end, or stop it"
 }
 
+# Whether the copy is whole. Not being able to tell ends the script, because "it is not"
+# would be a reason to remove what may be the only good copy.
 is_sealed() {
-  in_volumes -v "$copy:/copy:ro" "$IMAGE" \
-    sh -c "test -s /copy/seal && test \"\$($SEAL)\" = \"\$(cat /copy/seal)\""
+  local answer=0
+  in_volumes -v "$copy:/copy:ro" "$IMAGE" sh -euo pipefail -c "
+    test -s /copy/seal || exit 9
+    now=\$($SEAL)
+    test \"\$now\" = \"\$(cat /copy/seal)\" || exit 9" || answer=$?
+  case "$answer" in
+    0) return 0 ;;
+    9) return 1 ;;
+    *) die "could not check $copy, which says nothing about it. Nothing was touched" ;;
+  esac
 }
 
 volume="$(compose config | sed -n '/^volumes:/,$ s/^    name: //p')"
@@ -54,7 +64,7 @@ case "${1:-}" in
     if docker volume inspect "$copy" >/dev/null 2>&1; then
       nobody_else_uses "$copy"
       is_sealed && die "there is a whole copy already. If it is not wanted: docker volume rm $copy"
-      die "a copy was begun and not finished. Remove it and run this again: docker volume rm $copy"
+      die "the copy there is was not finished, or has changed. Remove it and run this again: docker volume rm $copy"
     fi
     compose stop -t 120 db
     nobody_else_uses "$volume"
