@@ -537,8 +537,11 @@ def test_a_service_that_cannot_open_exits_one_with_the_reason(
     assert result.exit_code == 1
     assert message in result.stderr
     assert str(error) in result.stderr
-    # Said by the hint too, because --redact withholds the error's own words.
-    assert ("scout data embed" in result.stderr) is isinstance(error, RetrievalError)
+
+    # What to do is in the hint too, because --redact withholds the error's own words.
+    withheld = ask(QUERY, "--json", "--redact").stderr
+    assert str(error) not in withheld
+    assert ("scout data embed" in withheld) is isinstance(error, RetrievalError)
     assert result.stdout == ""
 
 
