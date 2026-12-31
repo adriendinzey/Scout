@@ -623,9 +623,9 @@ def preflight(conn: Connection, schema: str, *, dims: int) -> Preflight:
 
 
 def stale_extensions(conn: Connection) -> str | None:
-    """What to do about a database set up under other versions than its server now has.
+    """That a database was set up under other versions than its server now has.
 
-    ``None`` when there is nothing to do. The library changes with the image, and the
+    ``None`` when it was not. The library changes with the image, and the
     database keeps what the old one created until it is moved across. Until then Brindle's
     old index cannot be read, and a new one would be recorded under the old version.
     """
@@ -636,7 +636,7 @@ def stale_extensions(conn: Connection) -> str | None:
     ).fetchone()
     if row is None or row[0] is None:
         return None
-    return f"this database was set up with {row[0]}. Move it across: docs/DEVELOPMENT.md § 4"
+    return f"this database was set up with {row[0]}. docs/DEVELOPMENT.md § 4 says what to do"
 
 
 def _extension_version(conn: Connection, extension: str) -> str:

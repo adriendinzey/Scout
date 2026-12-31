@@ -420,8 +420,8 @@ Notable changes to Scout. Format loosely follows
     and `scout ask` now say. `scripts/upgrade_extensions.sql` does it in one transaction, without
     embedding anything again (`docs/DEVELOPMENT.md` § 4).
   - **A search says what answered it.** The new Brindle lets PostgreSQL read every listing where that is
-    quicker, or where the index would return too few. The plan is read before each statement runs, and
-    the trace and `--json` say whether the index was used. An exact scan is never credited to it.
+    quicker, or where the index would return too few. The trace and `--json` say whether the index was
+    used, going by Brindle's own count of its searches. An exact scan is never credited to it.
   - Nothing is decoded for each connection any more, so a connection holds a few megabytes and its
     first search is hardly slower. The advice to keep the connection pool small is gone, and so are
     `scripts/measure_index.py`, which measured the decoded copy, and the `cold` mark on a search.

@@ -702,7 +702,7 @@ the schema.
 | Filter columns must be **key columns after the vector**, never `INCLUDE` | `EXPLAIN` must show `Index Cond`, not `Filter`. An integration test asserts this |
 | `=`, `<`, `<=`, `>`, `>=`, `BETWEEN` and `= ANY`, joined by `AND`, are pushed down | `OR` and `NOT` are not. "Either of two areas" is a list, so it is |
 | PostgreSQL allows ≤ 32 key columns per index | The vector plus every filter column must fit in 32. The amenity boolean budget is what is left over |
-| A ranked scan returns at most `brindle.ef_search` rows | Postgres knows it. Where it expects a scan to come back short, or thinks it dearer, it reads the whole table instead, which is exact. So **the plan of every search is read, and the record says which it was** |
+| A ranked scan returns at most `brindle.ef_search` rows | Postgres knows it. Where it expects a scan to come back short, or thinks it dearer, it reads the whole table instead, which is exact. So **the record of every search says which it was** |
 | A NULL vector is skipped by ranked scans, and not by a plan that reads the table | Every search asks for listings with an embedding, and the index build refuses a listing without one |
 | Adding rows to an indexed table is far slower than indexing them afterwards | Load all rows, *then* build the index |
 
@@ -748,11 +748,14 @@ depend on, rather than in the graph, which they may not.
   connection and grows towards `SCOUT_DB_POOL_SIZE` only while searches overlap. Each
   checkout is checked with a round trip, so a connection the server dropped is replaced
   instead of failing a search.
-- **Postgres chooses how to answer, and the record says how.** Before each statement runs, its plan
-  is read, with the same values in the same transaction. The attempt says of every branch whether
-  Brindle's index ranked it (`from_index`) or Postgres compared every listing that matches, and of the
-  whole whether it is `exact`. That costs about 2 ms a statement. Without it an exact scan would be
-  credited to the index, and a complete answer would be checked for what it had missed.
+- **Postgres chooses how to answer, and the record says how.** Brindle counts each search of its
+  index, and the count is read after every statement. So the attempt says of every branch whether the
+  index answered it (`from_index`) or Postgres compared every listing that matches, and of the whole
+  whether it is `exact`. It goes by what ran. A plan read beside the statement could differ from the one that
+  ran, if new statistics arrived in between. Without this an exact scan would be credited to the
+  index, and a complete answer would be checked for what it had missed. A server with
+  `track_counts` off, which is not the default, counts nothing. Every branch is then taken for the
+  index's, and a short result is checked.
 - **`brindle.ef_search` is set per attempt, transaction-locally.** A pooled
   connection keeps session state, so a session-level `SET` would leak to the
   next caller, and a lower value someone else left behind would quietly cap this
@@ -805,8 +808,8 @@ listing is checked, the data has changed in between, and the search raises.
 **Nothing exact is counted as the index's work.** The attempt keeps what the index found
 by itself in `index_rows`, which is empty when it was not used, and says in `exact` whether every
 listing was checked, by Postgres's own choice or afterwards.
-`SCOUT_EXACT_WHEN_SHORT=false` turns the check off, and the index has to be measured
-that way.
+`SCOUT_EXACT_WHEN_SHORT=false` turns the check off. To measure the index, Postgres has to be steered to
+it as well, as `scout eval retrieval` does, or it may read every listing by its own choice.
 
 **Exact search is also the reference.** `Retriever.search_exact` ranks the same listings by the same distance under the
 same conditions, by reading every row. It switches index scans off for its

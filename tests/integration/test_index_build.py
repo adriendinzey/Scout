@@ -402,7 +402,7 @@ def test_a_database_set_up_under_another_version_is_refused_before_building(
                 sql.Identifier(TEST_SCHEMA)
             )
         )
-        with pytest.raises(IndexBuildError, match="Move it across") as refused:
+        with pytest.raises(IndexBuildError, match=r"docs/DEVELOPMENT\.md § 4") as refused:
             build_indexes(listings, dims=DIMS, ef_search=EF_SEARCH)
     finally:
         _use_test_schema(listings)

@@ -717,15 +717,20 @@ def test_a_search_answered_in_two_ways_credits_the_index_with_its_own_part(
     limit: int,
     checked: bool,
 ) -> None:
-    """Each branch has a plan of its own. If the search comes back short, what the index did
+    """Postgres chooses for each branch. If the search comes back short, what the index did
     has to be checked, whoever answered the rest."""
     first, second = neighbourhoods["Area 1"], neighbourhoods["Area 2"]
-    read_plan = search_module._index_scans
-    monkeypatch.setattr(
-        search_module,
-        "_index_scans",
-        lambda conn, query: {} if second in query.params else read_plan(conn, query),
-    )
+    run_branch = search_module._fetch_branch
+
+    def the_second_from_the_table(
+        cursor: psycopg.Cursor[DictRow], query: RetrievalQuery
+    ) -> list[DictRow]:
+        if second in query.params:
+            for name, to in (("indexscan", "off"), ("seqscan", "on"), ("sort", "on")):
+                cursor.execute("SELECT set_config(%s, %s, true)", (f"enable_{name}", to))
+        return run_branch(cursor, query)
+
+    monkeypatch.setattr(search_module, "_fetch_branch", the_second_from_the_table)
     areas = asked.model_copy(update={"neighbourhood_ids": (first, second)})
     attempt = retriever.search(areas, QUERY_TEXT, limit=limit).attempt
 
@@ -737,17 +742,39 @@ def test_a_search_answered_in_two_ways_credits_the_index_with_its_own_part(
     assert attempt.found_all is checked
 
 
-def test_an_index_read_only_for_its_filter_ranks_nothing(
-    retriever: Retriever, monkeypatch: pytest.MonkeyPatch
+def test_what_answered_is_what_ran_and_not_what_was_planned_beside_it(
+    corpus: Connection, unsteered: Retriever, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Postgres then sorts every match itself, which is exact, whatever index it used."""
-    monkeypatch.setattr(
-        search_module,
-        "_index_scans",
-        lambda conn, query: {BRINDLE_INDEX: {"Index Cond": "(price_gbp <= 60)"}},
+    """New statistics can land at any moment, and change Postgres's mind between a plan that is
+    read and the one that runs. Then an answer of the index's would be called complete."""
+    run_branch = search_module._fetch_branch
+
+    def changes_its_mind(cursor: psycopg.Cursor[DictRow], query: RetrievalQuery) -> list[DictRow]:
+        for name in ("enable_seqscan", "enable_sort"):
+            cursor.execute("SELECT set_config(%s, 'off', true)", (name,))
+        rows = run_branch(cursor, query)
+        monkeypatch.setattr(search_module, "_fetch_branch", run_branch)
+        return rows
+
+    monkeypatch.setattr(search_module, "_fetch_branch", changes_its_mind)
+    attempt = unsteered.search(FEW, QUERY_TEXT, limit=EF_SEARCH).attempt
+    assert attempt.branches[0].from_index and attempt.index_rows is not None
+    assert attempt.index_rows < attempt.rows, "the index found them all, so this proves nothing"
+    assert (attempt.found_all, attempt.scans) == (True, 2)
+
+
+def test_where_nobody_counts_a_short_answer_is_checked_all_the_same(corpus: Connection) -> None:
+    """The record cannot say what answered then, so it does not call the answer complete."""
+    uncounted = make_conninfo(
+        get_settings().database_url,
+        options=f"-c search_path={TEST_SCHEMA},public -c track_counts=off",
     )
-    attempt = retriever.search(Filters(max_price=200), QUERY_TEXT, limit=10).attempt
-    assert (attempt.exact, attempt.index_rows) == (True, None)
+    with open_pool(uncounted, max_size=1) as opened:
+        searched = Retriever.from_pool(opened, TextEncoder(), settings=SETTINGS)
+        short = searched.search(FEW, QUERY_TEXT, limit=EF_SEARCH).attempt
+        full = searched.search(FEW, QUERY_TEXT, limit=10).attempt
+    assert (short.found_all, short.scans) == (True, 2)
+    assert (full.exact, full.index_rows) == (False, 10)
 
 
 def test_an_amenity_without_a_column_is_a_recorded_post_filter(
@@ -1070,8 +1097,8 @@ def test_a_database_set_up_under_another_version_is_refused_at_startup(
     monkeypatch: pytest.MonkeyPatch, pool: Pool
 ) -> None:
     """Its index cannot be read, and the first search would only say so once Parse is paid for."""
-    monkeypatch.setattr(search_module, "stale_extensions", lambda conn: "Move it across")
-    with pytest.raises(RetrievalError, match="Move it across"):
+    monkeypatch.setattr(search_module, "stale_extensions", lambda conn: "see docs/DEVELOPMENT.md")
+    with pytest.raises(RetrievalError, match=r"docs/DEVELOPMENT\.md"):
         Retriever.from_pool(pool, TextEncoder(), settings=SETTINGS)
 
 

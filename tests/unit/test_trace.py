@@ -1173,6 +1173,16 @@ def test_a_search_that_checked_every_listing_says_what_the_index_had_missed(
     assert "does not mean fewer listings match" not in text
 
 
+def test_where_the_index_answered_only_a_part_it_is_not_said_to_have_missed_the_rest() -> None:
+    by_index = branch("neighbourhood_ids", HACKNEY, 3, 41.0)
+    read_whole = replace(branch("neighbourhood_ids", ISLINGTON, 5, 12.0), from_index=False)
+    mixed = attempt(branches=(by_index, read_whole), index_rows=3, rows=8, exact=True)
+    text = flat(render_trace(run(attempts=(mixed,)), NAMES))
+
+    assert "every searchable listing was checked: no others match" in text
+    assert "the index found only" not in text
+
+
 def test_no_match_after_a_post_filter_says_more_may_exist() -> None:
     post_filtered = attempt(rows=0, post_filter_columns=("has_gym",))
     text = flat(render_trace(run(candidates=(), attempts=(post_filtered,)), NAMES))

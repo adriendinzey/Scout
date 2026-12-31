@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # Postgres 17 carrying both extensions Scout measures against each other:
 #   - Brindle  (filter-aware vector index, from its published package)
 #   - pgvector (the baseline: HNSW post-filter and iterative scan)
@@ -14,7 +15,7 @@ FROM postgres:17-bookworm AS builder
 
 # Pinned deliberately. Scout's README and docs/STATUS.md say which versions produced
 # its numbers; moving either is a decision with an eval re-run attached, not a chore,
-# and they move together or not at all. docker-compose.yml and CI name the image after
+# and they move together or not at all. docker-compose.yml names the image after
 # Brindle's version, so that an image built before a move is never taken for the new one.
 ARG BRINDLE_VERSION=0.5.0
 # The commit that version's tag names, and the package its release built from it.

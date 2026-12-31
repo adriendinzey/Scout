@@ -5,8 +5,8 @@ trace under it is a first-class output, not debug logging. It answers, at a glan
 what was parsed, what could not be expressed, every step the search took and what
 each one changed from the request, why it stopped, and what it all cost in time
 and money. It also says so whenever a result is weaker than it looks: a filter
-the listings may not meet, a condition applied after the scan, a capped fan-out,
-listings excluded for a missing value.
+the listings may not meet, a condition applied after the scan, listings excluded for
+a missing value. And it says when a search was answered without the index.
 
 The JSON is a **stable public shape**, not a dump of the state. The bug-report
 template asks for it and the evaluation harness will read it, so it changes only
@@ -608,19 +608,24 @@ def _describe_unchecked(attempt: Attempt) -> list[str]:
 
 
 def _describe_exact(attempt: Attempt) -> str:
-    """That every searchable listing was checked, and what the index had missed."""
-    if attempt.index_rows is None:
-        how = "every searchable listing was checked, without the index"
-        if not attempt.found_all:
-            return how
-    elif attempt.rows > attempt.index_rows:
+    """That every searchable listing was checked, and what the index had missed.
+
+    Where the index answered some of the branches, what it found is only its part, so
+    nothing is said to have been missed.
+    """
+    by_index = attempt.index_rows
+    whole = all(branch_run.from_index for branch_run in attempt.branches)
+    if by_index is not None and whole and attempt.rows > by_index:
         found = f"all {attempt.rows}" if attempt.found_all else f"the closest {attempt.rows}"
         return (
-            f"the index found only {attempt.index_rows}, so every searchable listing was checked, "
+            f"the index found only {by_index}, so every searchable listing was checked, "
             f"which found {found}"
         )
-    else:
-        how = "every searchable listing was checked"
+    how = "every searchable listing was checked"
+    if by_index is None:
+        how += ", without the index"
+    if not attempt.found_all:
+        return how
     return f"{how}: {'no others match' if attempt.rows else 'none matches'}"
 
 

@@ -104,6 +104,10 @@ commits only if every embedding and every document is what it was. `scout_pgdata
 when the clone is in a folder called `scout`; `docker volume ls` shows yours. Once `scout doctor` is
 content and a search works, `docker volume rm scout_pgdata_before` frees the copy.
 
+**From a later version than 0.0.1** the script is not needed, and refuses. `ALTER EXTENSION brindle UPDATE;` and
+`ALTER EXTENSION vector UPDATE;` do it, and the release notes say whether to build the indexes again. A
+database newer than its server needs the newer image.
+
 A database with nothing in it worth keeping can go instead: `docker compose down -v`, and set it up again.
 
 ## 5. Memory and connections

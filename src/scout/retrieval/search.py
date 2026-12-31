@@ -15,8 +15,8 @@ One search is one **attempt**:
 3. **Run** the branches one after another, on one pooled connection, inside one
    transaction that first sets `brindle.ef_search`. Postgres decides how it answers
    each: from the index, or by comparing every listing that matches where it expects
-   that to be quicker, or the index to come back short. The plan is read first, so the
-   record says which.
+   that to be quicker, or the index to come back short. The index's own count of its
+   searches says which it was.
 4. **Merge** by distance, keep each listing once, truncate to the limit.
 5. **Check** every listing instead, if the index was used and that came to fewer than
    the limit, so that a short result is all that matches.
@@ -49,7 +49,7 @@ from psycopg.rows import DictRow, dict_row
 from scout.config import Settings
 from scout.data.document import plain_text
 from scout.data.embed import Encoder, check_vectors
-from scout.data.index import BRINDLE_INDEX, PlanNode, plan_nodes, stale_extensions
+from scout.data.index import BRINDLE_INDEX, plan_nodes, stale_extensions
 from scout.retrieval.filters import Filters
 from scout.retrieval.pool import Connection, Pool
 from scout.retrieval.query import (
@@ -399,8 +399,8 @@ def _candidate(row: Mapping[str, Any], lookups: Lookups) -> Candidate:
 #
 # Custom plans, always. psycopg prepares a statement on the server after it has
 # run five times, and Postgres may then switch to a generic plan, planned
-# without the values. Forcing a custom plan makes the plan that is read, for the
-# attempt's record, the plan that runs, however often a shape repeats.
+# without the limit, for which it would never use the index. Forcing a custom plan
+# makes the plan the tests check the plan that runs, however often a shape repeats.
 _SET_ATTEMPT_LIMITS: Final = (
     "SELECT set_config('brindle.ef_search', %s, true), "
     "set_config('statement_timeout', %s, true), "
@@ -437,11 +437,16 @@ _EXPLAIN: Final = sql.SQL("EXPLAIN (COSTS OFF, FORMAT JSON) {}")
 # Taken before the index is checked, and held until the attempt commits. A
 # reload's DROP INDEX needs an exclusive lock on the table, so from here on it
 # waits for this attempt instead of landing between the check and the first
-# branch, or between reading a branch's plan and running it. The index is checked
-# on every attempt, not only at startup, because the reload that drops it can
-# happen under a process already running.
+# branch. The index is checked on every attempt, not only at startup, because
+# the reload that drops it can happen under a process already running.
 _LOCK_LISTINGS: Final = sql.SQL("LOCK TABLE {} IN ACCESS SHARE MODE").format(
     sql.Identifier("listings")
+)
+
+# Postgres keeps no counts with `track_counts` off, which is not its default. Every
+# branch is then taken for the index's, so that no answer is called complete unchecked.
+_INDEX_SEARCHES: Final = (
+    "SELECT pg_stat_get_xact_numscans(to_regclass(%s)) WHERE current_setting('track_counts')::bool"
 )
 
 # The least time a checkout is given, however little the query has left. An idle
@@ -468,18 +473,15 @@ def _fetch_branch(cursor: psycopg.Cursor[DictRow], query: RetrievalQuery) -> lis
     return cursor.fetchall()
 
 
-def _index_scans(conn: Connection, query: RetrievalQuery) -> dict[str, PlanNode]:
-    """The indexes the server would answer ``query`` from, each with its part of the plan.
+def _index_searches(conn: Connection) -> int | None:
+    """How often this connection has searched the index, or ``None`` if nobody counts.
 
-    It is what then happens, because every transaction here has each statement planned
-    with its values (`plan_cache_mode`) and holds the table's indexes as they are.
+    Read before and after a statement it says whether the index answered it, which a plan
+    read beside the statement does not: a new estimate can land between the two. Brindle
+    counts each search as it starts, whatever it finds.
     """
-    return {
-        str(node["Index Name"]): node
-        for (document,) in conn.execute(_EXPLAIN.format(query.statement), query.params)
-        for node in plan_nodes(document[0]["Plan"])
-        if "Index Name" in node
-    }
+    row = conn.execute(_INDEX_SEARCHES, (BRINDLE_INDEX,)).fetchone()
+    return None if row is None else row[0]
 
 
 def _refuse_an_index(conn: Connection, query: RetrievalQuery) -> None:
@@ -488,7 +490,12 @@ def _refuse_an_index(conn: Connection, query: RetrievalQuery) -> None:
     An index would return plausible listings in a plausible order, and nothing
     in the rows would say that some were missing.
     """
-    used = _index_scans(conn, query)
+    used = {
+        str(node["Index Name"])
+        for (document,) in conn.execute(_EXPLAIN.format(query.statement), query.params)
+        for node in plan_nodes(document[0]["Plan"])
+        if "Index Name" in node
+    }
     if used:
         raise RetrievalError(
             f"exact search would have used {', '.join(sorted(used))}, so its result would not "
@@ -631,7 +638,8 @@ class Retriever:
 
         With `exact_when_short` off the index's answer stands, short or not, and
         only a count says how many listings match. That is for measuring the
-        index, not for answering a query.
+        index, not for answering a query. Postgres may still read every row by its
+        own choice, and `index_rows` says when it did.
 
         Raises:
             ValueError: if `semantic_query` is blank, or `limit` is below 1.
@@ -797,17 +805,18 @@ class Retriever:
                     conn.execute(_BRINDLE_INDEX_STATE, (BRINDLE_INDEX,)).fetchone()
                 )
                 ready = True
+                before = _index_searches(conn)
                 with conn.cursor(row_factory=dict_row) as cursor:
                     for query in plan.queries:
                         if self._remaining_s is not None:
                             cursor.execute(_SET_STATEMENT_TIMEOUT, (self._statement_timeout_ms,))
-                        # An index ranks only what it gives the order of. One read for its
-                        # filter alone hands over every match, which Postgres then sorts.
-                        scan = _index_scans(conn, query).get(BRINDLE_INDEX, {})
                         started = time.perf_counter()
                         rows = _fetch_branch(cursor, query)
                         took = _elapsed_ms(started)
-                        results.append(_BranchRows(query, rows, took, "Order By" in scan))
+                        after = _index_searches(conn)
+                        searched = after is None or after != before
+                        results.append(_BranchRows(query, rows, took, searched))
+                        before = after
         except psycopg.Error as exc:
             total = len(plan.queries)
             if not ready:
