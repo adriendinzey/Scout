@@ -391,6 +391,8 @@ def test_a_search_with_no_time_left_says_so_and_is_never_an_empty_result(
     started = time.monotonic()
     held = searched.retriever.with_deadline(lambda: started + 0.3 - time.monotonic())
     with psycopg.connect(searched.settings.database_url) as blocker:
+        # Let go by the server if nothing else ends the wait, so that this fails and not hangs.
+        blocker.execute("SET idle_in_transaction_session_timeout = '4s'")
         blocker.execute(
             sql.SQL("LOCK TABLE {} IN ACCESS EXCLUSIVE MODE").format(_table("listings"))
         )

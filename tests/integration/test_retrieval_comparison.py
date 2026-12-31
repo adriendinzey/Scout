@@ -292,6 +292,8 @@ def test_one_command_measures_every_method_on_every_query_and_writes_one_file(
     assert run["vector_storage"]["outside_rows"] == 0
     assert set(run["extensions"]) == {"brindle", "vector"}
     assert {"embedding_model", "ef_search"} <= set(run["settings"])
+    # Named by the command, because a search does not use the index unless it is asked for.
+    assert run["settings"]["search_method"] == "brindle_index"
     assert "cores" in run["machine"]
     assert set(run["other_work_cores"]["during_at_least"]) == {
         "cold (round 1)",
