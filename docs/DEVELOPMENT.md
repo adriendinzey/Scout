@@ -127,7 +127,13 @@ server process, and PostgreSQL then restarts every connection.
 
 **What a search costs** is measured by `scout eval retrieval`, which times every method warm and on a
 new connection, and weighs the connections. [Its first run](RETRIEVAL_RESULTS.md) was on Brindle
-0.0.1 and pgvector 0.8.0.
+0.0.1 and pgvector 0.8.0. The second will say what these versions cost on London.
+
+**Expect a filtered search to be slower than it was on a used connection.** On made-up listings at London's
+size, 0.5.0 found as much as 0.0.1 or more for every filter tried, and took three to five times as long.
+An unfiltered one took about the same. 0.0.1 walked a copy of the index in the connection's own memory.
+0.5.0 reads pages from the shared buffers, and looks further. It keeps the filter values beside each link
+of the graph only up to 13 columns, and this index has 29, so it reads a page for each listing it tests.
 
 ## 6. Parallel development with git worktrees
 

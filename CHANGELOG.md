@@ -426,6 +426,8 @@ Notable changes to Scout. Format loosely follows
     first search is hardly slower. The advice to keep the connection pool small is gone, and so are
     `scripts/measure_index.py`, which measured the decoded copy, and the `cold` mark on a search.
     `scout eval retrieval` measures the rest of what the script did.
+  - **A filtered search on a used connection takes longer.** On made-up listings it took three to five
+    times as long as with 0.0.1, and found as much or more (`docs/DEVELOPMENT.md` § 5).
   - A list of areas or kinds past the fan-out cap is tested inside the index, where it used to be
     tested on what the scan returned.
   - Asking for more listings than `ef_search` is answered in full, by reading every one, where it used
