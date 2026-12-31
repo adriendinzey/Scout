@@ -189,9 +189,23 @@ conditions, and no model is called. Each is asked for its ten nearest listings. 
 **Both extensions are older versions than you would install today.** Scout pins Brindle `025b1315`
 (17 September 2026) and pgvector 0.8.0 (30 October 2024). Brindle 0.5.0 came out on 28 December
 2026, and pgvector 1.0.0, which is faster on some processors when built to run on any, on 8
-December. The first run is on the pinned pair. The same code measures the newer pair, if the pins
-move. A new version of one against an old version of the other would be unfair, so both move
-together or neither does. The page gives each version's commit and date.
+December. A new version of one against an old version of the other would be unfair, so the pairs
+are measured one after the other. The page gives each version's commit and date.
+
+**Decided before any run on the London listings, on 30 December 2026:**
+
+- **The main comparison is Brindle against pgvector's iterative scan,** both at `ef_search` 100,
+  on three things together: what is found, warm time and cold time. It is what pgvector offers
+  for a filtered search, at its own defaults. Filtering afterwards is the easier rival, and a
+  headline about it would flatter Brindle.
+- **"Brindle wins" only if it is clearly better on one of the three and clearly worse on none.** The
+  same goes for pgvector. Better on one and worse on another is a trade-off, and no clear
+  difference is unclear. Clearly means that the 95% interval leaves out zero.
+- **The run that counts is the first that finishes,** on the indexes as they are, with the default
+  number of rounds. A run that stops is mentioned with its reason. Nothing is built again or
+  repeated because of a result.
+- **Then the newer pair is measured with the same code, and published whatever the first run
+  shows.** Its indexes have to be built again, because Brindle's format changed.
 
 | | Method | What it is |
 |---|---|---|

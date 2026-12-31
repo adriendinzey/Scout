@@ -52,6 +52,9 @@ _GROUPS: Final[Mapping[str, tuple[Method, ...]]] = {
 
 #: What Brindle is compared with: everything else that could have answered.
 _RIVALS: Final = (ITERATIVE, UNCAPPED, AFTERWARDS, EXACT, FILTERS_INDEXED)
+#: The one the verdict is about, named before any result (`docs/EVALUATION.md` § 3). It is
+#: what pgvector offers for a filtered search, at its own defaults.
+_MAIN_RIVAL: Final = ITERATIVE
 
 Belongs = Callable[[Scored], bool]
 
@@ -118,6 +121,16 @@ def paired_difference(ours: Sequence[float], theirs: Sequence[float]) -> Differe
         higher=int((each > 0).sum()),
         lower=int((each < 0).sum()),
     )
+
+
+def verdict(found: Difference, *times: Difference) -> str:
+    """The main comparison in a word. One side wins only if it is clearly better on something
+    and clearly worse on nothing. More found is better, and less time is."""
+    better = found.low > 0 or any(time.high < 0 for time in times)
+    worse = found.high < 0 or any(time.low > 0 for time in times)
+    if better and worse:
+        return "a trade-off"
+    return "Brindle wins" if better else "pgvector wins" if worse else "unclear"
 
 
 def precision(run: Run) -> tuple[float, float]:
@@ -334,12 +347,18 @@ def _differences(summary: Mapping[str, Any]) -> Iterator[Row]:
 
 
 def _split(columns: Mapping[str, Any], names: Iterable[str]) -> Iterator[Row]:
-    """Recall and warm p50, with a column for each set of queries."""
+    """Recall and warm p50, with a column for each set of queries. No time where Postgres
+    chooses, because those hold conversions that only pgvector has to make."""
+    untimed = {BRINDLE_FREE.name, ITERATIVE_FREE.name}
     yield ["", *columns]
     yield ["  queries", *(str(column["queries"]) for column in columns.values())]
     for name in names:
         figures = [column["methods"][name] for column in columns.values()]
-        yield [f"  {name}", *(f"{f['recall']:.0%} {f['warm']['p50']:6.1f}" for f in figures)]
+        times = ["-" if name in untimed else f"{f['warm']['p50']:.1f}" for f in figures]
+        yield [
+            f"  {name}",
+            *(f"{f['recall']:.0%} {ms:>6}" for f, ms in zip(figures, times, strict=True)),
+        ]
 
 
 def _judged(judges: Mapping[str, Any], names: Iterable[str]) -> Iterator[Row]:
@@ -373,11 +392,17 @@ def report(run: dict[str, Any]) -> Iterator[str]:
         f"{summary['queries']} searches for the ten nearest, {summary['filtered']} of them "
         f"filtered. {run['nothing_matches']} more match nothing."
     )
-    yield f"{named}, both at ef_search {run['ef_search']}."
+    yield f"{named}, both at ef_search {run['ef_search']}. Scout {run['scout_commit'][:14]}."
     yield (
-        "Brindle is the author's own project. At 95%, one interval in twenty would look clear by "
-        f"chance alone, and this page has {sum(map(len, compared))}."
+        "Brindle is the author's own project. At 95%, at least one interval in twenty would look "
+        f"clear by chance alone, and this page has {sum(map(len, compared))}."
     )
+    main = summary["brindle_against"][_MAIN_RIVAL.name]
+    yield (
+        f"The main comparison, named before any run, is with {_MAIN_RIVAL.name}, on what is found "
+        "and on warm and cold time."
+    )
+    yield f"Its result: {verdict(*(Difference(**main[measure]) for measure in _COMPARED))}."
     tables = {
         "": _headline(summary),
         "Brindle against each of the others. Unclear: the 95% interval holds zero.": (
@@ -449,7 +474,8 @@ def _notes(run: dict[str, Any]) -> Iterator[str]:
         "agent asks for ten. Fixed mode asks for twenty, and so pays for that scan more often."
     )
     yield (
-        "Cold is the first search on a new connection, to a server with the data in memory. An "
+        f"Each search was timed {run['rounds']['warm']} times warm and {run['rounds']['cold']} "
+        "cold. Cold is the first on a new connection, to a server with the data in memory. An "
         f"exact scan used up to {1 + summary['methods'][EXACT.name]['workers']} processes at once, "
         "and a search of a vector index one."
     )
@@ -457,7 +483,8 @@ def _notes(run: dict[str, Any]) -> Iterator[str]:
         f"Brindle's index took {ours['build_seconds']:.0f} s to build and "
         f"{format_bytes(ours['size_bytes'])}, with {ours['key_columns']} columns. pgvector's took "
         f"{theirs['build_seconds']:.0f} s and {format_bytes(theirs['size_bytes'])}, with one. "
-        "Both were held to one core."
+        "Both were held to one core. Each was built once, and another build of either could find "
+        "slightly different listings."
     )
     yield (
         "One city, one snapshot, one machine, and queries that Claude wrote. No person has checked "

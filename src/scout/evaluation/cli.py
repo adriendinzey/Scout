@@ -6,6 +6,7 @@ No command here calls Claude, so none costs anything.
 from __future__ import annotations
 
 import json
+import subprocess
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
@@ -413,6 +414,22 @@ def _cases(
     return cases
 
 
+def _scout_commit() -> str:
+    """The commit this code is at, so that two runs can be shown to have used the same."""
+
+    def git(*arguments: str) -> str:
+        command = ["git", "-C", str(Path(__file__).parent), *arguments]
+        # Fixed words, and nothing a user typed.
+        done = subprocess.run(command, capture_output=True, text=True, check=True)  # noqa: S603
+        return done.stdout.strip()
+
+    try:
+        changed = git("status", "--porcelain", "--untracked-files=no")
+        return git("rev-parse", "HEAD") if not changed else "not committed"
+    except (OSError, subprocess.CalledProcessError):
+        return "not recorded"
+
+
 @eval_app.command("retrieval")
 def retrieval(
     cold_rounds: Annotated[
@@ -455,6 +472,7 @@ def retrieval(
             corpus.refuse_a_reload()
             run = {
                 **manifest,
+                "scout_commit": _scout_commit(),
                 "ef_search": settings.ef_search,
                 "fanout_cap": settings.disjunction_fanout_cap,
                 "rounds": {"cold": cold_rounds, "warm": warm_rounds},

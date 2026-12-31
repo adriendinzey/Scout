@@ -19,16 +19,19 @@ import pytest
 
 from scout.data.index import BRINDLE_INDEX, PGVECTOR_INDEX
 from scout.data.measure import MeasurementError
+from scout.evaluation.cli import _scout_commit
 from scout.evaluation.labels import QueryLabels
 from scout.evaluation.queries import EvalQuery
 from scout.evaluation.retrieval import (
     AFTERWARDS,
     BRINDLE,
     BRINDLE_DATES,
+    BRINDLE_FREE,
     EF_SWEEP,
     EXACT,
     FILTERS_INDEXED,
     ITERATIVE,
+    ITERATIVE_FREE,
     METHODS,
     PGVECTOR_RELEASES,
     SWEPT,
@@ -54,6 +57,7 @@ from scout.evaluation.retrieval_report import (
     precision,
     report,
     summarize_run,
+    verdict,
 )
 from scout.retrieval.filters import Filters
 
@@ -148,6 +152,7 @@ def run(
     *,
     recall: float = 1.0,
     ms: float = 1.0,
+    cold: float | None = None,
     returned: int = 10,
     relevant: int = 5,
     unjudged: int = 0,
@@ -162,7 +167,7 @@ def run(
         chosen=True,
         workers=0,
         warm_ms=[ms, ms * 3, ms * 2],
-        cold_ms=[ms * 10],
+        cold_ms=[ms * 10 if cold is None else cold],
         connection_bytes=[4 * 1024 * 1024],
     )
 
@@ -376,8 +381,10 @@ def document(queries: list[Scored], outside: dict[str, Any] = OUTSIDE) -> dict[s
         "vector_storage": outside,
         "builds": {BRINDLE_INDEX: build, PGVECTOR_INDEX: build},
         "ordinary_indexes": {"number": 29, "size_bytes": 1024},
+        "scout_commit": "89abcdef01234567",
         "ef_search": 100,
         "fanout_cap": 4,
+        "rounds": {"cold": 2, "warm": 5},
         "nothing_matches": 4,
         "summary": summarize_run(queries, ef_search=100),
     }
@@ -529,16 +536,68 @@ def test_the_page_gives_a_range_when_some_listings_were_never_judged() -> None:
 
 def test_the_page_opens_with_what_was_measured_and_whose_it_is() -> None:
     lines = page([scored("filtered"), scored("not", matches=10_000)])
-    assert lines[:3] == [
+    assert lines[:5] == [
         "Testville 2026-01-01, 6,000 listings. 2 searches for the ten nearest, 1 of them "
         "filtered. 4 more match nothing.",
         "Brindle 1.2.3 (01234567, 2026-02-03) and pgvector 4.5.6 (fedcba98, 2026-04-05), "
-        "both at ef_search 100.",
+        "both at ef_search 100. Scout 89abcdef012345.",
         # Three figures against each of four rivals, two against the one with no cold time,
         # and one where Postgres chooses.
-        "Brindle is the author's own project. At 95%, one interval in twenty would look clear by "
-        "chance alone, and this page has 15.",
+        "Brindle is the author's own project. At 95%, at least one interval in twenty would look "
+        "clear by chance alone, and this page has 15.",
+        "The main comparison, named before any run, is with pgvector, iterative scan, on what is "
+        "found and on warm and cold time.",
+        "Its result: unclear.",
     ]
+
+
+MORE, LESS, SAME = (
+    Difference(mean=at, low=at - 1, high=at + 1, higher=1, lower=1) for at in (5, -5, 0)
+)
+
+
+@pytest.mark.parametrize(
+    ("found", "warm", "cold", "says"),
+    [
+        (MORE, LESS, LESS, "Brindle wins"),
+        (MORE, SAME, SAME, "Brindle wins"),
+        (SAME, LESS, SAME, "Brindle wins"),
+        (LESS, MORE, MORE, "pgvector wins"),
+        (LESS, SAME, SAME, "pgvector wins"),
+        (SAME, SAME, MORE, "pgvector wins"),
+        (MORE, MORE, SAME, "a trade-off"),
+        (SAME, LESS, MORE, "a trade-off"),
+        (LESS, LESS, SAME, "a trade-off"),
+        (SAME, SAME, SAME, "unclear"),
+    ],
+)
+def test_a_side_wins_only_when_it_is_clearly_worse_on_nothing(
+    found: Difference, warm: Difference, cold: Difference, says: str
+) -> None:
+    assert verdict(found, warm, cold) == says
+
+
+def test_the_verdict_on_the_page_is_about_the_iterative_scan() -> None:
+    """Whatever Brindle did against filtering afterwards, which is the easier rival."""
+    level = [scored(str(n), afterwards=run(**POOR)) for n in "abc"]
+    assert "Its result: unclear." in page(level)
+    assert "Its result: Brindle wins." in three(GOOD, POOR)
+    assert "Its result: pgvector wins." in three(POOR, GOOD)
+    slow_start = GOOD | {"cold": 500.0}
+    assert "Its result: a trade-off." in three(slow_start, POOR)
+
+
+def test_no_time_is_given_beside_another_where_only_pgvector_converts() -> None:
+    lines = page([scored()])
+    title = next(line for line in lines if line.startswith("Postgres choosing"))
+    assert "pgvector's times run long: it converts each vector it compares" in title
+    for name in (BRINDLE_FREE.name, ITERATIVE_FREE.name):
+        assert rows(lines, name)[1] == ["100%", "-"]
+    assert "-" not in rows(lines, BRINDLE.name)[1]
+
+
+def test_the_page_does_not_let_index_used_pass_for_a_merit() -> None:
+    assert "More is not better." in words(page([scored()]))
 
 
 def test_the_page_says_when_the_table_slows_an_exact_scan() -> None:
@@ -576,3 +635,8 @@ def test_the_pinned_versions_have_a_commit_and_a_date() -> None:
     pins = dict(re.findall(r"^ARG (\w+)=(\S+)$", dockerfile, re.MULTILINE))
     assert pins["BRINDLE_REF"] in BRINDLE_DATES
     assert pins["PGVECTOR_REF"].removeprefix("v") in PGVECTOR_RELEASES
+
+
+def test_the_run_says_which_commit_it_was_made_with() -> None:
+    """Or that there is none to say, never one that the code differs from."""
+    assert re.fullmatch(r"[0-9a-f]{40}|not committed|not recorded", _scout_commit())
