@@ -1,13 +1,15 @@
-"""`scout eval`: check the eval set against the database, and judge listings for it.
+"""`scout eval`: check the eval set, judge listings for it, and compare search methods on it.
 
-Neither command calls Claude, so neither costs anything.
+No command here calls Claude, so none costs anything.
 """
 
 from __future__ import annotations
 
+import json
+import subprocess
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Final, NoReturn
@@ -16,7 +18,8 @@ import psycopg
 import typer
 
 from scout.config import Settings, get_settings
-from scout.data.embed import EmbeddingError, Encoder, load_encoder
+from scout.data.embed import EmbeddingError, Encoder, check_vectors, load_encoder
+from scout.data.measure import MeasurementError
 from scout.evaluation.labeling import (
     DEFAULT_DEPTH,
     KEYS,
@@ -42,6 +45,8 @@ from scout.evaluation.queries import (
     count_kinds,
     load_eval_set,
 )
+from scout.evaluation.retrieval import TRUTH_DEPTH, Case, Found, measure_retrieval
+from scout.evaluation.retrieval_report import report, summarize_run
 from scout.graph.parse import Grounding, GroundingError, load_grounding
 from scout.retrieval.filters import Filters
 from scout.retrieval.pool import Connection, open_pool
@@ -61,6 +66,9 @@ LabelsOption = Annotated[
         "--labels", help="Where relevance labels are kept. They hold Airbnb ids: never commit them."
     ),
 ]
+
+#: Gitignored: a run is published by summarizing it, never by committing it.
+RUNS: Final = Path("eval/runs")
 
 _EXIT_USAGE: Final = 2
 _EXIT_INTERRUPTED: Final = 130
@@ -106,6 +114,7 @@ class _Corpus:
     #: When it was loaded. Every load changes it, one of the same release too.
     loaded_at: datetime
     listings: Retriever
+    encoder: Encoder
 
     def filters_for(self, query: EvalQuery) -> Filters:
         """The query's expected filters by id.
@@ -146,11 +155,13 @@ def _open_corpus(settings: Settings) -> Iterator[_Corpus]:
             with pool.connection() as conn:
                 grounding = load_grounding(conn)
                 snapshot, loaded_at = _read_snapshot(conn)
+            encoder = _EncoderOnFirstUse(settings)
             yield _Corpus(
                 grounding=grounding,
                 snapshot=snapshot,
                 loaded_at=loaded_at,
-                listings=Retriever.from_pool(pool, _EncoderOnFirstUse(settings), settings=settings),
+                listings=Retriever.from_pool(pool, encoder, settings=settings),
+                encoder=encoder,
             )
     except (GroundingError, RetrievalError, psycopg.Error) as exc:
         # The search embeds the query itself, and reports a model that is not
@@ -372,3 +383,112 @@ def label(
         except (KeyboardInterrupt, EOFError) as exc:
             typer.secho("\ninterrupted; the answers saved so far are kept", err=True)
             raise typer.Exit(code=_EXIT_INTERRUPTED) from exc
+
+
+def _cases(
+    eval_set: Sequence[EvalQuery], corpus: _Corpus, *, directory: Path, dims: int
+) -> list[Case]:
+    """Every query that matches a listing, with its exact answer and its labels.
+
+    Raises:
+        LabelError: if one of them was never judged, or labels do not belong to the set.
+    """
+    unclaimed = _unclaimed(directory, eval_set)
+    if unclaimed:
+        raise LabelError("; ".join(unclaimed))
+    cases = []
+    for query in eval_set:
+        filters = corpus.filters_for(query)
+        matches = count_listings(filters, corpus.listings).count
+        if not matches:
+            continue
+        labels = load_labels(directory, query, corpus.snapshot)
+        if not labels.judged:
+            raise LabelError(f"{query.slug} matches listings, and {directory} has none judged")
+        ranked = corpus.listings.search_exact(filters, query.semantic_query, limit=TRUTH_DEPTH)
+        (vector,) = check_vectors(
+            corpus.encoder.encode([query.semantic_query]), expected=1, dims=dims
+        )
+        truth = [Found(listing.source_listing_id, listing.distance) for listing in ranked]
+        cases.append(Case(query, filters, vector, matches, truth, labels))
+    return cases
+
+
+def _scout_commit() -> str:
+    """The commit this code is at, so that two runs can be shown to have used the same."""
+
+    def git(*arguments: str) -> str:
+        command = ["git", "-C", str(Path(__file__).parent), *arguments]
+        # Fixed words, and nothing a user typed.
+        done = subprocess.run(command, capture_output=True, text=True, check=True)  # noqa: S603
+        return done.stdout.strip()
+
+    try:
+        changed = git("status", "--porcelain", "--untracked-files=no")
+        return git("rev-parse", "HEAD") if not changed else "not committed"
+    except (OSError, subprocess.CalledProcessError):
+        return "not recorded"
+
+
+@eval_app.command("retrieval")
+def retrieval(
+    cold_rounds: Annotated[
+        int, typer.Option("--cold-rounds", min=1, help="Searches timed on a new connection each.")
+    ] = 2,
+    warm_rounds: Annotated[
+        int, typer.Option("--warm-rounds", min=1, help="Searches timed on a used connection.")
+    ] = 5,
+    max_busy_cores: Annotated[
+        float, typer.Option("--max-busy-cores", help="Stop if other work uses more than this.")
+    ] = 0.5,
+    queries: QueriesOption = DEFAULT_QUERIES,
+    labels: LabelsOption = DEFAULT_LABELS,
+) -> None:
+    """Compare Brindle, pgvector and exact search on the same filtered searches.
+
+    What each finds of the true ten nearest listings, how many of its first five were judged
+    good answers, and how long it takes, cold and warm. Prints a page, and writes the whole
+    run to one file under eval/runs. Leaves no data or index changed. It needs the machine to
+    itself, and stops when other work is running.
+    """
+    settings = get_settings()
+    eval_set = _load_queries(queries)
+    with _open_corpus(settings) as corpus:
+        try:
+            # Now, and not after minutes of measuring.
+            RUNS.mkdir(exist_ok=True)
+            cases = _cases(eval_set, corpus, directory=labels, dims=settings.embedding_dims)
+            manifest, scored = measure_retrieval(
+                settings.database_url,
+                cases,
+                indexed_amenities=corpus.listings.lookups.indexed_amenities,
+                ef_search=settings.ef_search,
+                fanout_cap=settings.disjunction_fanout_cap,
+                cold_rounds=cold_rounds,
+                warm_rounds=warm_rounds,
+                max_busy_cores=max_busy_cores,
+                on_stage=lambda stage: typer.echo(stage, err=True),
+            )
+            corpus.refuse_a_reload()
+            run = {
+                **manifest,
+                "scout_commit": _scout_commit(),
+                "ef_search": settings.ef_search,
+                "fanout_cap": settings.disjunction_fanout_cap,
+                "rounds": {"cold": cold_rounds, "warm": warm_rounds},
+                # The database URL carries a password, and the keys are keys.
+                "settings": settings.model_dump(
+                    mode="json", exclude={"database_url", "anthropic_api_key", "langsmith_api_key"}
+                ),
+                "nothing_matches": len(eval_set) - len(cases),
+                "summary": summarize_run(scored, ef_search=settings.ef_search),
+                "queries": [asdict(query) for query in scored],
+            }
+            stamp = manifest["started_at"].replace(":", "").replace("+0000", "Z")
+            path = RUNS / f"retrieval-{stamp}.json"
+            path.write_text(json.dumps(run, indent=1) + "\n", encoding="utf-8")
+        except (EvalSetError, LabelError, MeasurementError, EmbeddingError, OSError) as exc:
+            _fail("nothing was measured", exc)
+    for line in report(run):
+        typer.echo(line)
+    typer.echo(f"\nwritten to {path}")

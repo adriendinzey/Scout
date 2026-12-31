@@ -35,7 +35,7 @@ import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final
 
 import numpy as np
 import psycopg
@@ -153,10 +153,14 @@ class PoolCeiling:
 
 
 def summarize(samples: Sequence[Sample]) -> Latency:
+    """These samples' `latency_of`."""
+    return latency_of([sample.latency_ms for sample in samples])
+
+
+def latency_of(values: Sequence[float]) -> Latency:
     """The median and 95th percentile, interpolated linearly, and the extremes."""
-    if not samples:
+    if not values:
         raise MeasurementError("there are no samples to summarize")
-    values = [sample.latency_ms for sample in samples]
     p50, p95 = np.percentile(values, [50, 95])
     return Latency(
         samples=len(values),
@@ -360,6 +364,60 @@ def read_memory_limit(conn: Connection) -> int:
         conn, sql.SQL("SELECT pg_read_file(%s, 0, 64, true)"), ("/sys/fs/cgroup/memory.max",)
     )
     return parse_memory_limit("max" if limit is None else str(limit), machine)
+
+
+#: Server settings that change what a measurement of a search means.
+SERVER_SETTINGS: Final = (
+    "server_version",
+    "shared_buffers",
+    "work_mem",
+    "maintenance_work_mem",
+    "max_connections",
+    "max_parallel_workers_per_gather",
+    "random_page_cost",
+    "effective_cache_size",
+    "jit",
+    "brindle.cache_max_mb",
+    "hnsw.max_scan_tuples",
+    "hnsw.scan_mem_multiplier",
+)
+
+
+def describe_server(conn: Connection) -> dict[str, Any]:
+    """The machine, versions, settings and snapshot that numbers measured on it belong to."""
+    for extension in ("brindle", "vector"):  # so that their settings exist to be read
+        conn.execute(sql.SQL("LOAD {}").format(sql.Literal(extension)))
+    cpuinfo = read_server_file(conn, "/proc/cpuinfo").splitlines()
+    models = [line.partition(":")[2].strip() for line in cpuinfo if line.startswith("model name")]
+    snapshot = conn.execute("SELECT city, snapshot_date, listing_count FROM data_snapshot")
+    city, snapshot_date, listings = snapshot.fetchone() or (None, None, None)
+    if listings is None or snapshot_date is None:
+        raise MeasurementError("data_snapshot is empty: run `scout data load` first")
+    return {
+        "machine": {
+            "cpu": models[0] if models else "unknown",
+            "cores": len(models),
+            "memory_bytes": parse_status(read_server_file(conn, "/proc/meminfo"))["MemTotal"],
+            "kernel": read_server_file(conn, "/proc/sys/kernel/osrelease").strip(),
+        },
+        "memory_limit_bytes": read_memory_limit(conn),
+        "server": {
+            # None where this version of an extension has no such setting.
+            name: _value(conn, sql.SQL("SELECT current_setting(%s, true)"), (name,))
+            for name in SERVER_SETTINGS
+        },
+        "extensions": dict(
+            conn.execute(
+                "SELECT extname, extversion FROM pg_extension WHERE extname IN ('brindle','vector')"
+            ).fetchall()
+        ),
+        "brindle_commit": read_server_file(conn, "/etc/brindle-commit.txt").strip(),
+        "snapshot": {
+            "city": city,
+            "date": snapshot_date.isoformat(),
+            "listings": listings,
+        },
+    }
 
 
 def index_size_pages(conn: Connection) -> int:
@@ -579,6 +637,13 @@ def measure_cached_mb(
         return smallest_fitting_mb(fits, start=start)
 
 
+@dataclass(slots=True)
+class OwnWork:
+    """What a phase has used of the machine itself, past the one core it always may."""
+
+    extra_core_s: float = 0.0
+
+
 class LoadWatch:
     """Stops a run whose timings would include other work on the machine.
 
@@ -586,7 +651,9 @@ class LoadWatch:
     of ours runs, so all the load is somebody else's, but that says nothing
     about the phase. During one, the searching client and its server process
     take turns, so together they fill at most one core, and what is above that
-    is somebody else's. That reading is a lower bound, with one exception: a
+    is somebody else's. A search that Postgres runs on several cores has to be
+    added to the `OwnWork` a phase is given, or it would count as other work.
+    That reading is a lower bound, with one exception: a
     cold phase closes a connection per sample, and the old server process can
     still be exiting as the next one starts, which counts a little of our own
     work as other work. It can only make the run stricter.
@@ -622,10 +689,12 @@ class LoadWatch:
         self._refuse_over_limit(when, self.idle[when])
 
     @contextmanager
-    def during(self, phase: str) -> Iterator[None]:
+    def during(self, phase: str) -> Iterator[OwnWork]:
         """Watch the machine while `phase` runs, then once more after it."""
-        before = self._stat()
-        yield
-        self.busy_at_least[phase] = max(0.0, busy_cores(before, self._stat()) - 1)
+        own = OwnWork()
+        before, started = self._stat(), time.monotonic()
+        yield own
+        ours = 1 + own.extra_core_s / (time.monotonic() - started)
+        self.busy_at_least[phase] = max(0.0, busy_cores(before, self._stat()) - ours)
         self._refuse_over_limit(f"during the {phase} searches", self.busy_at_least[phase])
         self.check(f"after the {phase} searches")

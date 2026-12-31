@@ -6,7 +6,7 @@ The query set and its relevance labels. Method: [`../docs/EVALUATION.md`](../doc
 eval/
 ├── queries/queries.toml   ← committed: the queries and what each should parse to
 ├── labels/                ← GITIGNORED: one JSON file of judgements per query
-└── runs/                  ← GITIGNORED: report output from each named run
+└── runs/                  ← GITIGNORED: one file for each run
 ```
 
 Claude drafted the queries and their expected filters. No person has reviewed the whole set yet.
@@ -87,6 +87,25 @@ these queries. Claude judged its 61 queries after that:
 
 **Do not edit or remove a query once it has labels or a score.** A query Scout does
 badly on is a finding.
+
+## Comparing the search methods
+
+```bash
+uv run scout eval retrieval
+```
+
+This compares Brindle, pgvector and exact search on the queries that match anything, prints a
+page and writes the run to `runs/`. It calls no model. [What it measures, and what could tilt
+it](../docs/EVALUATION.md#retrieval).
+
+- **It needs the machine to itself for about six minutes,** and stops if other work uses more
+  than half a core. Close other sessions and stop other containers first.
+- **It needs every query that matches anything to have a label,** so run it in the main clone.
+- **It leaves no data and no index changed.** To see what ordinary indexes on the filters would
+  do, it builds 29 of them in a transaction that is rolled back. Searches go on meanwhile, and
+  anything that writes to `listings` waits until it ends. One trace stays: PostgreSQL's estimate
+  of how many rows `listings` has is brought up to date, as `ANALYZE` would.
+- `--cold-rounds` and `--warm-rounds` set how often each search is timed (2 and 5).
 
 ## Why labels and runs are not committed
 
