@@ -11,18 +11,18 @@ One search is one **attempt**:
    checked the way every corpus vector was: the configured width, unit length.
    A query vector that is not unit length still ranks -- wrongly, and silently.
 2. **Compose** the statements with `filters_to_sql`: one per disjunction branch,
-   or a single post-filtered one past the fan-out cap.
+   or a single one past the fan-out cap.
 3. **Run** the branches one after another, on one pooled connection, inside one
-   transaction that first sets `brindle.ef_search`. Sequential, not concurrent:
-   concurrent branches would need a connection each, every connection decodes
-   its own copy of the index, and a few milliseconds saved would cost a few
-   hundred megabytes per branch.
+   transaction that first sets `brindle.ef_search`. Postgres decides how it answers
+   each: from the index, or by comparing every listing that matches where it expects
+   that to be quicker, or the index to come back short. The plan is read first, so the
+   record says which.
 4. **Merge** by distance, keep each listing once, truncate to the limit.
-5. **Check** every listing instead, if that came to fewer than the limit, so that a
-   short result is all that matches.
-6. **Record** an `Attempt`: the filters, each branch's real row count and
-   latency, whether any condition was applied after the scan, and whether every
-   listing was checked.
+5. **Check** every listing instead, if the index was used and that came to fewer than
+   the limit, so that a short result is all that matches.
+6. **Record** an `Attempt`: the filters, each branch's real row count, latency and
+   whether the index answered it, whether any condition was applied after the scan,
+   and whether every listing was checked.
 
 **A failure is never an empty result.** "Nothing matched" and "the database
 refused the query" look identical to the agent, which would start loosening
@@ -40,7 +40,6 @@ from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Final
-from weakref import WeakKeyDictionary
 
 import numpy as np
 import psycopg
@@ -50,7 +49,7 @@ from psycopg.rows import DictRow, dict_row
 from scout.config import Settings
 from scout.data.document import plain_text
 from scout.data.embed import Encoder, check_vectors
-from scout.data.index import BRINDLE_INDEX, plan_nodes
+from scout.data.index import BRINDLE_INDEX, PlanNode, plan_nodes
 from scout.retrieval.filters import Filters
 from scout.retrieval.pool import Connection, Pool
 from scout.retrieval.query import (
@@ -134,16 +133,18 @@ class BranchRun:
     #: Rows the statement actually returned, before the merge.
     rows: int
     latency_ms: float
+    #: Whether Brindle's index ranked them. If not, Postgres compared every listing that
+    #: matches, which finds the true closest.
+    from_index: bool
 
 
 @dataclass(frozen=True, slots=True)
 class Attempt:
     """The record of one search, for the trace and for the evaluation.
 
-    Everything that makes two searches incomparable is here. A post-filter or a
-    capped fan-out weakens recall; an evaluation that could not see which
-    attempts were degraded would be averaging two different things into one
-    number.
+    Everything that makes two searches incomparable is here. A post-filter weakens
+    recall, and an exact scan has none to lose; an evaluation that could not see which
+    attempts were which would be averaging two different things into one number.
     """
 
     filters: Filters
@@ -153,32 +154,21 @@ class Attempt:
     #: `brindle.ef_search` in force for every branch.
     ef_search: int
     branches: tuple[BranchRun, ...]
-    #: Branches the disjunctions asked for. Exceeds `len(branches)` exactly
-    #: when `fanout_capped` forced a single post-filtered statement.
-    requested_branches: int
-    fanout_capped: bool
     #: Columns tested after the ranked scan rather than inside it.
     post_filter_columns: tuple[str, ...]
     #: Nullable columns a condition was applied to, so listings missing the
     #: value were excluded. An answer has to say so.
     null_excluding_columns: tuple[str, ...]
-    #: What the index found by itself: after the merge, the dedupe, and the truncation.
-    index_rows: int
-    #: Whether every searchable listing was then checked, because `index_rows` fell
-    #: short of `limit`. The candidates are then exact, whatever the branches missed.
-    #: Searchable means it has an embedding: one waiting to be embedded again is in
-    #: no search and no count.
+    #: What the index found by itself: the rows of the branches it answered, after the
+    #: merge, the dedupe, and the truncation. None when it answered none of them.
+    index_rows: int | None
+    #: Whether every searchable listing was checked, so that the candidates are the true
+    #: closest: by Postgres, which answered every branch that way, or by the check that
+    #: follows when the index was used and fewer than `limit` came back. Searchable means
+    #: it has an embedding: one waiting to be embedded again is in no search and no count.
     exact: bool
-    #: Candidates returned. `index_rows`, unless the search was exact.
+    #: Candidates returned.
     rows: int
-    #: No earlier branch on this connection had completed against this index,
-    #: so this attempt's first scan paid Brindle's one-time decode -- hundreds of
-    #: milliseconds where a warm search takes a few. Latency is only comparable
-    #: between attempts that agree on this and on `exact`. Two things it cannot
-    #: see: a scan cancelled partway may or may not have left the index decoded,
-    #: and an index larger than `brindle.cache_max_mb` makes every search decode
-    #: again.
-    cold: bool
     embed_ms: float
     #: The whole attempt, embedding included.
     latency_ms: float
@@ -187,10 +177,12 @@ class Attempt:
     def weakened_by(self) -> tuple[str, ...]:
         """The `post_filter_columns` that make this result weaker than it looks.
 
-        Not the longest stay in a search that filled its limit. On 92,633 made-up listings a
-        stay of up to 90 nights cost 0.7 points of recall at most. A longer one costs more,
-        and how much was not measured (`docs/ARCHITECTURE.md` § 4).
+        None in an exact one. And not the longest stay in a search that filled its limit. On
+        92,633 made-up listings a stay of up to 90 nights cost 0.7 points of recall at most. A
+        longer one costs more, and how much was not measured (`docs/ARCHITECTURE.md` § 4).
         """
+        if self.exact:
+            return ()
         harmless = LONGEST_STAY if self.rows >= self.limit else None
         return tuple(column for column in self.post_filter_columns if column != harmless)
 
@@ -202,6 +194,11 @@ class Attempt:
     def found_all(self) -> bool:
         """Whether the candidates are every searchable listing that matches."""
         return self.exact and self.rows < self.limit
+
+    @property
+    def scans(self) -> int:
+        """How many statements searched: the branches, and the check after them if there was one."""
+        return len(self.branches) + (self.exact and self.index_rows is not None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -279,40 +276,36 @@ _NEIGHBOURHOOD_NAMES: Final = "SELECT id, name FROM neighbourhoods"
 _ROOM_TYPE_NAMES: Final = "SELECT id, name FROM room_types"
 _PROPERTY_TYPE_NAMES: Final = "SELECT id, name FROM property_types"
 
-# Whether the index is valid, and its oid -- or no row when it is not on the
-# table. Resolved through the search path, as the search's own unqualified
-# `listings` is, so this checks the table a search will actually read.
+# Whether the index is valid, or no row when it is not on the table. Resolved
+# through the search path, as the search's own unqualified `listings` is, so this
+# checks the table a search will actually read.
 _BRINDLE_INDEX_STATE: Final = (
-    "SELECT i.indisvalid, i.indexrelid::int8 FROM pg_index AS i "
+    "SELECT i.indisvalid FROM pg_index AS i "
     "WHERE i.indexrelid = to_regclass(%s) AND i.indrelid = to_regclass('listings')"
 )
 
 
-# Any: a row of `_BRINDLE_INDEX_STATE`, a bool and an int8 as psycopg adapts them.
-def _require_brindle_index(state: tuple[Any, ...] | None) -> int:
+# Any: a row of `_BRINDLE_INDEX_STATE`, a bool as psycopg adapts it.
+def _require_brindle_index(state: tuple[Any, ...] | None) -> None:
     """Refuse to search a table the Brindle index is not on.
 
     Without it a ranked search does not fail: the planner scans the table and
     sorts by exact distance, which returns correct rows, slowly, with none of
-    the in-index filtering Scout exists to measure. A dropped index -- the
-    documented first step of a reload -- would otherwise turn every number
-    measured afterwards into exact search reported under Brindle's name.
+    the in-index filtering Scout exists to measure. That is a database somebody has
+    not finished setting up, and it should say so.
 
-    `state` is the row `_BRINDLE_INDEX_STATE` returned. Returns the index's
-    oid, which changes when a rebuild swaps a new index in.
+    `state` is the row `_BRINDLE_INDEX_STATE` returned.
     """
     if state is None:
         raise RetrievalError(
             f"{BRINDLE_INDEX} is not on the listings table, so every search would be an "
             f"exact scan rather than a filtered index search; run `scout data index`"
         )
-    valid, oid = state
-    if valid is not True:
+    if state[0] is not True:
         raise RetrievalError(
             f"{BRINDLE_INDEX} exists but is not valid -- a build that did not finish -- "
             f"so it cannot serve a search; run `scout data index`"
         )
-    return int(oid)
 
 
 def _load_lookups(conn: Connection) -> Lookups:
@@ -406,10 +399,8 @@ def _candidate(row: Mapping[str, Any], lookups: Lookups) -> Candidate:
 #
 # Custom plans, always. psycopg prepares a statement on the server after it has
 # run five times, and Postgres may then switch to a generic plan, planned
-# without the query vector or the limit. On London the generic plan still takes
-# the filter as `Index Cond`, but nothing would notice the day it stopped: the
-# rows would be the same, from an exact scan. Forcing a custom plan makes the
-# plan the tests check the plan that runs, however often a shape repeats.
+# without the values. Forcing a custom plan makes the plan that is read, for the
+# attempt's record, the plan that runs, however often a shape repeats.
 _SET_ATTEMPT_LIMITS: Final = (
     "SELECT set_config('brindle.ef_search', %s, true), "
     "set_config('statement_timeout', %s, true), "
@@ -446,18 +437,12 @@ _EXPLAIN: Final = sql.SQL("EXPLAIN (COSTS OFF, FORMAT JSON) {}")
 # Taken before the index is checked, and held until the attempt commits. A
 # reload's DROP INDEX needs an exclusive lock on the table, so from here on it
 # waits for this attempt instead of landing between the check and the first
-# branch -- where that branch would plan the exact scan the check had just
-# ruled out. The index is checked on every attempt, not only at startup,
-# because the reload that drops it can happen under a process already running.
+# branch, or between reading a branch's plan and running it. The index is checked
+# on every attempt, not only at startup, because the reload that drops it can
+# happen under a process already running.
 _LOCK_LISTINGS: Final = sql.SQL("LOCK TABLE {} IN ACCESS SHARE MODE").format(
     sql.Identifier("listings")
 )
-
-# The index each connection has decoded, by oid. A connection that has not yet
-# searched *this* index -- a new backend, or a warm one after a rebuild swapped
-# a new index in -- pays the decode on its next search. Weak, so a connection
-# the pool closes drops out.
-_DECODED_INDEX: WeakKeyDictionary[Connection, int] = WeakKeyDictionary()
 
 # The least time a checkout is given, however little the query has left. An idle
 # pool hands a connection over in about a millisecond, so this delays nothing;
@@ -475,11 +460,26 @@ class _BranchRows:
     query: RetrievalQuery
     rows: list[DictRow]
     latency_ms: float
+    from_index: bool
 
 
 def _fetch_branch(cursor: psycopg.Cursor[DictRow], query: RetrievalQuery) -> list[DictRow]:
     cursor.execute(query.statement, query.params)
     return cursor.fetchall()
+
+
+def _index_scans(conn: Connection, query: RetrievalQuery) -> dict[str, PlanNode]:
+    """The indexes the server would answer ``query`` from, each with its part of the plan.
+
+    It is what then happens, because every transaction here has each statement planned
+    with its values (`plan_cache_mode`) and holds the table's indexes as they are.
+    """
+    return {
+        str(node["Index Name"]): node
+        for (document,) in conn.execute(_EXPLAIN.format(query.statement), query.params)
+        for node in plan_nodes(document[0]["Plan"])
+        if "Index Name" in node
+    }
 
 
 def _refuse_an_index(conn: Connection, query: RetrievalQuery) -> None:
@@ -488,12 +488,7 @@ def _refuse_an_index(conn: Connection, query: RetrievalQuery) -> None:
     An index would return plausible listings in a plausible order, and nothing
     in the rows would say that some were missing.
     """
-    used = {
-        str(node["Index Name"])
-        for (document,) in conn.execute(_EXPLAIN.format(query.statement), query.params)
-        for node in plan_nodes(document[0]["Plan"])
-        if "Index Name" in node
-    }
+    used = _index_scans(conn, query)
     if used:
         raise RetrievalError(
             f"exact search would have used {', '.join(sorted(used))}, so its result would not "
@@ -623,25 +618,20 @@ class Retriever:
 
         **A short or empty result is every searchable listing that matches**
         (`found_all`), unless the query ran out of time before that could be checked.
-        The index alone cannot promise that. Its walk has a budget, and when a
-        handful of listings in the whole table match, it often ends before it
-        reaches them. A post-filter (`attempt.post_filtered`, which a capped
-        fan-out also sets) is worse: it is applied to the at most `ef_search`
-        rows the scan returned, so nothing can come back while thousands match.
-        So when the index falls short of `limit`, every row is read instead. On
-        London that took about 50 ms when few listings matched, and about 140 when
-        a capped fan-out matched 16,660. A search whose index fills the limit
-        never pays it. The attempt keeps what the index found by itself, in `index_rows`.
+        Postgres reads every row where it expects the index to be slower, or to return
+        fewer than `limit` though more match. It goes by an estimate, and the index
+        cannot promise more by itself. Its walk has a budget, and when a handful of
+        listings in the whole table match, it often ends before it reaches them. So
+        when the index was used and the search fell short of `limit`, every row is read
+        as well. A search whose index fills the limit never pays for that. The attempt
+        keeps what the index found by itself, in `index_rows`.
 
         With `exact_when_short` off the index's answer stands, short or not, and
         only a count says how many listings match. That is for measuring the
         index, not for answering a query.
 
         Raises:
-            ValueError: if `semantic_query` is blank, or `limit` is below 1 or
-                above `ef_search`. A ranked scan returns at most `ef_search`
-                rows, so a larger limit would be silently cut short -- the
-                under-return an agent misreads as an over-constrained search.
+            ValueError: if `semantic_query` is blank, or `limit` is below 1.
             RetrievalError: if the query cannot be embedded, the Brindle index
                 is no longer on the table, one statement runs longer than the
                 query's whole wall-clock budget (or, with a deadline, than what
@@ -654,11 +644,6 @@ class Retriever:
         ef_search = self._settings.ef_search
         if limit < 1:
             raise ValueError(f"limit must be at least 1, got {limit}")
-        if limit > ef_search:
-            raise ValueError(
-                f"limit ({limit}) exceeds ef_search ({ef_search}); a ranked Brindle scan "
-                f"returns at most ef_search rows, so the rest would be silently dropped"
-            )
 
         started = time.perf_counter()
         vector = self._embed(semantic_query)
@@ -671,14 +656,15 @@ class Retriever:
             fanout_cap=self._settings.disjunction_fanout_cap,
             select_columns=DEFAULT_SELECT_COLUMNS,
         )
-        branches, cold = self._run(plan, ef_search=ef_search, semantic_query=semantic_query)
-        candidates = merge_candidates(
-            ([_candidate(row, self._lookups) for row in branch.rows] for branch in branches),
-            limit,
-        )
-        index_rows = len(candidates)
-        exact = self._settings.exact_when_short and index_rows < limit
-        if exact:
+        branches = self._run(plan, ef_search=ef_search, semantic_query=semantic_query)
+        found = [
+            (branch.from_index, [_candidate(row, self._lookups) for row in branch.rows])
+            for branch in branches
+        ]
+        candidates = merge_candidates((rows for _, rows in found), limit)
+        by_index = [rows for from_index, rows in found if from_index]
+        exact = not by_index
+        if by_index and self._settings.exact_when_short and len(candidates) < limit:
             checked = self._check_every_row(candidates, filters, vector, semantic_query, limit)
             exact = checked is not None
             candidates = candidates if checked is None else checked
@@ -692,17 +678,15 @@ class Retriever:
                     branch=MappingProxyType(dict(branch.query.branch)),
                     rows=len(branch.rows),
                     latency_ms=branch.latency_ms,
+                    from_index=branch.from_index,
                 )
                 for branch in branches
             ),
-            requested_branches=plan.requested_branches,
-            fanout_capped=plan.fanout_capped,
             post_filter_columns=plan.post_filter_columns,
             null_excluding_columns=plan.null_excluding_columns,
-            index_rows=index_rows,
+            index_rows=len(merge_candidates(by_index, limit)) if by_index else None,
             exact=exact,
             rows=len(candidates),
-            cold=cold,
             embed_ms=embed_ms,
             latency_ms=_elapsed_ms(started),
         )
@@ -798,34 +782,29 @@ class Retriever:
         wait_s = max(_MIN_CHECKOUT_S, min(self._pool.timeout, self._budget_s))
         return self._pool.connection(timeout=wait_s)
 
-    def _run(
-        self, plan: QueryPlan, *, ef_search: int, semantic_query: str
-    ) -> tuple[list[_BranchRows], bool]:
-        """Every branch, in order, on one connection and in one transaction.
-
-        Returns the branches' rows, and whether the connection was cold.
-        """
+    def _run(self, plan: QueryPlan, *, ef_search: int, semantic_query: str) -> list[_BranchRows]:
+        """Every branch, in order, on one connection and in one transaction."""
         results: list[_BranchRows] = []
         ready = False
         try:
             with self._connection() as conn, conn.transaction():
                 conn.execute(_SET_ATTEMPT_LIMITS, (str(ef_search), self._statement_timeout_ms))
                 conn.execute(_LOCK_LISTINGS)
-                index_oid = _require_brindle_index(
+                _require_brindle_index(
                     conn.execute(_BRINDLE_INDEX_STATE, (BRINDLE_INDEX,)).fetchone()
                 )
                 ready = True
-                cold = _DECODED_INDEX.get(conn) != index_oid
                 with conn.cursor(row_factory=dict_row) as cursor:
                     for query in plan.queries:
                         if self._remaining_s is not None:
                             cursor.execute(_SET_STATEMENT_TIMEOUT, (self._statement_timeout_ms,))
+                        # An index ranks only what it gives the order of. One read for its
+                        # filter alone hands over every match, which Postgres then sorts.
+                        scan = _index_scans(conn, query).get(BRINDLE_INDEX, {})
                         started = time.perf_counter()
                         rows = _fetch_branch(cursor, query)
-                        # The first ranked scan paid the decode, whatever a
-                        # later branch does.
-                        _DECODED_INDEX[conn] = index_oid
-                        results.append(_BranchRows(query, rows, _elapsed_ms(started)))
+                        took = _elapsed_ms(started)
+                        results.append(_BranchRows(query, rows, took, "Order By" in scan))
         except psycopg.Error as exc:
             total = len(plan.queries)
             if not ready:
@@ -838,7 +817,7 @@ class Retriever:
                 f"the search for {semantic_query!r} failed {where}; nothing from this "
                 f"attempt is returned: {exc}"
             ) from exc
-        return results, cold
+        return results
 
     def search_exact(
         self, filters: Filters, semantic_query: str, *, limit: int

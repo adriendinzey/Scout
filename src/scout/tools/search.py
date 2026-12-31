@@ -161,11 +161,9 @@ def short_result_note(search: SearchResult) -> str | None:
     ``None`` when the search filled its limit. Usually that these are all of them,
     because every searchable listing was checked. When the check is turned off, or
     ran out of time, one sentence on why they may not be, because the model cannot see
-    it: conditions the
-    index could not take were applied to the at most ``ef_search`` rows the
-    ranked scan returned on the others alone (on London a 3x2 disjunction
-    returned 11 of 100 while 5,276 matched), and even fully pushed down, when few
-    listings match, the index can miss most of them (on London, 4 of 8 on average).
+    it: conditions the index could not take were applied to the at most ``ef_search``
+    rows the ranked scan returned on the others alone, and even fully pushed down, when
+    few listings match, the index can miss some of them.
     """
     attempt = search.attempt
     if attempt.rows >= attempt.limit:
@@ -215,7 +213,7 @@ class SearchListingsResult:
             ],
         }
         post_filtered = filter_arguments(attempt.weakened_by, attempt.filters)
-        if post_filtered and not attempt.exact:
+        if post_filtered:
             body["post_filtered"] = post_filtered
         excludes_unknown = filter_arguments(attempt.null_excluding_columns, attempt.filters)
         if excludes_unknown:
@@ -253,8 +251,6 @@ class SearchListings(Tool[SearchListingsInput]):
     ) -> SearchListingsInput:
         """The limit held to the configured candidate pool.
 
-        The pool never exceeds `ef_search`, and a ranked scan returns at most
-        that many rows, so a larger limit would be cut short without a word.
         The limit that runs is the one recorded and the one the result shows.
         """
         pool = context.services.settings.candidate_pool

@@ -1,27 +1,7 @@
-"""What the Brindle index costs to query: cold and warm latency, and memory per backend.
+"""What a published timing needs beside it: the machine, the versions, the builds, the load.
 
-A Brindle scan walks a decoded copy of the whole index that belongs to one
-backend. The first scan on a connection decodes it; later scans reuse it. So
-there are two latencies, not one, and every connection holds its own copy. This
-module measures both, and how large that copy is.
-
-**Every sample carries proof of which kind it was.** Timing alone cannot say
-whether a "cold" query was cold: a pool may have handed back a used connection.
-PostgreSQL counts the index pages each statement reads, and a decode reads all
-of them where a cached scan reads only the metapage. A cold sample that did not
-decode, or a warm one that did, raises instead of being averaged in.
-
-**Memory is two numbers, because they answer different questions.**
-
-- *Private memory* is `RssAnon` plus `VmSwap` from the backend's own
-  `/proc/self/status`: what one more connection costs the machine. Total RSS
-  would be wrong here. It also counts the shared-buffer pages the decode read,
-  which exist once for the whole server. `pg_backend_memory_contexts` would be
-  wrong the other way: it sees only PostgreSQL's allocator, and Brindle's cache
-  lives in Rust's heap.
-- *The size Brindle counts against `brindle.cache_max_mb`* decides whether the
-  copy is kept at all. It is found by lowering the setting until a second query
-  has to decode again.
+`scout eval retrieval` times searches, and its numbers mean something only with what they
+were measured on, and only from a machine doing nothing else.
 
 Everything is read from the database server, `/proc` included, so the machine
 described is the one the numbers came from even if the client runs elsewhere.
@@ -32,7 +12,7 @@ database's user has. Nothing here writes: every connection is read-only.
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Final
@@ -40,16 +20,13 @@ from typing import Any, Final
 import numpy as np
 import psycopg
 from psycopg import sql
-from psycopg.rows import TupleRow, dict_row
+from psycopg.rows import TupleRow
 
-from scout.data.index import BRINDLE_INDEX, PlanNode, plan_nodes
+from scout.data.index import BRINDLE_INDEX
 
 Connection = psycopg.Connection[TupleRow]
 
 APPLICATION_NAME: Final = "scout-measure"
-
-#: The largest value Brindle accepts for `brindle.cache_max_mb`.
-MAX_CACHE_MB: Final = 65_536
 
 #: How long the machine is watched for other work, each time it is checked.
 QUIET_WINDOW_S: Final = 2.0
@@ -60,29 +37,6 @@ class MeasurementError(RuntimeError):
 
 
 # ------------------------------------------------------------- pure logic --
-
-
-@dataclass(frozen=True, slots=True)
-class Probe:
-    """One ranked search to time, under the name of its filter set."""
-
-    filters: str
-    statement: sql.Composed
-    params: tuple[object, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class Sample:
-    """One timed search, and how many index pages it read."""
-
-    filters: str
-    latency_ms: float
-    index_pages: int
-    #: Of those, the pages shared buffers did not hold. They came from the
-    #: operating system or the disk, which is a cost of the server's state
-    #: rather than of the connection's.
-    unbuffered_pages: int
-    rows: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,21 +54,9 @@ class Latency:
 class BackendMemory:
     """One backend's memory, in bytes, as `/proc/self/status` reports it."""
 
-    #: Belongs to this backend alone, whether in memory or swapped out.
+    #: `RssAnon` and `VmSwap`: what belongs to this backend alone, in memory or swapped out.
+    #: Total RSS would also count the shared buffers it has touched, which exist once.
     private: int
-    #: Shared-buffer pages this backend has touched. One copy serves them all.
-    shared: int
-    #: What `pg_backend_memory_contexts` adds up to. Kept to show what it misses.
-    contexts: int
-
-
-@dataclass(frozen=True, slots=True)
-class MemoryRun:
-    """One backend's memory before its first search, after it, and after many."""
-
-    before: BackendMemory
-    after_first: BackendMemory
-    after_many: BackendMemory
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,24 +81,6 @@ class BuildRecord:
     slowest_seconds: float
 
 
-@dataclass(frozen=True, slots=True)
-class PoolCeiling:
-    """The most pooled connections the database server has room for, and why."""
-
-    budget_bytes: int
-    by_memory: int
-    by_cpu: int
-
-    @property
-    def connections(self) -> int:
-        return min(self.by_memory, self.by_cpu)
-
-
-def summarize(samples: Sequence[Sample]) -> Latency:
-    """These samples' `latency_of`."""
-    return latency_of([sample.latency_ms for sample in samples])
-
-
 def latency_of(values: Sequence[float]) -> Latency:
     """The median and 95th percentile, interpolated linearly, and the extremes."""
     if not values:
@@ -169,65 +93,6 @@ def latency_of(values: Sequence[float]) -> Latency:
         minimum=min(values),
         maximum=max(values),
     )
-
-
-def decoded_index(sample: Sample, index_size_pages: int) -> bool:
-    """Whether this search decoded the index rather than reusing a decoded copy.
-
-    A decode reads every page and a cached scan reads one, so any threshold
-    between them separates the two; half is far from both.
-    """
-    return sample.index_pages > index_size_pages / 2
-
-
-def check_all_decoded(samples: Sequence[Sample], index_size_pages: int, *, what: str) -> None:
-    """Refuse a cold set containing a search that did not pay for the decode."""
-    warm = [sample for sample in samples if not decoded_index(sample, index_size_pages)]
-    if warm:
-        raise MeasurementError(
-            f"{len(warm)} of {len(samples)} {what} searches did not decode the index: they read "
-            f"as few as {min(s.index_pages for s in warm)} of its {index_size_pages:,} pages. "
-            "Either the connection had searched before, or the plan did not use the index"
-        )
-
-
-def check_none_decoded(samples: Sequence[Sample], index_size_pages: int, *, what: str) -> None:
-    """Refuse a warm set containing a decode, or a search that never used the index.
-
-    A search that read *no* page of the index was planned another way -- an
-    exact scan, say -- and its latency is not the index's.
-    """
-    decoded = [sample for sample in samples if decoded_index(sample, index_size_pages)]
-    if decoded:
-        raise MeasurementError(
-            f"{len(decoded)} of {len(samples)} {what} searches decoded the whole index again. "
-            "Either the decoded copy does not fit brindle.cache_max_mb, so nothing is ever "
-            "warm, or the index was rebuilt or written to during the run"
-        )
-    unused = [sample for sample in samples if sample.index_pages == 0]
-    if unused:
-        raise MeasurementError(
-            f"{len(unused)} of {len(samples)} {what} searches read no page of {BRINDLE_INDEX}, "
-            f"so they were not served by it: {sorted({s.filters for s in unused})}"
-        )
-
-
-def pushed_condition(plan: PlanNode) -> str:
-    """The filter the Brindle scan evaluated itself, or "" for an unfiltered search.
-
-    Raises:
-        MeasurementError: if the search did not use the index for its ordering,
-            or applied part of its filter after the scan. Its latency would be
-            that of a different kind of query.
-    """
-    scans = [node for node in plan_nodes(plan) if node.get("Index Name") == BRINDLE_INDEX]
-    if not scans or "Order By" not in scans[0]:
-        raise MeasurementError(f"a probe's ranking was not served by {BRINDLE_INDEX}")
-    if "Filter" in scans[0]:
-        raise MeasurementError(
-            f"part of a probe's filter was applied after the scan: {scans[0]['Filter']}"
-        )
-    return str(scans[0].get("Index Cond", ""))
 
 
 def parse_status(text: str) -> dict[str, int]:
@@ -266,46 +131,6 @@ def busy_cores(before: str, after: str) -> float:
     return cores * (1 - (idle_after - idle_before) / elapsed)
 
 
-def smallest_fitting_mb(fits: Callable[[int], bool], *, start: int) -> int:
-    """The smallest whole number of megabytes at which `fits` holds.
-
-    `fits` must be monotonic. Searches up from `start` by doubling, then
-    bisects, so a copy far from the starting guess still takes few calls.
-    """
-    low, high = 0, max(1, start)
-    while not fits(high):
-        low = high
-        if high >= MAX_CACHE_MB:
-            raise MeasurementError(
-                f"the decoded index does not fit even brindle.cache_max_mb = {MAX_CACHE_MB}"
-            )
-        high = min(high * 2, MAX_CACHE_MB)
-    while high - low > 1:
-        middle = (low + high) // 2
-        if fits(middle):
-            high = middle
-        else:
-            low = middle
-    return high
-
-
-def pool_ceiling(
-    *, per_backend_bytes: int, memory_bytes: int, reserved_bytes: int, cpus: int
-) -> PoolCeiling:
-    """How many connections, each holding a decoded index, a server has room for.
-
-    Memory: what is left of the server's once `reserved_bytes` is set aside for
-    everything else that has to fit beside the connections. CPU: a search runs on
-    one core, so more connections than cores only queue.
-    """
-    if per_backend_bytes <= 0:
-        raise MeasurementError(f"per-backend memory must be positive, got {per_backend_bytes}")
-    budget = max(0, memory_bytes - reserved_bytes)
-    return PoolCeiling(
-        budget_bytes=budget, by_memory=budget // per_backend_bytes, by_cpu=max(1, cpus)
-    )
-
-
 def parse_memory_limit(text: str, machine_bytes: int) -> int:
     """The bytes a cgroup's `memory.max` allows, or the machine's when it sets no limit."""
     value = text.strip()
@@ -326,9 +151,8 @@ def _value(conn: Connection, query: sql.SQL, params: Sequence[object] = ()) -> o
 def new_backend(database_url: str) -> Iterator[Connection]:
     """A connection of its own to a server process that has never searched.
 
-    Deliberately not from a pool. The decode is paid once per backend, so a
-    cold measurement needs one that nothing has used. Read-only for the whole
-    session, because this runs against the real index.
+    Deliberately not from a pool: a cold measurement needs one that nothing has used.
+    Read-only for the whole session, because this runs against the real index.
     """
     with psycopg.connect(
         database_url, connect_timeout=5, autocommit=True, application_name=APPLICATION_NAME
@@ -420,18 +244,6 @@ def describe_server(conn: Connection) -> dict[str, Any]:
     }
 
 
-def index_size_pages(conn: Connection) -> int:
-    """The Brindle index's size in pages, refusing a database without one."""
-    pages = _value(
-        conn,
-        sql.SQL("SELECT pg_relation_size(to_regclass(%s)) / current_setting('block_size')::int8"),
-        (BRINDLE_INDEX,),
-    )
-    if pages is None:
-        raise MeasurementError(f"there is no {BRINDLE_INDEX}: run `scout data index` first")
-    return int(str(pages))
-
-
 # The newest record per index, beside the spread of the builds comparable to it.
 _BUILD_RECORDS: Final = sql.SQL(
     "SELECT DISTINCT ON (index_name) index_name, access_method, cardinality(key_columns), m, "
@@ -476,165 +288,16 @@ def read_build_records(conn: Connection) -> dict[str, BuildRecord]:
     return records
 
 
-def _pages_read(conn: Connection) -> tuple[int, int]:
-    """Index pages this transaction has read so far, and how many missed shared buffers."""
-    row = conn.execute(
-        "SELECT pg_stat_get_xact_blocks_fetched(i), pg_stat_get_xact_blocks_hit(i) "
-        "FROM to_regclass(%s) AS i",
-        (BRINDLE_INDEX,),
-    ).fetchone()
-    if row is None or row[0] is None:
-        raise MeasurementError(f"there is no {BRINDLE_INDEX}: run `scout data index` first")
-    return row[0], row[0] - row[1]
-
-
-def _apply_settings(conn: Connection, *, ef_search: int, cache_max_mb: int | None) -> None:
-    """The settings a real search runs with, for this transaction only."""
-    conn.execute(
-        "SELECT set_config('brindle.ef_search', %s, true), "
-        "set_config('plan_cache_mode', 'force_custom_plan', true)",
-        (str(ef_search),),
-    )
-    if cache_max_mb is not None:
-        conn.execute("SELECT set_config('brindle.cache_max_mb', %s, true)", (str(cache_max_mb),))
-
-
-def run_probe(
-    conn: Connection, probe: Probe, *, ef_search: int, cache_max_mb: int | None = None
-) -> Sample:
-    """Run one search and time it as Scout's search does: from sending it to the last row."""
-    with conn.transaction():
-        _apply_settings(conn, ef_search=ef_search, cache_max_mb=cache_max_mb)
-        read_before, missed_before = _pages_read(conn)
-        with conn.cursor(row_factory=dict_row) as cursor:
-            started = time.perf_counter()
-            cursor.execute(probe.statement, probe.params)
-            rows = cursor.fetchall()
-            latency_ms = (time.perf_counter() - started) * 1000
-        read_after, missed_after = _pages_read(conn)
-        return Sample(
-            filters=probe.filters,
-            latency_ms=latency_ms,
-            index_pages=read_after - read_before,
-            unbuffered_pages=missed_after - missed_before,
-            rows=len(rows),
-        )
-
-
-def explain_probe(conn: Connection, probe: Probe, *, ef_search: int) -> PlanNode:
-    """The plan this search gets, with its real parameters."""
-    with conn.transaction():
-        _apply_settings(conn, ef_search=ef_search, cache_max_mb=None)
-        row = conn.execute(
-            sql.SQL("EXPLAIN (COSTS OFF, FORMAT JSON) {}").format(probe.statement), probe.params
-        ).fetchone()
-    if row is None:
-        raise MeasurementError("EXPLAIN returned no plan")
-    plan: PlanNode = row[0][0]["Plan"]
-    return plan
-
-
-def measure_cold(
-    database_url: str, probes: Sequence[Probe], *, rounds: int, ef_search: int, size_pages: int
-) -> list[Sample]:
-    """The first search on a new connection, `rounds` times for every probe.
-
-    A discarded search first loads the index into shared buffers, so this is
-    the cost of a new *connection*. A server that has just started also reads
-    the index from disk; `Sample.unbuffered_pages` shows if any of that got in.
-    """
-    with new_backend(database_url) as conn:
-        run_probe(conn, probes[0], ef_search=ef_search)
-    taken = []
-    for _ in range(rounds):
-        for probe in probes:
-            with new_backend(database_url) as conn:
-                taken.append(run_probe(conn, probe, ef_search=ef_search))
-    check_all_decoded(taken, size_pages, what="cold")
-    return taken
-
-
-def measure_warm(
-    database_url: str, probes: Sequence[Probe], *, rounds: int, ef_search: int, size_pages: int
-) -> list[Sample]:
-    """`rounds` passes over every probe on one connection, after a discarded pass."""
-    with new_backend(database_url) as conn:
-        for probe in probes:
-            run_probe(conn, probe, ef_search=ef_search)
-        taken = [
-            run_probe(conn, probe, ef_search=ef_search) for _ in range(rounds) for probe in probes
-        ]
-    check_none_decoded(taken, size_pages, what="warm")
-    return taken
-
-
-def measure_uncached(
-    database_url: str, probes: Sequence[Probe], *, rounds: int, ef_search: int, size_pages: int
-) -> list[Sample]:
-    """The same passes on one used connection with the cache off, so each search decodes.
-
-    What every search would cost if the index outgrew `brindle.cache_max_mb`.
-    """
-    with new_backend(database_url) as conn:
-        run_probe(conn, probes[0], ef_search=ef_search)
-        taken = [
-            run_probe(conn, probe, ef_search=ef_search, cache_max_mb=0)
-            for _ in range(rounds)
-            for probe in probes
-        ]
-    check_all_decoded(taken, size_pages, what="uncached")
-    return taken
-
-
 def read_backend_memory(conn: Connection) -> BackendMemory:
-    """This connection's own backend, as the kernel and PostgreSQL each see it."""
+    """This connection's own backend, as the kernel sees it."""
     sizes = parse_status(read_server_file(conn, "/proc/self/status"))
     try:
-        private, shared = sizes["RssAnon"] + sizes["VmSwap"], sizes["RssShmem"]
+        return BackendMemory(private=sizes["RssAnon"] + sizes["VmSwap"])
     except KeyError as exc:
         raise MeasurementError(
             f"/proc/self/status on the database server has no {exc.args[0]}; "
             "this needs Linux 4.5 or later"
         ) from exc
-    contexts = _value(
-        conn, sql.SQL("SELECT sum(total_bytes)::int8 FROM pg_backend_memory_contexts")
-    )
-    return BackendMemory(private=private, shared=shared, contexts=int(str(contexts)))
-
-
-def measure_memory(
-    database_url: str, probes: Sequence[Probe], *, backends: int, ef_search: int
-) -> list[MemoryRun]:
-    """Memory of `backends` new backends: before a search, after one, and after a full pass."""
-    runs = []
-    for _ in range(backends):
-        with new_backend(database_url) as conn:
-            before = read_backend_memory(conn)
-            run_probe(conn, probes[0], ef_search=ef_search)
-            after_first = read_backend_memory(conn)
-            for probe in probes:
-                run_probe(conn, probe, ef_search=ef_search)
-            runs.append(MemoryRun(before, after_first, read_backend_memory(conn)))
-    return runs
-
-
-def measure_cached_mb(
-    database_url: str, probe: Probe, *, start: int, ef_search: int, size_pages: int
-) -> int:
-    """The smallest `brindle.cache_max_mb` that keeps the decoded copy, in MiB.
-
-    Brindle decides whether to keep a copy by its own estimate of the size, so
-    this asks Brindle rather than recomputing it: at each candidate setting it
-    searches twice and sees whether the second search decoded again.
-    """
-    with new_backend(database_url) as conn:
-
-        def fits(cache_max_mb: int) -> bool:
-            run_probe(conn, probe, ef_search=ef_search, cache_max_mb=cache_max_mb)
-            second = run_probe(conn, probe, ef_search=ef_search, cache_max_mb=cache_max_mb)
-            return not decoded_index(second, size_pages)
-
-        return smallest_fitting_mb(fits, start=start)
 
 
 @dataclass(slots=True)

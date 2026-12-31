@@ -61,9 +61,11 @@ def only(plan: QueryPlan) -> RetrievalQuery:
 
 
 def where_of(query: RetrievalQuery) -> str:
+    """What the search's own filters came to, after the condition every search has."""
     text = rendered(query)
-    assert " WHERE " in text, f"query has no WHERE clause:\n{text}"
-    return text.split(" WHERE ", 1)[1].split(" ORDER BY ", 1)[0]
+    every, _, where = text.partition(" WHERE ")[2].partition(" ORDER BY ")[0].partition(" AND ")
+    assert every == '"embedding" IS NOT NULL', text
+    return where
 
 
 # --------------------------------------------------------------- the model --
@@ -133,16 +135,14 @@ def test_is_empty_distinguishes_an_unconstrained_search() -> None:
 # ------------------------------------------------ None means unconstrained --
 
 
-def test_no_filters_means_no_where_clause() -> None:
-    """An empty filter set searches the whole corpus, and says so in the SQL."""
+def test_no_filters_means_every_listing_with_an_embedding() -> None:
+    """One without is in no index scan, and a plan that reads the table has to agree."""
     plan = plan_for(Filters())
     query = only(plan)
-    assert " WHERE " not in rendered(query)
+    assert where_of(query) == ""
     assert query.params == (EMBEDDING, EMBEDDING, 10)
     assert plan.post_filter_columns == ()
     assert plan.null_excluding_columns == ()
-    assert plan.requested_branches == 1
-    assert not plan.fanout_capped
 
 
 @pytest.mark.parametrize("field", sorted(_SCALAR_FILTERS))
@@ -383,8 +383,6 @@ def test_a_single_value_is_an_equality_not_a_branch(field: str, column: str) -> 
     plan = plan_for(Filters(**{field: (7,)}))
     assert where_of(only(plan)) == f'"{column}" = %s'
     assert only(plan).params == (EMBEDDING, 7, EMBEDDING, 10)
-    assert plan.requested_branches == 1
-    assert not plan.fanout_capped
     assert plan.post_filter_columns == ()
     assert only(plan).branch == {}
 
@@ -400,8 +398,6 @@ def test_every_disjunctive_field_is_covered_by_a_case() -> None:
 def test_two_values_become_one_query_each() -> None:
     plan = plan_for(Filters(neighbourhood_ids=(3, 7)))
     assert len(plan.queries) == 2
-    assert plan.requested_branches == 2
-    assert not plan.fanout_capped
     assert [dict(query.branch) for query in plan.queries] == [
         {"neighbourhood_ids": 3},
         {"neighbourhood_ids": 7},
@@ -413,7 +409,6 @@ def test_two_values_become_one_query_each() -> None:
 
 def test_branches_are_the_cross_product_of_the_disjunctive_fields() -> None:
     plan = plan_for(Filters(neighbourhood_ids=(1, 2), room_type_ids=(5, 6)))
-    assert plan.requested_branches == 4
     assert [dict(query.branch) for query in plan.queries] == [
         {"neighbourhood_ids": 1, "room_type_ids": 5},
         {"neighbourhood_ids": 1, "room_type_ids": 6},
@@ -427,26 +422,20 @@ def test_branches_are_the_cross_product_of_the_disjunctive_fields() -> None:
 def test_exactly_at_the_cap_still_fans_out() -> None:
     plan = plan_for(Filters(neighbourhood_ids=(1, 2), room_type_ids=(5, 6)), fanout_cap=4)
     assert len(plan.queries) == 4
-    assert not plan.fanout_capped
     assert plan.post_filter_columns == ()
 
 
-def test_over_the_cap_falls_back_to_one_post_filtered_query_and_records_it() -> None:
+def test_over_the_cap_one_query_carries_the_whole_disjunction_into_the_index() -> None:
     """Three neighbourhoods by two room types is six branches -- a realistic ask."""
     plan = plan_for(Filters(neighbourhood_ids=(1, 2, 3), room_type_ids=(5, 6)), fanout_cap=4)
-    assert plan.requested_branches == 6
-    assert plan.fanout_capped
-    assert len(plan.queries) == 1
     assert where_of(only(plan)) == '"neighbourhood_id" = ANY(%s) AND "room_type_id" = ANY(%s)'
     assert only(plan).params == (EMBEDDING, [1, 2, 3], [5, 6], EMBEDDING, 10)
-    assert plan.post_filter_columns == ("neighbourhood_id", "room_type_id")
-    assert plan.is_post_filtered
+    assert not plan.is_post_filtered
     assert only(plan).branch == {}
 
 
-def test_a_cap_of_one_forces_the_fallback_for_any_disjunction() -> None:
+def test_a_cap_of_one_never_fans_out() -> None:
     plan = plan_for(Filters(neighbourhood_ids=(1, 2)), fanout_cap=1)
-    assert plan.fanout_capped
     assert where_of(only(plan)) == '"neighbourhood_id" = ANY(%s)'
 
 
@@ -455,14 +444,11 @@ def test_three_disjunctive_fields_multiply() -> None:
         Filters(neighbourhood_ids=(1, 2), room_type_ids=(5, 6), property_type_ids=(8, 9)),
         fanout_cap=8,
     )
-    assert plan.requested_branches == 8
     assert len(plan.queries) == 8
-    assert not plan.fanout_capped
 
 
 def test_a_single_valued_field_costs_no_branch_alongside_a_disjunction() -> None:
     plan = plan_for(Filters(neighbourhood_ids=(1, 2), room_type_ids=(5,)))
-    assert plan.requested_branches == 2
     assert len(plan.queries) == 2
     for query in plan.queries:
         # The branch's own equality leads; shared conditions follow it.
@@ -649,7 +635,7 @@ def test_an_empty_select_list_is_rejected_here_not_by_the_server() -> None:
 
 
 def test_where_clause_expresses_a_disjunction_without_fanning_out() -> None:
-    """A count scans rows rather than index nodes, so ANY costs it nothing."""
+    """A count scans rows rather than index nodes, so one query is enough."""
     clause = where_clause(Filters(neighbourhood_ids=(1, 2, 3)), indexed_amenities=INDEXED_AMENITIES)
     assert clause.clause is not None
     assert clause.clause.as_string() == '"neighbourhood_id" = ANY(%s)'
@@ -663,30 +649,13 @@ def test_where_clause_is_none_when_nothing_is_constrained() -> None:
     assert not clause.is_post_filtered
 
 
-def test_the_two_forms_agree_when_there_is_no_disjunction_to_fan_out() -> None:
-    filters = Filters(min_rating=4.5, max_price=200, amenities=("Sauna",))
+@pytest.mark.parametrize("areas", [(), (1,), (1, 2)])
+def test_the_two_forms_agree_on_what_a_filter_set_leaves_out(areas: tuple[int, ...]) -> None:
+    filters = Filters(neighbourhood_ids=areas, min_rating=4.5, max_price=200, amenities=("Sauna",))
     clause = where_clause(filters, indexed_amenities=INDEXED_AMENITIES)
     plan = plan_for(filters)
     assert clause.null_excluding_columns == plan.null_excluding_columns
-    assert clause.post_filter_columns == plan.post_filter_columns
-
-
-def test_the_two_forms_deliberately_disagree_about_a_disjunction() -> None:
-    """One ranks and fans out; the other counts and uses ANY. Both are right.
-
-    Pinned because the flag reads as "recall was weakened", and that only means
-    anything for the ranked form -- an exact count has no recall to lose. A
-    caller must not read degradation into the un-ranked number.
-    """
-    filters = Filters(neighbourhood_ids=(1, 2))
-    clause = where_clause(filters, indexed_amenities=INDEXED_AMENITIES)
-    plan = plan_for(filters)
-
-    assert clause.post_filter_columns == ("neighbourhood_id",)
-    assert clause.is_post_filtered
-    assert len(plan.queries) == 2
-    assert plan.post_filter_columns == ()
-    assert not plan.is_post_filtered
+    assert clause.post_filter_columns == plan.post_filter_columns == ("amenities",)
 
 
 def test_a_zero_bound_still_excludes_unknown_values_and_reports_it() -> None:

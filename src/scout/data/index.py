@@ -78,19 +78,18 @@ EF_CONSTRUCTION: Final = 64
 # its graph outgrows this; 92k vectors at 384 dimensions is a few hundred MB.
 MAINTENANCE_WORK_MEM: Final = "2GB"
 
-# Brindle's build is single-threaded. pgvector can build in parallel, but then
-# the two build times would measure core count rather than the index, so the
-# baseline is held to one thread too and the record says so.
+# Both builds are held to one core, so that their times say something about the two
+# indexes rather than about how many cores each found free. The comparison's page says
+# that they were. Brindle builds the same index on any number of cores.
 PARALLEL_WORKERS: Final = 0
 
 # The order of the filter columns after the vector.
 #
-# At the pinned Brindle commit a node's attributes are tested as a conjunction
-# that stops at the first atom that fails, and the scan keys reach it in index
-# column order. So a column that rejects most rows belongs early: when the
-# predicate includes it, the remaining atoms are rarely evaluated. Columns a
-# query does not filter cost nothing wherever they sit, so the order only
-# matters among the columns a query actually uses.
+# Brindle tests a node's attributes as a conjunction that stops at the first atom
+# that fails, and the scan keys reach it in index column order. So a column that
+# rejects most rows belongs early: when the predicate includes it, the remaining
+# atoms are rarely evaluated. Columns a query does not filter cost nothing wherever
+# they sit, so the order only matters among the columns a query actually uses.
 #
 # Equality on a lookup id first -- one neighbourhood of ~33 keeps about 3% of
 # London, a property type less. Then the asks nearly every query carries: the
@@ -154,6 +153,13 @@ _RUN_LOCK_PREFIX: Final = "scout.data_index:"
 # an idle transaction holding a write would otherwise stall the build and every
 # writer behind it, with nothing printed.
 BUILD_LOCK_TIMEOUT_MS: Final = 30_000
+
+# What steers Postgres to a vector index for that check. Whether it would choose one is
+# another question, which it answers for each search by its cost, and on a small table
+# it reads the rows instead. Costs and not bans, so the plan is read all the same.
+_STEER_TO_AN_INDEX: Final = (
+    "SELECT set_config('enable_seqscan', 'off', true), set_config('enable_sort', 'off', true)"
+)
 
 # The query the build checks its own work with. The same shape the card and the
 # pushdown contract tests use: a price ceiling and a guest floor, ranked by
@@ -889,9 +895,14 @@ def _set_ef_search(conn: Connection, ef_search: int) -> None:
 
 
 def explain(conn: Connection, query: sql.Composed, *, ef_search: int) -> PlanNode:
-    """The plan for `query` as a tree of nodes, at the ef_search Scout queries with."""
+    """How a vector index would answer `query`, as a tree of plan nodes.
+
+    At the ef_search Scout queries with, and with Postgres steered away from reading the
+    whole table, so that the plan says what the index can do and not what is cheapest.
+    """
     with conn.transaction():
         _set_ef_search(conn, ef_search)
+        conn.execute(_STEER_TO_AN_INDEX)
         row = _one_row(
             conn.execute(sql.SQL("EXPLAIN (COSTS OFF, FORMAT JSON) {}").format(query)).fetchone(),
             "the query plan",

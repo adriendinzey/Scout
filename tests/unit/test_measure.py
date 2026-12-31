@@ -1,8 +1,7 @@
-"""The arithmetic and the refusals behind the index measurements.
+"""What a published timing needs beside it, and the refusal of a busy machine.
 
-A measurement fails quietly: a warm query filed under cold, a sequential scan
-timed as an index search, or a busy machine all still produce a number. So most
-of what is tested here is that each of those is refused.
+A measurement fails quietly: one made while something else ran still gives a number. So most
+of what is tested here is that it is refused.
 """
 
 from __future__ import annotations
@@ -13,46 +12,22 @@ from contextlib import contextmanager
 import pytest
 
 from scout.data import measure
-from scout.data.index import BRINDLE_INDEX
 from scout.data.measure import (
-    MAX_CACHE_MB,
-    BackendMemory,
     LoadWatch,
     MeasurementError,
-    Sample,
     busy_cores,
-    check_all_decoded,
-    check_none_decoded,
+    latency_of,
     parse_memory_limit,
     parse_status,
-    pool_ceiling,
-    pushed_condition,
     read_backend_memory,
     read_memory_limit,
-    smallest_fitting_mb,
-    summarize,
 )
-
-INDEX_PAGES = 23_519
-DECODE = INDEX_PAGES + 1
-CACHED = 1
-
-
-def sample(index_pages: int, latency_ms: float = 1.0) -> Sample:
-    return Sample(
-        filters="none",
-        latency_ms=latency_ms,
-        index_pages=index_pages,
-        unbuffered_pages=0,
-        rows=10,
-    )
-
 
 # ---------------------------------------------------------------- latency --
 
 
 def test_a_summary_reports_percentiles_extremes_and_the_sample_size() -> None:
-    latency = summarize([sample(CACHED, float(ms)) for ms in range(1, 102)])
+    latency = latency_of([float(ms) for ms in range(1, 102)])
     assert (latency.samples, latency.minimum, latency.maximum) == (101, 1.0, 101.0)
     assert latency.p50 == pytest.approx(51.0)
     assert latency.p95 == pytest.approx(96.0)
@@ -60,50 +35,7 @@ def test_a_summary_reports_percentiles_extremes_and_the_sample_size() -> None:
 
 def test_a_summary_of_nothing_is_refused() -> None:
     with pytest.raises(MeasurementError, match="no samples"):
-        summarize([])
-
-
-def test_a_cold_set_with_a_warm_search_in_it_is_refused() -> None:
-    check_all_decoded([sample(DECODE)] * 3, INDEX_PAGES, what="cold")
-    with pytest.raises(MeasurementError, match="1 of 3 cold searches did not decode"):
-        check_all_decoded(
-            [sample(DECODE), sample(CACHED), sample(DECODE)], INDEX_PAGES, what="cold"
-        )
-
-
-def test_a_warm_set_with_a_decode_in_it_is_refused() -> None:
-    check_none_decoded([sample(CACHED)] * 3, INDEX_PAGES, what="warm")
-    with pytest.raises(MeasurementError, match="cache_max_mb"):
-        check_none_decoded([sample(CACHED), sample(DECODE)], INDEX_PAGES, what="warm")
-
-
-def test_a_warm_search_the_index_did_not_serve_is_refused() -> None:
-    """An exact scan reads no index page, and would otherwise pass for warm."""
-    with pytest.raises(MeasurementError, match="not served by it"):
-        check_none_decoded([sample(CACHED), sample(0)], INDEX_PAGES, what="warm")
-
-
-# ------------------------------------------------------------------- plans --
-
-
-def scan(**extra: object) -> dict[str, object]:
-    node = {"Node Type": "Index Scan", "Index Name": BRINDLE_INDEX, "Order By": "embedding <=> x"}
-    return {"Node Type": "Limit", "Plans": [{**node, **extra}]}
-
-
-def test_the_pushed_condition_is_read_from_the_brindle_scan() -> None:
-    assert pushed_condition(scan(**{"Index Cond": "(price_gbp <= 200)"})) == "(price_gbp <= 200)"
-    assert pushed_condition(scan()) == ""
-
-
-def test_a_probe_filtered_after_the_scan_is_refused() -> None:
-    with pytest.raises(MeasurementError, match="after the scan"):
-        pushed_condition(scan(Filter="(amenities @> '{Sauna}')"))
-
-
-def test_a_probe_ranked_without_the_index_is_refused() -> None:
-    with pytest.raises(MeasurementError, match="not served by"):
-        pushed_condition({"Node Type": "Sort", "Plans": [{"Node Type": "Seq Scan"}]})
+        latency_of([])
 
 
 # ------------------------------------------------------------------- /proc --
@@ -201,38 +133,7 @@ def test_a_search_on_several_cores_is_ours_once_it_is_declared(
     assert watched.busy_at_least == {"exact": pytest.approx(others)}
 
 
-# ------------------------------------------------------------- cache and pool --
-
-
-@pytest.mark.parametrize("needed", [1, 2, 63, 64, 65, 204, 256, 257, 1_000, MAX_CACHE_MB])
-@pytest.mark.parametrize("start", [1, 256])
-def test_the_smallest_fitting_cache_is_found_from_any_start(needed: int, start: int) -> None:
-    assert smallest_fitting_mb(lambda mb: mb >= needed, start=start) == needed
-
-
-def test_an_index_that_fits_no_cache_is_reported_not_searched_for_ever() -> None:
-    with pytest.raises(MeasurementError, match="does not fit even"):
-        smallest_fitting_mb(lambda _mb: False, start=256)
-
-
 GIB = 1024**3
-
-
-def test_the_pool_ceiling_is_the_tighter_of_memory_and_cpu() -> None:
-    roomy = pool_ceiling(
-        per_backend_bytes=GIB // 5, memory_bytes=16 * GIB, reserved_bytes=3 * GIB, cpus=8
-    )
-    assert (roomy.by_memory, roomy.by_cpu, roomy.connections) == (65, 8, 8)
-
-    capped = pool_ceiling(
-        per_backend_bytes=GIB // 5, memory_bytes=4 * GIB, reserved_bytes=3 * GIB, cpus=8
-    )
-    assert (capped.by_memory, capped.connections) == (5, 5)
-
-
-def test_a_server_with_no_memory_to_spare_has_room_for_no_connections() -> None:
-    ceiling = pool_ceiling(per_backend_bytes=100, memory_bytes=100, reserved_bytes=200, cpus=4)
-    assert ceiling.connections == 0
 
 
 def test_a_container_limit_is_what_the_server_has_and_no_limit_is_the_machine() -> None:
@@ -257,9 +158,8 @@ def test_private_memory_leaves_out_the_shared_buffers_a_backend_has_touched(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     status = "VmRSS:\t 407 kB\nRssAnon:\t 190 kB\nRssShmem:\t 209 kB\nVmSwap:\t 8 kB\n"
-    server(monkeypatch, value=2_048, status=status)
-    memory = read_backend_memory(None)  # type: ignore[arg-type]
-    assert memory == BackendMemory(private=198 * 1024, shared=209 * 1024, contexts=2_048)
+    server(monkeypatch, value=None, status=status)
+    assert read_backend_memory(None).private == 198 * 1024  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(("limit", "expected"), [("4294967296\n", 4 * GIB), (None, 16 * GIB)])
