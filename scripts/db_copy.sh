@@ -58,10 +58,11 @@ case "${1:-}" in
     fi
     compose stop -t 120 db
     nobody_else_uses "$volume"
-    docker volume create "$copy" >/dev/null
     # A server that was killed leaves its postmaster.pid.
+    in_volumes -v "$volume:/from:ro" "$IMAGE" test ! -e /from/postmaster.pid ||
+      die "the server did not close its files, so nothing was copied. Start it, and run this again"
+    docker volume create "$copy" >/dev/null
     in_volumes -v "$volume:/from:ro" -v "$copy:/copy" "$IMAGE" sh -euo pipefail -c "
-      test ! -e /from/postmaster.pid || { echo 'the server did not close its files: start it, and run this again' >&2; exit 1; }
       cp -a /from /copy/data
       diff -r /from /copy/data
       sync

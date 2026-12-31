@@ -1,6 +1,6 @@
 # Scout — Does putting the filter in the index beat filtering afterwards?
 
-**With the versions Scout runs today, it is a trade-off.** Brindle, which is my own project, finds about
+**With Brindle 0.0.1 and pgvector 0.8.0, it is a trade-off.** Brindle, which is my own project, finds about
 as much as pgvector's iterative scan. It is a little faster once a connection is warm, and much slower
 on the first search. **At this size, plain PostgreSQL finds more than either.**
 
@@ -51,10 +51,11 @@ pushed only after the run. This is the first run that was made.
 
 - **That either is better in general.** It is one city, one machine, one search at a time and queries that
   Claude wrote.
-- **Anything about newer versions.** Brindle 0.5.0 and pgvector 1.0.0 are out, and both change what is
-  measured here. Brindle no longer decodes its index for each connection, and pgvector computes
-  distances faster on some processors. The same code measures those two next, and the result is published
-  here whatever it is.
+- **Anything about newer versions.** Scout has moved to Brindle 0.5.0 and pgvector 1.0.0 since, and both change
+  what is measured here. Brindle no longer decodes its index for each connection, and pgvector computes
+  distances faster on some processors. Those two are measured next, and the result is published here
+  whatever it is. [What differs between the two runs](EVALUATION.md#retrieval) besides the versions is
+  written down before the second.
 - **That answers are good.** Finding the nearest listings is not finding the right ones.
 
 ## The page as it was printed

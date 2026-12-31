@@ -100,7 +100,7 @@ A limit that lives only in the prompt is a suggestion. Each of these has a test 
 - **It has a rival.** `--mode fixed` answers the same request with hardcoded rules and the same tools. It uses the model only to parse and, as the agent does, to write the answer. If it turns out as good for less money, this page will say so. [What the two share, and what they do not](docs/STATUS.md#the-baseline---mode-fixed)
 - **A failure is never an empty result.** If the database breaks, the run stops with an error. Otherwise an agent would read "no results" and loosen filters to fix a broken connection.
 - **The vector index misses matches when few exist, and Scout checks for that.** With the Brindle it ran first (0.0.1), one strict filter found 4 of 8 on average. A search that comes back short now reads every listing, unless time runs out first. That took about 60 ms and found all 8. The version it runs now still needs the check. [The details](docs/ARCHITECTURE.md#4-retrieval)
-- **It says what answered each search.** PostgreSQL uses the vector index only where it expects that to be quicker, and reads every listing otherwise. The rows look the same, so Scout asks the index how often it has been searched and records which it was. The index gets no credit for a scan it did not do.
+- **It says what answered each search.** PostgreSQL uses the vector index only where it expects that to be quicker, and reads every listing otherwise. The rows look the same, so Scout has PostgreSQL count what each search read, and records which it was. An answer is called complete only if the whole table was seen to be read.
 - **The name and id columns are dropped as the files are read**, for hosts and reviewers alike. Names that people typed into reviews, titles and descriptions are still stored as written. A filter removes names from review text before it is embedded, shown or sent to Claude. That is best effort: it catches 96.5% of mentions of the host's name, and about one word in five that it removes is not a name. [How that was measured](docs/DATA.md)
 - **Nothing is spent by default.** Until you choose the real model, `scout ask` refuses to run. Tests use a scripted fake, and CI has no API key.
 
@@ -132,7 +132,7 @@ Brindle is my own project, so what would count as a win was [written down before
 
 - **Against pgvector's iterative scan,** what they find is too close to call. Brindle is faster on searches that very few listings match, where ordinary indexes on the filters beat both, and much slower on a connection's first search.
 - **At this size, and with one search at a time, Scout does not need a vector index.** An ordinary PostgreSQL scan finds everything, and nobody would notice 46 ms beside the 20 seconds a model takes. What Scout runs, Brindle with a scan when it comes back short, found 91.5%.
-- **Scout has moved to newer versions of both since.** Brindle 0.5.0 and pgvector 1.0.0 are measured next with the same code, and published whatever they show. The table says nothing about them.
+- **Scout has moved to newer versions of both since.** Brindle 0.5.0 and pgvector 1.0.0 are measured next, [by the same rules](docs/EVALUATION.md#retrieval), and published whatever they show. The table says nothing about them.
 
 [The whole result, and what it does not say](docs/RETRIEVAL_RESULTS.md).
 

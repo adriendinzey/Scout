@@ -83,26 +83,37 @@ this repo never modifies Brindle.
 
 ### A database set up before 0.5.0
 
-If you loaded listings while Scout ran Brindle 0.0.1, the new image starts on your data, and `scout
-doctor`, `scout data index` and `scout ask` then say that the database has to be moved across. It takes
-seconds, and the index build after it a few minutes. **Nothing is embedded again.** Stop anything that
-uses the database first.
+If you loaded listings while Scout ran Brindle 0.0.1, `scout doctor`, `scout data index` and every command
+that searches refuse to use that database, whether its old server is still running or the new image
+was started on it. Move it across. It takes seconds, and the index build after it a few minutes. **Nothing is
+embedded again.** Stop anything that uses the database first.
 
 ```bash
-docker compose stop -t 120 db                            # time to close its files; then a copy to go back to
-docker volume create scout_pgdata_before
-docker run --rm --memory 1g -v scout_pgdata:/from:ro -v scout_pgdata_before:/to alpine cp -a /from/. /to/
-
-git pull && docker compose up -d --wait                  # builds the new image, about a minute
+git pull
+scripts/db_copy.sh keep                 # stops the server, and keeps a copy of its volume to go back to
+docker compose up -d --wait             # builds the new image, about a minute, and starts it on your data
 docker compose exec -T db psql -U scout -d scout < scripts/upgrade_extensions.sql
 uv run scout data index
 ```
 
-`scripts/upgrade_extensions.sql` is one transaction. It takes the embeddings out of Brindle's old type
-and puts them into the new one, because Brindle has no update from 0.0.1, and it updates pgvector. It
-commits only if every embedding and every document is what it was. `scout_pgdata` is the volume's name
-when the clone is in a folder called `scout`; `docker volume ls` shows yours. Once `scout doctor` is
-content and a search works, `docker volume rm scout_pgdata_before` frees the copy.
+- **The copy** needs as much disk as the database. It is compared with the original, byte for byte, and
+  then sealed with a checksum of all of it. Without the seal it is never used. The script ends by naming the
+  volume it made.
+- **The move** is one transaction. It takes the embeddings out of Brindle's old type and puts them into the
+  new one, because Brindle has no update from 0.0.1, and it updates pgvector. It commits only if every
+  embedding and every document is what it was. If you interrupt it, run it again: it may have finished in the
+  server all the same, and it says so.
+- **To go back,** until you remove the copy. It needs the image you ran before,
+  `scout-postgres:17-brindle`, so keep that too.
+
+  ```bash
+  scripts/db_copy.sh restore            # checks the copy, and only then replaces what is there
+  git switch --detach a3975d1           # the last commit before the move
+  docker compose up -d --wait
+  ```
+
+- **When `scout doctor` is content and a search works,** remove the copy: `docker volume rm` with the name the
+  script gave, such as `scout_pgdata_before`.
 
 **From a later version than 0.0.1** the script is not needed, and refuses. `ALTER EXTENSION brindle UPDATE;` and
 `ALTER EXTENSION vector UPDATE;` do it, and the release notes say whether to build the indexes again. A
@@ -129,9 +140,10 @@ server process, and PostgreSQL then restarts every connection.
 new connection, and weighs the connections. [Its first run](RETRIEVAL_RESULTS.md) was on Brindle
 0.0.1 and pgvector 0.8.0. The second will say what these versions cost on London.
 
-**Expect a filtered search to be slower than it was on a used connection.** On made-up listings at London's
-size, 0.5.0 found as much as 0.0.1 or more for every filter tried, and took three to five times as long.
-An unfiltered one took about the same. 0.0.1 walked a copy of the index in the connection's own memory.
+**Expect a filtered search to be slower than it was on a used connection.** On 92,633 made-up listings, 0.5.0 found
+as much as 0.0.1 or more for each of ten filters. Where most listings match it took 1.1 to 1.2 times as long, for
+one neighbourhood 2.7 times, and for the strictest filters 5 times. Another made-up set gave 1.2 to 2.5 times, so how
+much depends on the listings. 0.0.1 walked a copy of the index in the connection's own memory.
 0.5.0 reads pages from the shared buffers, and looks further. It keeps the filter values beside each link
 of the graph only up to 13 columns, and this index has 29, so it reads a page for each listing it tests.
 

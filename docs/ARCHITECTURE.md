@@ -748,14 +748,18 @@ depend on, rather than in the graph, which they may not.
   connection and grows towards `SCOUT_DB_POOL_SIZE` only while searches overlap. Each
   checkout is checked with a round trip, so a connection the server dropped is replaced
   instead of failing a search.
-- **Postgres chooses how to answer, and the record says how.** Brindle counts each search of its
-  index, and the count is read after every statement. So the attempt says of every branch whether the
-  index answered it (`from_index`) or Postgres compared every listing that matches, and of the whole
-  whether it is `exact`. It goes by what ran. A plan read beside the statement could differ from the one that
-  ran, if new statistics arrived in between. Without this an exact scan would be credited to the
-  index, and a complete answer would be checked for what it had missed. A server with
-  `track_counts` off, which is not the default, counts nothing. Every branch is then taken for the
-  index's, and a short result is checked.
+- **Postgres chooses how to answer, and the record says how.** It counts, for each connection, how often
+  the table was read from end to end and how often an index was searched. Scout reads both counts
+  around every statement. So the attempt says of every branch whether Brindle's index answered it
+  (`from_index`), and whether the whole search is `exact`. It goes by what ran: a plan read beside the
+  statement could differ from the one that ran, if new statistics arrived in between.
+- **Only a table that was seen to be read makes an answer complete.** Neither count moves when the server
+  has `track_counts` off, when a parallel worker ran the whole statement (`debug_parallel_query`), or when some
+  other index served it, such as one you added on a filter. Then `from_index` is not known. Nothing is
+  claimed for the index, and a short result is checked. So the cost of not knowing is a second scan, never
+  a wrong "no others match".
+- **An older Brindle than 0.5.0 is refused,** by `scout doctor`, `scout data index` and every command that
+  searches. It does not count its searches, and it does less inside its index than the plan here says.
 - **`brindle.ef_search` is set per attempt, transaction-locally.** A pooled
   connection keeps session state, so a session-level `SET` would leak to the
   next caller, and a lower value someone else left behind would quietly cap this
@@ -793,10 +797,10 @@ Brindle 0.0.1, a filter that 8 listings match found 4 of them on average. On its
 run the agent was told that nothing matched, and repeated it to the guest, when one listing
 did. Brindle 0.5.0 looks further, and on made-up listings it still misses some.
 
-So when the index was used and fewer than the limit came back, the search reads every row as
+So when fewer than the limit came back, the search reads every row as
 well, by the same statement as `search_exact`. That is the classic pre-filter, which is right
-exactly when few rows match and wrong when many do. When Postgres had read every listing
-already, there is nothing left to check. A search whose index fills the limit never pays for
+exactly when few rows match and wrong when many do. When Postgres was seen to have read every
+listing already, there is nothing left to check. A search whose index fills the limit never pays for
 the check. It is still approximate: it may not hold the very closest.
 
 The promise has three edges. It covers *searchable* listings, those with an embedding: one
@@ -1333,7 +1337,7 @@ was not used. If a short search was not checked, because the check is turned off
 the query ran out of time, it says that more may match, and why: the index can miss some,
 or a condition was checked after the scan. A search that filled its
 limit with a condition checked after the scan is marked too, because a closer match may be
-missing: on the 3,000-row test table one such filter found 86% of the closest 10.
+missing: with Brindle 0.0.1, on the 3,000-row test table, one such filter found 86% of the closest 10.
 
 **`Not met` is there however the run ended**, because `finished` does not mean that
 enough was found, or that nothing was given up. It is worked out by code
@@ -1578,9 +1582,9 @@ if the agent finishes without calling a tool or a limit ends the run first.
 | `parse.unsupported_constraints[].kind` | The sort of ask, as Parse labelled it: `dates`, `named_place`, `amenity`, `currency`, `quality` or `other`, or as code did: `kind_of_place`. It decides what the answer says it could not check |
 | `parse.ungrounded` | Names the model emitted that the vocabulary does not hold. Each one is also listed in `unsupported_constraints`, and none reaches SQL |
 | `parse.responses` | Every Parse call in order, with the model's raw output. The accepted call comes last, and a rejected one carries the `error` that was fed back to the model |
-| `attempts[].branches` | One entry per statement that ran. `branch` is the disjunction value the statement pinned, and is `{}` when there was nothing to fan out or more to fan out than the cap allows. `from_index` is `true` when Brindle's index ranked it, and `false` when Postgres compared every listing that matches |
-| `attempts[].index_rows` | What the index found by itself, in the branches it answered, after merging, deduplicating and truncating to `limit`. `null` when it answered none |
-| `attempts[].exact` | Whether every listing was checked: by Postgres, in every branch, or afterwards, because the index had been used and fewer than `limit` came back. The candidates are then the true closest, and if `rows` is below `limit`, they are all that match |
+| `attempts[].branches` | One entry per statement that ran. `branch` is the disjunction value the statement pinned, and is `{}` when there was nothing to fan out or more to fan out than the cap allows. `from_index` is `true` when Brindle's index was seen to answer it, `false` when Postgres was seen to read the whole table, and so to compare every listing that matches, and `null` when neither was seen |
+| `attempts[].index_rows` | What the index found by itself, in the branches it answered, after merging, deduplicating and truncating to `limit`. `null` when it was seen to answer none |
+| `attempts[].exact` | Whether every listing was checked: by Postgres, seen to do so in every branch, or afterwards, because fewer than `limit` came back. The candidates are then the true closest, and if `rows` is below `limit`, they are all that match |
 | `attempts[].rows` | Candidates returned. When it equals `limit`, the pool is full, and that is not a count of matches |
 | `attempts[].post_filter_columns` | Conditions checked after the ranked scan rather than inside it. Unless `exact`, a short result does not mean fewer listings match. `maximum_nights` is here for every search with a length of stay (§ 4) |
 | `attempts[].null_excluding_columns` | Nullable columns a condition was applied to. Listings with no value were excluded |

@@ -55,8 +55,9 @@ Notable changes to Scout. Format loosely follows
   answers, and how long it takes, cold and warm. Differences come with an interval, and a
   method is called better only when that leaves out zero. An index is credited only with
   searches it served. It also measures what ordinary indexes on the filter columns do, in a
-  transaction it rolls back. It calls no model, and stops when other work is running. The same
-  code measures Brindle 0.0.1 with pgvector 0.8.0, and 0.5.0 with 1.0.0. The first
+  transaction it rolls back. It calls no model, and stops when other work is running. It
+  measures Brindle 0.0.1 with pgvector 0.8.0, and 0.5.0 with 1.0.0, by the same rules. What else
+  differs between the two runs is in `docs/EVALUATION.md` § 3. The first
   run, on the older pair, is in `docs/RETRIEVAL_RESULTS.md`: against pgvector's iterative scan,
   Brindle is a trade-off.
   `docs/EVALUATION.md` § 3 lists each choice that could tilt the result, and which way.
@@ -416,24 +417,28 @@ Notable changes to Scout. Format loosely follows
   - The image installs Brindle's published package, refused unless its checksum is the one in the
     Dockerfile, instead of compiling it. A first build takes about a minute instead of six. **It
     is for x86-64 processors only,** as the package is.
-  - **A database loaded before this has to be moved across,** which `scout doctor`, `scout data index`
-    and `scout ask` now say. `scripts/upgrade_extensions.sql` does it in one transaction, without
-    embedding anything again (`docs/DEVELOPMENT.md` § 4).
+  - **A database loaded before this has to be moved across.** Until then, and on a server that still runs
+    an older Brindle than 0.5.0, `scout doctor`, `scout data index` and every command that searches
+    refuse and say so. `scripts/upgrade_extensions.sql` does it in one transaction, without
+    embedding anything again, and `scripts/db_copy.sh` keeps a checked copy to go back to
+    (`docs/DEVELOPMENT.md` § 4).
   - **A search says what answered it.** The new Brindle lets PostgreSQL read every listing where that is
     quicker, or where the index would return too few. The trace and `--json` say whether the index was
-    used, going by Brindle's own count of its searches. An exact scan is never credited to it.
+    used, going by what PostgreSQL counted while the search ran. An answer is called complete only
+    if the whole table was seen to be read. What was not seen is claimed for neither.
   - Nothing is decoded for each connection any more, so a connection holds a few megabytes and its
     first search is hardly slower. The advice to keep the connection pool small is gone, and so are
     `scripts/measure_index.py`, which measured the decoded copy, and the `cold` mark on a search.
     `scout eval retrieval` measures the rest of what the script did.
-  - **A filtered search on a used connection takes longer.** On made-up listings it took three to five
-    times as long as with 0.0.1, and found as much or more (`docs/DEVELOPMENT.md` § 5).
+  - **A filtered search on a used connection takes longer.** On made-up listings, 1.1 to 5 times as long
+    as with 0.0.1: more, the fewer listings match. It found as much or more (`docs/DEVELOPMENT.md` § 5).
   - A list of areas or kinds past the fan-out cap is tested inside the index, where it used to be
     tested on what the scan returned.
   - Asking for more listings than `ef_search` is answered in full, by reading every one, where it used
     to be refused. `SCOUT_CANDIDATE_POOL` may be larger than `SCOUT_EF_SEARCH`.
   - `--json` is at `schema_version` 2. In `attempts`, `cold`, `requested_branches` and `fanout_capped` are
-    gone, each branch has `from_index`, and `index_rows` is `null` when the index answered nothing.
+    gone, each branch has `from_index`, `null` when it is not known, and `index_rows` is `null` when
+    the index was seen to answer nothing.
 - The README is short, and its details moved into `docs/STATUS.md` (what is built, and
   the test or run behind it), `docs/FIRST_RUNS.md`, `docs/COSTS.md` and
   `docs/GETTING_STARTED.md`.
