@@ -82,8 +82,8 @@ and whether letting the model choose tools beats the hardcoded path on quality,
 latency and dollars. **In:** the 75 queries with their expected filters, exact
 search as the reference, `scout eval check` and `scout eval label`, relevance labels:
 mine for 10 queries and Claude's for 61, and `scout eval retrieval`, which compares Brindle,
-pgvector and exact search, with [its first result](RETRIEVAL_RESULTS.md). **Not in:** the same on
-the newer versions Scout has moved to since, every other metric, and the report.
+pgvector and exact search, with [its results](RETRIEVAL_RESULTS.md). **Not in:** every other metric,
+and the report.
 *Exit: one command produces the full report from a single run, in both modes.*
 
 ## M6: Stretch ⬜
