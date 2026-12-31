@@ -431,7 +431,8 @@ Notable changes to Scout. Format loosely follows
     `scripts/measure_index.py`, which measured the decoded copy, and the `cold` mark on a search.
     `scout eval retrieval` measures the rest of what the script did.
   - **A filtered search on a used connection takes longer.** On made-up listings, 1.1 to 5 times as long
-    as with 0.0.1: more, the fewer listings match. It found as much or more (`docs/DEVELOPMENT.md` § 5).
+    as with 0.0.1: more, the fewer listings match. It found as much or more there. On ten London
+    searches that few listings match it found less, 71% against 84% (`docs/DEVELOPMENT.md` § 5).
   - A list of areas or kinds past the fan-out cap is tested inside the index, where it used to be
     tested on what the scan returned.
   - Asking for more listings than `ef_search` is answered in full, by reading every one, where it used

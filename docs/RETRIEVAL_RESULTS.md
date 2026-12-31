@@ -2,7 +2,8 @@
 
 **On these listings, no. pgvector wins.** Brindle, which is my own project, finds about as much as pgvector's
 iterative scan and takes longer, on a new connection and on a used one. **Plain PostgreSQL finds more than
-either, and with ordinary indexes on the filters its median search is quicker than Brindle's.**
+either.** It is slower than both at the median, unless the filters have ordinary indexes. Then its median is
+quicker than Brindle's, but its slowest searches take far longer.
 
 Two runs, each of 71 searches from the eval set for the ten nearest of 92,633 London listings:
 
@@ -26,6 +27,8 @@ the only run made on its pair with these listings.
 
 - **Brindle was the faster on 11 of the 71,** and nine of those are among the ten searches that fewer than ten
   listings match. Over those ten it took 13 ms less on average, and found 71% where the iterative scan found 82%.
+  Brindle had found 84% of them in the first run, and pgvector the same 82%. Ten searches are too few to say
+  that the newer Brindle finds less there.
 - **On those ten, ordinary indexes beat both.** With PostgreSQL's own indexes on the filters, an exact scan found
   everything in 2.6 ms at the median.
 - **It is slowest where a request names several areas or kinds:** 50 ms at the median against 4, though it found
@@ -33,8 +36,10 @@ the only run made on its pair with these listings.
   not explain the result: on the other 63 searches it is still 5.7 ms slower on average.
 - **More effort costs Brindle more.** With `ef_search` at 200 it found 93% and the iterative scan 91%, in 38
   and 5 ms. At 400 it found 98% in 71 ms, and an exact scan finds everything in 38.
-- **The likely reason, which was not tested:** Brindle keeps the filter values beside each link of its graph only up
-  to 13 columns, and Scout's index has 29. Past that it reads another page for each listing it tests.
+- **A possible reason, which was not tested:** Brindle keeps the filter values beside each link of its graph only up
+  to 13 columns, and Scout's index has 29. Past that it reads another page for each listing it tests. It fits that Brindle
+  is only 0.3 ms slower on the seven searches with no filter. But this version also looks further before
+  it gives up, which costs time too.
 
 ## Against the others
 
@@ -42,7 +47,9 @@ the only run made on its pair with these listings.
   37 of 71 searches. Brindle found 28 points more, and took 19 ms longer. pgvector 1.0 no longer does this by
   default.
 - **Exact search is the one to beat.** Reading every listing that meets the filter finds all ten each time, in
-  38 ms at the median and 169 at p95. With ordinary indexes on the filters the median is 9 ms. A Scout
+  38 ms at the median and 169 at p95. With ordinary indexes on the filters the median is 9 ms, but searches
+  that 10,000 listings or more match still take about 167. Over all 71, whether that is quicker than Brindle
+  is unclear: by 10 ms on average it is slower (−4 to +26). A Scout
   query spends about 20 seconds waiting for a model, so at 92,633 listings an exact scan would cost a guest
   nothing they could notice. A vector index should start to pay with many more listings, or many searches at
   once, and neither was measured.

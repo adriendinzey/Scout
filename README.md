@@ -10,7 +10,7 @@ Scout turns a request into filters, then lets Claude choose its own next step ov
 
 Python 3.12 · LangGraph · Claude · PostgreSQL · vector search with [Brindle](https://github.com/adriendinzey/Brindle) and pgvector
 
-> **Where it stands, 30 December 2026.** The agent runs end to end on real data and finishes with a written answer. **How good its results and answers are has not been measured.** In its first ten real runs that ended in an answer, at least 5 of 24 reasons said something untrue of the listing, the request or a guest's words. After fixes, 2 of 15 did on five new requests, and 0 of 8 on three more after the answer changed again. That is too few to show an improvement. Claude checked them, and no person has. Built with AI assistance (Claude Code). [Everything that works, and the test or run behind it](docs/STATUS.md).
+> **Where it stands, 31 December 2026.** The agent runs end to end on real data and finishes with a written answer. **How good its results and answers are has not been measured.** In its first ten real runs that ended in an answer, at least 5 of 24 reasons said something untrue of the listing, the request or a guest's words. After fixes, 2 of 15 did on five new requests, and 0 of 8 on three more after the answer changed again. That is too few to show an improvement. Claude checked them, and no person has. Built with AI assistance (Claude Code). [Everything that works, and the test or run behind it](docs/STATUS.md).
 
 ## What a run looks like
 
@@ -130,7 +130,7 @@ Brindle is my own project, so what would count as a win was [written down before
 | pgvector, filtered afterwards | 60.0% | 3.6 and 4.6 ms | 8 ms |
 | No vector index, every match compared | 100% | 38 and 169 ms | 45 ms |
 
-- **pgvector wins.** Against its iterative scan, what they find is too close to call, and Brindle is slower. Brindle does find far more than filtering afterwards, which was pgvector's default before 1.0.
+- **pgvector wins.** Against its iterative scan, what they find is too close to call, and Brindle is slower. Brindle does find far more than filtering afterwards, which was pgvector's default before 1.0, but was slower than that on all 71.
 - **At this size, and with one search at a time, Scout does not need a vector index.** An ordinary PostgreSQL scan finds everything, and nobody would notice 38 ms beside the 20 seconds a model takes. What Scout runs, Brindle with a scan when it comes back short, found 92.1%.
 - **The first run, on older versions of both, was a trade-off.** Both are published.
 
