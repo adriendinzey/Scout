@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 # Postgres 17 carrying both extensions Scout measures against each other:
 #   - Brindle  (filter-aware vector index, from its published package)
 #   - pgvector (the baseline: HNSW post-filter and iterative scan)
@@ -28,10 +27,11 @@ ARG PGVECTOR_REF=v1.0.0
 RUN test "$(dpkg --print-architecture)" = amd64 \
     || { echo "Scout's database image is for x86-64 only, as Brindle's package is" >&2; exit 1; }
 
-# The build stops here if what came down is not the package named above.
-ADD --checksum=sha256:${BRINDLE_SHA256} \
-    https://github.com/adriendinzey/Brindle/releases/download/v${BRINDLE_VERSION}/brindle-${BRINDLE_VERSION}-pg17-linux-x86_64.tar.gz \
+# The build stops here if what came down is not the package named above. Checked in a step
+# of its own, because the older builder takes `ADD --checksum` and does not look.
+ADD https://github.com/adriendinzey/Brindle/releases/download/v${BRINDLE_VERSION}/brindle-${BRINDLE_VERSION}-pg17-linux-x86_64.tar.gz \
     /tmp/brindle.tar.gz
+RUN echo "${BRINDLE_SHA256}  /tmp/brindle.tar.gz" | sha256sum -c -
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \

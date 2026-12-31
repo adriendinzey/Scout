@@ -1183,6 +1183,17 @@ def test_where_the_index_answered_only_a_part_it_is_not_said_to_have_missed_the_
     assert "the index found only" not in text
 
 
+def test_where_nobody_saw_what_answered_the_trace_does_not_say() -> None:
+    unseen = replace(branch("neighbourhood_ids", HACKNEY, 3, 41.0), from_index=None)
+    checked = attempt(branches=(unseen,), index_rows=None, rows=8, exact=True)
+    text = flat(render_trace(run(attempts=(checked,)), NAMES))
+
+    assert "every searchable listing was checked: no others match" in text
+    assert "without the index" not in text and "the index found" not in text
+    full = attempt(branches=(unseen, unseen), index_rows=None, rows=100)
+    assert "without the index" not in flat(render_trace(run(attempts=(full,)), NAMES))
+
+
 def test_no_match_after_a_post_filter_says_more_may_exist() -> None:
     post_filtered = attempt(rows=0, post_filter_columns=("has_gym",))
     text = flat(render_trace(run(candidates=(), attempts=(post_filtered,)), NAMES))

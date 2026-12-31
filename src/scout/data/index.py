@@ -45,6 +45,7 @@ measured at means nothing.
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -136,6 +137,11 @@ SWAP_RETRY_PAUSE_S: Final = 1.0
 # pgvector refuses an hnsw.ef_search outside 1..1000, and Scout queries both
 # indexes at one value. Checked before the builds rather than discovered after.
 PGVECTOR_MAX_EF_SEARCH: Final = 1_000
+
+# The oldest Brindle this code is right about. An older one does not count its searches,
+# prices them without a thought for how many rows it can return, and before 0.4.0 tests a
+# list after the scan, where the plan here says that it is tested inside.
+OLDEST_BRINDLE: Final = "0.5.0"
 
 # pgvector's HNSW refuses a `vector` wider than this. Checked before the Brindle
 # build, so a model too wide for the baseline costs nothing to find out about.
@@ -622,21 +628,35 @@ def preflight(conn: Connection, schema: str, *, dims: int) -> Preflight:
     )
 
 
-def stale_extensions(conn: Connection) -> str | None:
-    """That a database was set up under other versions than its server now has.
+def _numbers(version: str) -> tuple[int, ...]:
+    """A version as something that compares: 0.10.0 is later than 0.9.0."""
+    return tuple(int(part) for part in re.findall(r"\d+", version))
 
-    ``None`` when it was not. The library changes with the image, and the
-    database keeps what the old one created until it is moved across. Until then Brindle's
-    old index cannot be read, and a new one would be recorded under the old version.
+
+def stale_extensions(conn: Connection) -> str | None:
+    """Why this database's extensions do not suit this code, or ``None`` if they do.
+
+    Two ways to get here, both by updating the code of a database that was set up earlier.
+    The server is still the old one, whose Brindle this code would misread. Or the server is
+    new and the database is not: the library changes with the image, and the database keeps
+    what the old one created until it is moved across. Brindle's old index cannot be read
+    then, and a new one would be recorded under the old version.
     """
-    row = conn.execute(
-        "SELECT string_agg(name || ' ' || installed_version || ' (the server has ' "
-        "|| default_version || ')', ' and ' ORDER BY name) FROM pg_available_extensions "
-        "WHERE name IN ('brindle', 'vector') AND installed_version <> default_version"
-    ).fetchone()
-    if row is None or row[0] is None:
+    rows = conn.execute(
+        "SELECT name, installed_version, default_version FROM pg_available_extensions "
+        "WHERE name IN ('brindle', 'vector') AND installed_version IS NOT NULL ORDER BY name"
+    ).fetchall()
+    for name, _, server in rows:
+        if name == "brindle" and _numbers(server) < _numbers(OLDEST_BRINDLE):
+            why = f"the database server runs Brindle {server}, and Scout needs {OLDEST_BRINDLE}"
+            return f"{why} or later. docs/DEVELOPMENT.md § 4 says what to do"
+    apart = [f"{name} {here} (the server has {has})" for name, here, has in rows if here != has]
+    if not apart:
         return None
-    return f"this database was set up with {row[0]}. docs/DEVELOPMENT.md § 4 says what to do"
+    return (
+        f"this database was set up with {' and '.join(apart)}. "
+        "docs/DEVELOPMENT.md § 4 says what to do"
+    )
 
 
 def _extension_version(conn: Connection, extension: str) -> str:

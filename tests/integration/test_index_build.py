@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from contextlib import contextmanager
 
 import psycopg
 import pytest
@@ -385,30 +386,84 @@ def test_an_ef_search_pgvector_refuses_is_refused_before_building(listings: Conn
     assert not {BRINDLE_INDEX, PGVECTOR_INDEX} & _index_names(listings)
 
 
-def test_a_database_set_up_under_another_version_is_refused_before_building(
-    listings: Connection,
-) -> None:
-    """As one loaded under an older image is. Its library changed and its catalog did not."""
-    assert stale_extensions(listings) is None
+@contextmanager
+def _extensions(conn: Connection, *rows: tuple[str, str, str | None]) -> Iterator[None]:
+    """A server that has these: each one's name, its own version, and the database's."""
     # Found before the real one, because `pg_catalog` comes later on the path.
-    listings.execute(
-        "CREATE TEMP TABLE pg_available_extensions AS SELECT * FROM (VALUES "
-        "('brindle', '0.5.0', '0.0.1'), ('vector', '1.0.0', '1.0.0'), ('other', '2', '1')) "
-        "AS e (name, default_version, installed_version)"
+    conn.execute(
+        "CREATE TEMP TABLE pg_available_extensions "
+        "(name text, default_version text, installed_version text)"
     )
     try:
-        listings.execute(
+        with conn.cursor() as cursor:
+            cursor.executemany(
+                "INSERT INTO pg_temp.pg_available_extensions VALUES (%s,%s,%s)", rows
+            )
+        conn.execute(
             sql.SQL("SET search_path TO pg_temp, pg_catalog, {}, public").format(
                 sql.Identifier(TEST_SCHEMA)
             )
         )
-        with pytest.raises(IndexBuildError, match=r"docs/DEVELOPMENT\.md § 4") as refused:
-            build_indexes(listings, dims=DIMS, ef_search=EF_SEARCH)
+        yield
     finally:
-        _use_test_schema(listings)
-        listings.execute("DROP TABLE pg_temp.pg_available_extensions")
-    assert "set up with brindle 0.0.1 (the server has 0.5.0). " in str(refused.value)
+        _use_test_schema(conn)
+        conn.execute("DROP TABLE pg_temp.pg_available_extensions")
+
+
+OLD_SERVER = "the database server runs Brindle {}, and Scout needs 0.5.0 or later. "
+OLD_DATABASE = "this database was set up with {}. "
+
+
+#: The server's version and the database's, of Brindle and then of pgvector.
+@pytest.mark.parametrize(
+    ("brindle", "vector", "says"),
+    [
+        (("0.0.1", "0.0.1"), ("0.8.0", "0.8.0"), OLD_SERVER.format("0.0.1")),
+        (("0.4.0", "0.4.0"), ("1.0.0", "1.0.0"), OLD_SERVER.format("0.4.0")),
+        (
+            ("0.5.0", "0.0.1"),
+            ("1.0.0", "0.8.0"),
+            OLD_DATABASE.format(
+                "brindle 0.0.1 (the server has 0.5.0) and vector 0.8.0 (the server has 1.0.0)"
+            ),
+        ),
+        (
+            ("0.5.0", "0.5.0"),
+            ("1.0.0", "0.8.0"),
+            OLD_DATABASE.format("vector 0.8.0 (the server has 1.0.0)"),
+        ),
+        (
+            ("0.5.0", "0.5.1"),
+            ("1.0.0", "1.0.0"),
+            OLD_DATABASE.format("brindle 0.5.1 (the server has 0.5.0)"),
+        ),
+    ],
+    ids=["an old server", "still too old", "an old database", "pgvector alone", "a newer database"],
+)
+def test_extensions_that_do_not_suit_the_code_are_refused_before_building(
+    listings: Connection, brindle: tuple[str, str], vector: tuple[str, str], says: str
+) -> None:
+    """By a `git pull` with the old server still up, or with the new one on the old data."""
+    with (
+        _extensions(listings, ("brindle", *brindle), ("vector", *vector), ("other", "2", "1")),
+        pytest.raises(IndexBuildError, match=r"docs/DEVELOPMENT\.md § 4") as refused,
+    ):
+        build_indexes(listings, dims=DIMS, ef_search=EF_SEARCH)
+    assert says in str(refused.value)
     assert BRINDLE_INDEX not in _index_names(listings)
+
+
+@pytest.mark.parametrize("version", ["0.5.0", "0.5.1", "0.10.0", "1.0.0"])
+def test_a_server_and_a_database_of_one_version_suit_the_code(
+    listings: Connection, version: str
+) -> None:
+    """From the oldest it is right about. Compared as numbers, or 0.10.0 would be too old."""
+    assert stale_extensions(listings) is None
+    with _extensions(listings, ("brindle", version, version), ("vector", "1.0.0", "1.0.0")):
+        assert stale_extensions(listings) is None
+    # What is not installed is for others to say.
+    with _extensions(listings, ("brindle", "0.0.1", None)):
+        assert stale_extensions(listings) is None
 
 
 @pytest.mark.parametrize("stale", [None, "this database was set up with brindle 0.0.1"])

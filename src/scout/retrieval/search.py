@@ -15,8 +15,8 @@ One search is one **attempt**:
 3. **Run** the branches one after another, on one pooled connection, inside one
    transaction that first sets `brindle.ef_search`. Postgres decides how it answers
    each: from the index, or by comparing every listing that matches where it expects
-   that to be quicker, or the index to come back short. The index's own count of its
-   searches says which it was.
+   that to be quicker, or the index to come back short. What each statement was seen to
+   read says which it was.
 4. **Merge** by distance, keep each listing once, truncate to the limit.
 5. **Check** every listing instead, if the index was used and that came to fewer than
    the limit, so that a short result is all that matches.
@@ -133,9 +133,10 @@ class BranchRun:
     #: Rows the statement actually returned, before the merge.
     rows: int
     latency_ms: float
-    #: Whether Brindle's index ranked them. If not, Postgres compared every listing that
-    #: matches, which finds the true closest.
-    from_index: bool
+    #: Whether Brindle's index answered it. False only when Postgres was seen to read the
+    #: whole table, and so compared every listing that matches: that finds the true closest.
+    #: None when neither was seen, which proves nothing and is claimed as nothing.
+    from_index: bool | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,11 +161,11 @@ class Attempt:
     #: value were excluded. An answer has to say so.
     null_excluding_columns: tuple[str, ...]
     #: What the index found by itself: the rows of the branches it answered, after the
-    #: merge, the dedupe, and the truncation. None when it answered none of them.
+    #: merge, the dedupe, and the truncation. None when it was seen to answer none of them.
     index_rows: int | None
     #: Whether every searchable listing was checked, so that the candidates are the true
-    #: closest: by Postgres, which answered every branch that way, or by the check that
-    #: follows when the index was used and fewer than `limit` came back. Searchable means
+    #: closest: by Postgres, which was seen to answer every branch that way, or by the check
+    #: that otherwise follows when fewer than `limit` came back. Searchable means
     #: it has an embedding: one waiting to be embedded again is in no search and no count.
     exact: bool
     #: Candidates returned.
@@ -198,7 +199,8 @@ class Attempt:
     @property
     def scans(self) -> int:
         """How many statements searched: the branches, and the check after them if there was one."""
-        return len(self.branches) + (self.exact and self.index_rows is not None)
+        read_whole = all(branch.from_index is False for branch in self.branches)
+        return len(self.branches) + (self.exact and not read_whole)
 
 
 @dataclass(frozen=True, slots=True)
@@ -443,10 +445,13 @@ _LOCK_LISTINGS: Final = sql.SQL("LOCK TABLE {} IN ACCESS SHARE MODE").format(
     sql.Identifier("listings")
 )
 
-# Postgres keeps no counts with `track_counts` off, which is not its default. Every
-# branch is then taken for the index's, so that no answer is called complete unchecked.
-_INDEX_SEARCHES: Final = (
-    "SELECT pg_stat_get_xact_numscans(to_regclass(%s)) WHERE current_setting('track_counts')::bool"
+# How often this connection has started to read the whole table, and to search the index.
+# What it was seen to do, and not what a plan read beside the statement says it would: new
+# statistics can land between the two. Neither count moves with `track_counts` off, when a
+# parallel worker ran the whole statement, or when some other index served it.
+_SCANS: Final = (
+    "SELECT pg_stat_get_xact_numscans(to_regclass('listings')), "
+    "pg_stat_get_xact_numscans(to_regclass(%s))"
 )
 
 # The least time a checkout is given, however little the query has left. An idle
@@ -465,7 +470,7 @@ class _BranchRows:
     query: RetrievalQuery
     rows: list[DictRow]
     latency_ms: float
-    from_index: bool
+    from_index: bool | None
 
 
 def _fetch_branch(cursor: psycopg.Cursor[DictRow], query: RetrievalQuery) -> list[DictRow]:
@@ -473,15 +478,16 @@ def _fetch_branch(cursor: psycopg.Cursor[DictRow], query: RetrievalQuery) -> lis
     return cursor.fetchall()
 
 
-def _index_searches(conn: Connection) -> int | None:
-    """How often this connection has searched the index, or ``None`` if nobody counts.
+def _scans(conn: Connection) -> tuple[int, int]:
+    """`_SCANS`, to be read before and after a statement."""
+    ((table, index),) = conn.execute(_SCANS, (BRINDLE_INDEX,)).fetchall()
+    return table, index
 
-    Read before and after a statement it says whether the index answered it, which a plan
-    read beside the statement does not: a new estimate can land between the two. Brindle
-    counts each search as it starts, whatever it finds.
-    """
-    row = conn.execute(_INDEX_SEARCHES, (BRINDLE_INDEX,)).fetchone()
-    return None if row is None else row[0]
+
+def _answered_by_index(before: tuple[int, int], after: tuple[int, int]) -> bool | None:
+    """`BranchRun.from_index`, from what was counted around its statement."""
+    table, index = after[0] - before[0], after[1] - before[1]
+    return True if index else False if table else None
 
 
 def _refuse_an_index(conn: Connection, query: RetrievalQuery) -> None:
@@ -632,14 +638,14 @@ class Retriever:
         fewer than `limit` though more match. It goes by an estimate, and the index
         cannot promise more by itself. Its walk has a budget, and when a handful of
         listings in the whole table match, it often ends before it reaches them. So
-        when the index was used and the search fell short of `limit`, every row is read
-        as well. A search whose index fills the limit never pays for that. The attempt
-        keeps what the index found by itself, in `index_rows`.
+        when the search fell short of `limit`, every row is read as well, unless Postgres
+        was seen to have done so. A search whose index fills the limit never pays for
+        that. The attempt keeps what the index found by itself, in `index_rows`.
 
         With `exact_when_short` off the index's answer stands, short or not, and
         only a count says how many listings match. That is for measuring the
         index, not for answering a query. Postgres may still read every row by its
-        own choice, and `index_rows` says when it did.
+        own choice, and `exact` says when it did.
 
         Raises:
             ValueError: if `semantic_query` is blank, or `limit` is below 1.
@@ -674,8 +680,9 @@ class Retriever:
         ]
         candidates = merge_candidates((rows for _, rows in found), limit)
         by_index = [rows for from_index, rows in found if from_index]
-        exact = not by_index
-        if by_index and self._settings.exact_when_short and len(candidates) < limit:
+        # Only what was seen: a branch nobody saw the reading of may be short of listings.
+        exact = all(from_index is False for from_index, _ in found)
+        if not exact and self._settings.exact_when_short and len(candidates) < limit:
             checked = self._check_every_row(candidates, filters, vector, semantic_query, limit)
             exact = checked is not None
             candidates = candidates if checked is None else checked
@@ -805,7 +812,7 @@ class Retriever:
                     conn.execute(_BRINDLE_INDEX_STATE, (BRINDLE_INDEX,)).fetchone()
                 )
                 ready = True
-                before = _index_searches(conn)
+                before = _scans(conn)
                 with conn.cursor(row_factory=dict_row) as cursor:
                     for query in plan.queries:
                         if self._remaining_s is not None:
@@ -813,9 +820,9 @@ class Retriever:
                         started = time.perf_counter()
                         rows = _fetch_branch(cursor, query)
                         took = _elapsed_ms(started)
-                        after = _index_searches(conn)
-                        searched = after is None or after != before
-                        results.append(_BranchRows(query, rows, took, searched))
+                        after = _scans(conn)
+                        by_index = _answered_by_index(before, after)
+                        results.append(_BranchRows(query, rows, took, by_index))
                         before = after
         except psycopg.Error as exc:
             total = len(plan.queries)

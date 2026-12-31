@@ -572,7 +572,7 @@ def _caveats(attempt: Attempt, names: LookupNames) -> list[str]:
         each = "; ".join(
             f"{_describe_branch(branch_run, names)}: {_plural(branch_run.rows, 'row')} "
             f"in {_duration(branch_run.latency_ms)}"
-            f"{'' if branch_run.from_index else ', without the index'}"
+            f"{', without the index' if branch_run.from_index is False else ''}"
             for branch_run in attempt.branches
         )
         notes.append(f"{len(attempt.branches)} scans merged: {each}")
@@ -614,15 +614,15 @@ def _describe_exact(attempt: Attempt) -> str:
     nothing is said to have been missed.
     """
     by_index = attempt.index_rows
-    whole = all(branch_run.from_index for branch_run in attempt.branches)
-    if by_index is not None and whole and attempt.rows > by_index:
+    answered = {branch_run.from_index for branch_run in attempt.branches}
+    if by_index is not None and answered <= {True} and attempt.rows > by_index:
         found = f"all {attempt.rows}" if attempt.found_all else f"the closest {attempt.rows}"
         return (
             f"the index found only {by_index}, so every searchable listing was checked, "
             f"which found {found}"
         )
     how = "every searchable listing was checked"
-    if by_index is None:
+    if by_index is None and answered <= {False}:
         how += ", without the index"
     if not attempt.found_all:
         return how

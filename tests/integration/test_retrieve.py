@@ -763,18 +763,59 @@ def test_what_answered_is_what_ran_and_not_what_was_planned_beside_it(
     assert (attempt.found_all, attempt.scans) == (True, 2)
 
 
-def test_where_nobody_counts_a_short_answer_is_checked_all_the_same(corpus: Connection) -> None:
-    """The record cannot say what answered then, so it does not call the answer complete."""
-    uncounted = make_conninfo(
-        get_settings().database_url,
-        options=f"-c search_path={TEST_SCHEMA},public -c track_counts=off",
-    )
-    with open_pool(uncounted, max_size=1) as opened:
-        searched = Retriever.from_pool(opened, TextEncoder(), settings=SETTINGS)
-        short = searched.search(FEW, QUERY_TEXT, limit=EF_SEARCH).attempt
-        full = searched.search(FEW, QUERY_TEXT, limit=10).attempt
-    assert (short.found_all, short.scans) == (True, 2)
-    assert (full.exact, full.index_rows) == (False, 10)
+@pytest.mark.parametrize(
+    "unseen",
+    ["track_counts=off", "debug_parallel_query=on", "enable_indexscan=off -c enable_seqscan=off"],
+    ids=["nothing is counted", "a worker ran it", "another index served it"],
+)
+@pytest.mark.parametrize("steered", [True, False], ids=["by the index", "as Postgres likes"])
+def test_what_nobody_saw_is_neither_called_complete_nor_credited_to_the_index(
+    corpus: Connection, retriever: Retriever, unseen: str, steered: bool
+) -> None:
+    """The index may have answered or not. Both would be a guess, so a short answer is checked."""
+    options = f"-c search_path={TEST_SCHEMA},public {FROM_THE_INDEX if steered else ''} -c {unseen}"
+    table = sql.Identifier(TEST_SCHEMA, "listings")
+    corpus.execute(sql.SQL("CREATE INDEX an_ordinary_one ON {} (price_gbp)").format(table))
+    try:
+        with open_pool(
+            make_conninfo(get_settings().database_url, options=options), max_size=1
+        ) as opened:
+            searched = Retriever.from_pool(opened, TextEncoder(), settings=SETTINGS)
+            short = searched.search(FEW, QUERY_TEXT, limit=EF_SEARCH)
+            full = searched.search(Filters(max_price=200), QUERY_TEXT, limit=10).attempt
+    finally:
+        corpus.execute(
+            sql.SQL("DROP INDEX {}").format(sql.Identifier(TEST_SCHEMA, "an_ordinary_one"))
+        )
+    assert [branch.from_index for branch in short.attempt.branches] == [None]
+    assert (short.attempt.found_all, short.attempt.scans) == (True, 2)
+    truth = _true_nearest(corpus, retriever, FEW, FEW_SQL)
+    assert [found.id for found in short.candidates] == truth
+    assert (full.rows, full.exact, full.index_rows, full.scans) == (10, False, None, 1)
+
+
+def test_a_table_read_by_several_processes_is_seen(corpus: Connection) -> None:
+    """As on a table the size of a city's. Only what this connection did can be counted."""
+    several = ["parallel_setup_cost=0", "parallel_tuple_cost=0", "min_parallel_table_scan_size=0"]
+    for leader in ("on", "off"):
+        options = " ".join(
+            f"-c {option}"
+            for option in (
+                f"search_path={TEST_SCHEMA},public",
+                "enable_indexscan=off",
+                f"parallel_leader_participation={leader}",
+                *several,
+            )
+        )
+        with open_pool(
+            make_conninfo(get_settings().database_url, options=options), max_size=1
+        ) as opened:
+            searched = Retriever.from_pool(opened, TextEncoder(), settings=SETTINGS)
+            with opened.connection() as conn:
+                plan = conn.execute("EXPLAIN SELECT id FROM listings ORDER BY name").fetchall()
+            attempt = searched.search(FEW, QUERY_TEXT, limit=EF_SEARCH).attempt
+        assert any("Parallel Seq Scan" in line for (line,) in plan), plan
+        assert (attempt.found_all, attempt.scans, attempt.index_rows) == (True, 1, None)
 
 
 def test_an_amenity_without_a_column_is_a_recorded_post_filter(

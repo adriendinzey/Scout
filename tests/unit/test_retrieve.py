@@ -191,7 +191,12 @@ def test_the_check_of_every_listing_counts_as_a_scan_and_a_plan_that_did_it_does
     by_index = search_result(Filters(), limit=10).attempt
     assert by_index.scans == 1
     assert replace(by_index, exact=True).scans == 2
-    assert replace(by_index, exact=True, index_rows=None).scans == 1
+    (only,) = by_index.branches
+    read_whole = replace(by_index, branches=(replace(only, from_index=False),), exact=True)
+    assert read_whole.scans == 1
+    # Nobody saw what answered, so what makes it exact is the check.
+    unseen = replace(by_index, branches=(replace(only, from_index=None),), exact=True)
+    assert unseen.scans == 2
 
 
 def test_the_longest_stay_is_recorded_as_a_post_filter_and_weakens_only_a_short_search() -> None:
