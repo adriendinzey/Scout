@@ -59,7 +59,7 @@ from scout.graph.trace import (
 )
 from scout.llm import LlmError, LlmTimeoutError, UsageAccumulator, build_backend
 from scout.llm.pricing import UnknownModelError, rate_for
-from scout.retrieval.search import RetrievalError
+from scout.retrieval.search import RetrievalError, require_searchable
 
 app = typer.Typer(
     name="scout",
@@ -128,11 +128,15 @@ def doctor() -> None:
 def _describe_method(settings: Settings) -> str:
     if settings.search_method == "brindle_index":
         return f"ef_search {settings.ef_search}, at most {settings.candidate_pool} listings"
-    return f"compares each that matches, returns at most {settings.candidate_pool}"
+    return "compares every listing that matches"
 
 
 def _check_database(settings: Settings) -> bool:
-    """Report on the database and the two extensions Scout compares."""
+    """Report on the database, the two extensions Scout compares, and what is to be searched.
+
+    A database with no `listings` table passes: this is run before anything is loaded too.
+    """
+    problem: str | None = None
     try:
         with psycopg.connect(settings.database_url, connect_timeout=5) as conn:
             server = conn.execute("SHOW server_version").fetchone()
@@ -140,7 +144,12 @@ def _check_database(settings: Settings) -> bool:
                 "SELECT extname, extversion FROM pg_extension "
                 "WHERE extname IN ('brindle', 'vector') ORDER BY extname"
             ).fetchall()
-            stale = stale_extensions(conn)
+            problem = stale_extensions(conn)
+            loaded = conn.execute("SELECT to_regclass('listings') IS NOT NULL").fetchone()
+            if problem is None and loaded == (True,):
+                require_searchable(conn, settings)
+    except RetrievalError as exc:
+        problem = str(exc)
     except psycopg.Error as exc:
         typer.secho(f"  database unreachable: {exc}", fg=typer.colors.RED, err=True)
         typer.secho("  start it with: docker compose up -d", err=True)
@@ -156,8 +165,8 @@ def _check_database(settings: Settings) -> bool:
         else:
             typer.secho(f"  {required:<15}: MISSING", fg=typer.colors.RED, err=True)
             ok = False
-    if stale is not None:
-        typer.secho(f"  {stale}", fg=typer.colors.RED, err=True)
+    if problem is not None:
+        typer.secho(f"  {problem}", fg=typer.colors.RED, err=True)
         ok = False
     return ok
 

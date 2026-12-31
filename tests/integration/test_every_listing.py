@@ -20,7 +20,9 @@ import pytest
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 from psycopg.rows import DictRow, dict_row
+from typer.testing import CliRunner
 
+from scout import cli
 from scout.config import SearchMode, Settings, get_settings
 from scout.data.index import BRINDLE_INDEX, PGVECTOR_INDEX, build_indexes, plan_nodes
 from scout.data.migrate import apply_migrations
@@ -384,6 +386,29 @@ def test_listings_that_are_not_all_embedded_are_refused_before_anything_is_searc
             Retriever.from_pool(pool, encoder, settings=searched.settings)
     with _all_embedded(searched):
         Retriever.from_pool(pool, encoder, settings=searched.settings)
+
+
+def test_doctor_refuses_the_listings_a_search_would_refuse(
+    searched: Searched, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    """`scout ask` sends people to it, so it must not find nothing wrong."""
+
+    def doctor(**chosen: str) -> tuple[int, str]:
+        settings = searched.settings.model_copy(update=chosen)
+        monkeypatch.setattr(cli, "get_settings", lambda: settings)
+        result = CliRunner().invoke(cli.app, ["doctor"])
+        return result.exit_code, result.stderr
+
+    code, told = doctor()
+    assert code == 1 and "3 of 3,000 listings have no embedding" in told
+    with _all_embedded(searched):
+        assert doctor() == (0, "")
+        code, told = doctor(search_method="brindle_index")
+        indexed = "no index" not in request.node.name
+        assert (code, "run `scout data index`" in told) == ((0, False) if indexed else (1, True))
+    # The setup runs it before there is a table.
+    nowhere = make_conninfo(searched.settings.database_url, options="-c search_path=nowhere")
+    assert doctor(database_url=nowhere) == (0, "")
 
 
 # ------------------------------------------------------------------- failures --

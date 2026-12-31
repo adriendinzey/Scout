@@ -461,7 +461,7 @@ def test_a_limit_under_a_cent_is_not_shown_as_nothing(monkeypatch: pytest.Monkey
 @pytest.mark.parametrize(
     ("chosen", "says"),
     [
-        ({}, "every_listing (compares each that matches, returns at most 100)"),
+        ({}, "every_listing (compares every listing that matches)"),
         ({"search_method": "brindle_index"}, "brindle_index (ef_search 100, at most 100 listings)"),
     ],
 )

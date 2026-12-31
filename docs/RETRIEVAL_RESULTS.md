@@ -9,7 +9,7 @@ Two runs, each of 71 searches from the eval set for the ten nearest of 92,633 Lo
 
 | Run | Versions | Result, by rules set before both |
 |---|---|---|
-| 31 December 2026 | Brindle 0.5.0 and pgvector 1.0.0, which Scout uses now | **pgvector wins** |
+| 31 December 2026 | Brindle 0.5.0 and pgvector 1.0.0, the ones Scout installs now | **pgvector wins** |
 | 30 December 2026 | Brindle 0.0.1 and pgvector 0.8.0 | [A trade-off](#the-first-run-brindle-001-and-pgvector-080) |
 
 The method, what counts as a win, every choice that could tilt it, and what else differs between the runs

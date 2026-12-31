@@ -269,7 +269,7 @@ down with whom it could favour:
 | **Neither extension is compiled for this processor.** | Both are built to run on any of its kind. Either may be faster when built for one |
 | **Methods take turns, in an order drawn afresh for each query.** | An exact scan empties the processor's caches for whatever runs next, so none may always follow it |
 | **An exact scan may use several processes,** as Postgres decides. | It is what a person would get. The page says how many. An index search uses one |
-| **Scout's line is for a search of ten,** which is the agent's default. | Fixed mode asks for twenty, so it falls short, and pays for the exact scan, more often than this line says. The exact scan is Scout's and not Brindle's. With 0.5.0 Postgres may read every listing by its own choice, and Scout then makes no second scan. This line would still count one, if fewer than ten match. The page says how many of the line's searches the index answered |
+| **Scout's line is for a search of ten,** which is the agent's default. | Fixed mode asks for twenty, so with that setting it would fall short, and pay for the exact scan, more often than this line says. The exact scan is Scout's and not Brindle's. With 0.5.0 Postgres may read every listing by its own choice, and Scout then makes no second scan. This line would still count one, if fewer than ten match. The page says how many of the line's searches the index answered |
 | **The longest stay is in no index,** so it is tested on what a scan returns. | Brindle, and pgvector filtering afterwards, can come back short for it. pgvector's iterative scan goes on until ten pass or it reaches its cap, so it mostly pays in time instead |
 
 In each group the method that found the most is printed first, whichever it is.

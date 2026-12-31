@@ -8,7 +8,7 @@
 
 Scout turns a request into filters, then lets Claude choose its own next step over 92,633 real London rental listings: count the matches, check what prices look like, search, drop a filter, search again. The model decides what to do. The code decides what it is allowed to do.
 
-Python 3.12 · LangGraph · Claude · PostgreSQL · search by meaning, with [two vector indexes measured and neither needed](docs/RETRIEVAL_RESULTS.md)
+Python 3.12 · LangGraph · Claude · PostgreSQL · text embeddings · [Brindle and pgvector, measured against plain search](docs/RETRIEVAL_RESULTS.md)
 
 > **Where it stands, 31 December 2026.** The agent runs end to end on real data and finishes with a written answer. **How good its results and answers are has not been measured.** In its first ten real runs that ended in an answer, at least 5 of 24 reasons said something untrue of the listing, the request or a guest's words. After fixes, 2 of 15 did on five new requests, and 0 of 8 on three more after the answer changed again. That is too few to show an improvement. Claude checked them, and no person has. Built with AI assistance (Claude Code). [Everything that works, and the test or run behind it](docs/STATUS.md).
 

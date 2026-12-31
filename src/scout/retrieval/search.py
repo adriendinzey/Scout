@@ -334,6 +334,22 @@ def _require_embeddings(conn: Connection) -> None:
         )
 
 
+def require_searchable(conn: Connection, settings: Settings) -> None:
+    """Refuse listings that the chosen method cannot search, or would search in part.
+
+    Limits what is left of the transaction to `_STARTUP_READ_LIMIT` a statement.
+
+    Raises:
+        RetrievalError: if the index that is to be searched is missing or invalid, or, where
+            every listing is read, if one has no embedding.
+    """
+    conn.execute(_SET_STATEMENT_TIMEOUT, (_STARTUP_READ_LIMIT,))
+    if settings.search_method == "brindle_index":
+        _require_brindle_index(conn.execute(_BRINDLE_INDEX_STATE, (BRINDLE_INDEX,)).fetchone())
+    else:
+        _require_embeddings(conn)
+
+
 def _load_lookups(conn: Connection) -> Lookups:
     def names(query: str) -> dict[int, str]:
         return {int(row[0]): str(row[1]) for row in conn.execute(query)}
@@ -587,7 +603,6 @@ class Retriever:
             # All of it now, rather than at the first search, which comes after Parse has been
             # paid for. In the order somebody would put it right.
             with pool.connection() as conn:
-                conn.execute(_SET_STATEMENT_TIMEOUT, (_STARTUP_READ_LIMIT,))
                 stale = stale_extensions(conn)
                 if stale is not None:
                     raise RetrievalError(stale)
@@ -595,12 +610,7 @@ class Retriever:
                     raise RetrievalError(
                         f"listings has no {LONGEST_STAY} column; run `scout data migrate`"
                     )
-                if settings.search_method == "brindle_index":
-                    _require_brindle_index(
-                        conn.execute(_BRINDLE_INDEX_STATE, (BRINDLE_INDEX,)).fetchone()
-                    )
-                else:
-                    _require_embeddings(conn)
+                require_searchable(conn, settings)
                 lookups = _load_lookups(conn)
         except psycopg.Error as exc:
             raise RetrievalError(

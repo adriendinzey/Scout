@@ -8,10 +8,10 @@ embedding without an error, so a half-finished run looks like a smaller city,
 not a failure. The run reports how many listings still lack a vector, and the
 CLI refuses to call that success.
 
-**Normalization and the operator class must agree.** The index ranks by cosine
+**Normalization and the distance must agree.** Every search ranks by cosine
 distance (`<=>`) over unit vectors. Every vector is checked for the configured
 dimension and a norm of ~1.0 before it is written: a wrong dimension would only
-be refused much later, at `CREATE INDEX`, and a wrong norm would never be
+be refused much later, by the first search, and a wrong norm would never be
 refused at all, just rank neighbours wrongly.
 
 **It runs for a while, so it resumes.** The work left is exactly the listings
@@ -186,7 +186,7 @@ def check_vectors(
         if abs(norm - 1.0) > NORM_TOLERANCE:
             raise InvalidVectorError(
                 position,
-                f"has norm {norm:.4f}, expected 1.0; the index ranks by cosine "
+                f"has norm {norm:.4f}, expected 1.0; searches rank by cosine "
                 "distance over unit vectors, so unnormalized vectors rank wrongly",
             )
         checked.append(values)
