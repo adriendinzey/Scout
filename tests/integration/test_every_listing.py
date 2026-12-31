@@ -325,7 +325,7 @@ def test_the_same_connections_do_answer_from_an_index_when_that_is_the_method(
         assert method.search(Filters(max_price=150), TEXT, limit=10).attempt.index_rows == 10
         assert _indexes_in(plans) == [BRINDLE_INDEX]
     else:
-        with pytest.raises(RetrievalError, match="run `scout data index`, or leave that setting"):
+        with pytest.raises(RetrievalError, match="Only SCOUT_SEARCH_METHOD=brindle_index"):
             Retriever.from_pool(pool, TextEncoder(), settings=by_index)
 
 

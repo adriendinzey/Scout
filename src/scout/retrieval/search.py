@@ -308,8 +308,9 @@ def _require_brindle_index(state: tuple[Any, ...] | None) -> None:
     """
     if state is None:
         raise RetrievalError(
-            f"{BRINDLE_INDEX} is not on the listings table, and SCOUT_SEARCH_METHOD says to "
-            f"search with it; run `scout data index`, or leave that setting out"
+            f"{BRINDLE_INDEX} is not on the listings table, so nothing can be searched with it; "
+            f"run `scout data index`. Only SCOUT_SEARCH_METHOD=brindle_index and the comparison "
+            f"of search methods need it"
         )
     if state[0] is not True:
         raise RetrievalError(
