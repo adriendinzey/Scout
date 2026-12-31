@@ -721,8 +721,8 @@ because its rules, written before the first run, say that Scout sends a statemen
 
 The longest stay a listing takes (`maximum_nights`) is tested after the ranked scan. As a key
 column it would be the 31st of 32. It could not be pushed down as it stands in any case: a listing
-that states no longest stay is kept, and "at least this, or not stated" is an `OR`. So a search with a length of stay always has `maximum_nights` among its
-`post_filter_columns`.
+that states no longest stay is kept, and "at least this, or not stated" is an `OR`. So a search
+with a length of stay always has `maximum_nights` among its `post_filter_columns`.
 
 When a search fills its limit, the trace does not mark that as a weakness, as it does any
 other condition tested after the scan, because it costs little. Most listings take the stays guests
@@ -924,7 +924,8 @@ uv run scout data index                                  # builds them again
 ```
 
 The script reads the listings file again and writes that one column, in one transaction. On
-92,633 made-up listings it took 3 seconds. The build is the rest (§ 6), and a search refuses to run until it is done. Loading the snapshot again would do as well, but
+92,633 made-up listings it took 3 seconds. The build is the rest (§ 6), and a search refuses to run
+until it is done. Loading the snapshot again would do as well, but
 it builds every document again too, and one that comes out different loses its embedding.
 
 Leave nothing else open on that server while it builds, in any database. PostgreSQL does not use
