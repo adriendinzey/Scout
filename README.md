@@ -10,7 +10,7 @@ Scout turns a request into filters, then lets Claude choose its own next step ov
 
 Python 3.12 · LangGraph · Claude · PostgreSQL · vector search with [Brindle](https://github.com/adriendinzey/Brindle) and pgvector
 
-> **Where it stands, 28 December 2026.** The agent runs end to end on real data and finishes with a written answer. **How good its results and answers are has not been measured.** In its first ten real runs that ended in an answer, at least 5 of 24 reasons said something untrue of the listing, the request or a guest's words. After fixes, 2 of 15 did on five new requests, and 0 of 8 on three more after the answer changed again. That is too few to show an improvement. Claude checked them, and no person has. Built with AI assistance (Claude Code). [Everything that works, and the test or run behind it](docs/STATUS.md).
+> **Where it stands, 30 December 2026.** The agent runs end to end on real data and finishes with a written answer. **How good its results and answers are has not been measured.** In its first ten real runs that ended in an answer, at least 5 of 24 reasons said something untrue of the listing, the request or a guest's words. After fixes, 2 of 15 did on five new requests, and 0 of 8 on three more after the answer changed again. That is too few to show an improvement. Claude checked them, and no person has. Built with AI assistance (Claude Code). [Everything that works, and the test or run behind it](docs/STATUS.md).
 
 ## What a run looks like
 
@@ -107,19 +107,35 @@ Over 3,300 tests run on every pull request, against a real PostgreSQL database w
 
 ## Measured so far
 
-All but the last row are recorded runs on one machine, on the London snapshot of 19 June 2026. They describe speed and cost, not whether the results are good. The index figures are for the version of Brindle that Scout pins, [`025b131`](https://github.com/adriendinzey/Brindle/commit/025b1315f40a1384695d81ff846bfc8c104c5aea), and newer versions store the index differently.
+All but the last row are recorded runs on one machine, on the London snapshot of 19 June 2026. They describe speed and cost, not whether the results are good.
 
 | | |
 |---|---|
 | Loaded and searchable | 92,633 listings, with 291,004 reviews to read |
-| Index search, connection already warm | 4.3 ms median, 10.6 ms p95 (200 searches) |
-| Index search, first on a connection | 156 ms median, 210 ms p95 (40 searches). This is the index alone: in 21 real runs the first search took 228 to 1,743 ms in all |
+| First search of a real run | 228 to 1,743 ms in all, over 21 runs |
 | One agent query, answer included | $0.0053 with nothing cached, then $0.0031 to $0.0040 for four straight after, in 19 to 23 s each. Three runs of the version after it took $0.0029 to $0.0038 and 21 to 26 s |
 | One `--mode fixed` search, without an answer | $0.0002 in 2 s (one run, with its prompt already cached) |
 | Startup before any query | 5 to 7 s, to load the embedding model |
 | Turning requests into filters | Every filter right on all 21 recorded requests, in the fifth recording. The prompt was not corrected on 8 of them. Two miss on the words to rank by. They use a small made-up vocabulary, not London's |
 
-**Not measured yet:** whether the results and answers are good, whether the agent beats the hardcoded rules, and whether Brindle beats pgvector. The evaluation is planned to answer all three, and losses will be published beside wins. Its queries, their labels and the command that compares the search methods exist so far, and that command has not been run on real listings. Claude drafted the 75 queries, and no person has reviewed them as a whole. I judged which listings suit 10 of them, and Claude judged 61 more. The other four match nothing. On seven of my ten it answered before seeing my answers, and matched them on 53 of 69 listings, where saying yes to every one would have matched 42. [How it will work, and how far to trust those labels](docs/EVALUATION.md#2-the-eval-set).
+### Does Brindle beat pgvector? It is a trade-off
+
+Brindle is my own project, so what would count as a win was [written down before the run](docs/EVALUATION.md#retrieval). 71 searches, each for the ten nearest of the London listings:
+
+| | Found of the true ten | Warm search, median and p95 | First search on a connection | Memory for each connection |
+|---|---|---|---|---|
+| **Brindle** | 89.3% | 4.4 and 16.5 ms | 157 ms | 197 MiB |
+| **pgvector, iterative scan** | 88.3% | 4.2 and 47.2 ms | 9 ms | 4 MiB |
+| pgvector, filtered afterwards | 60.8% | 3.4 and 4.3 ms | 7 ms | 4 MiB |
+| No vector index, every match compared | 100% | 46 and 177 ms | 63 ms | 4 MiB |
+
+- **Against pgvector's iterative scan,** what they find is too close to call. Brindle is faster on searches that very few listings match, and much slower on a connection's first search.
+- **At this size, Scout does not need a vector index.** An ordinary PostgreSQL scan finds everything, and nobody would notice 46 ms beside the 20 seconds a model takes.
+- **Both are older versions.** Brindle 0.5.0 and pgvector 1.0.0 are measured next with the same code, and published whatever they show.
+
+[The whole result, and what it does not say](docs/RETRIEVAL_RESULTS.md).
+
+**Not measured yet:** whether the results and answers are good, and whether the agent beats the hardcoded rules. The evaluation is planned to answer both, and losses will be published beside wins. Its queries and their labels exist so far. Claude drafted the 75 queries, and no person has reviewed them as a whole. I judged which listings suit 10 of them, and Claude judged 61 more. The other four match nothing. On seven of my ten it answered before seeing my answers, and matched them on 53 of 69 listings, where saying yes to every one would have matched 42. [How it will work, and how far to trust those labels](docs/EVALUATION.md#2-the-eval-set).
 
 ## Try it
 
@@ -160,7 +176,7 @@ Add `--mode fixed` for the hardcoded rules, `--json` for output a program can re
 
 ## Why it exists
 
-[Brindle](https://github.com/adriendinzey/Brindle) is a PostgreSQL extension I also built with AI; its README calls it "fully vibe-coded". It applies filters inside the vector index, instead of before or after searching it. Scout tests that idea on real listings and real filters. The comparison with pgvector has not been run yet.
+[Brindle](https://github.com/adriendinzey/Brindle) is a PostgreSQL extension I also built with AI; its README calls it "fully vibe-coded". It applies filters inside the vector index, instead of before or after searching it. Scout tests that idea on real listings and real filters. [So far it is a trade-off](docs/RETRIEVAL_RESULTS.md).
 
 ## More
 

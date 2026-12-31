@@ -179,7 +179,8 @@ rather than percentages.
 ### Retrieval
 
 `scout eval retrieval` runs the same searches several ways and compares what each finds and
-what it costs. **It has not been run on the London listings yet, so there is no result.**
+what it costs. **The result is in [RETRIEVAL_RESULTS.md](RETRIEVAL_RESULTS.md): with the versions Scout pins, Brindle
+against pgvector's iterative scan is a trade-off.**
 
 It takes the 71 queries that match anything, with their **expected filters** and reference
 phrases, so every method searches the same rows for the same vector under the same
