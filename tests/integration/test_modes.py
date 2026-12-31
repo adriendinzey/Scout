@@ -222,7 +222,7 @@ def test_the_same_request_can_be_compared_across_modes_on_one_set_of_services(
 def test_either_mode_says_whether_the_index_answered(
     corpus: Connection, mode: SearchMode, by_index: bool
 ) -> None:
-    """Postgres decides for each search. The rows look the same, and one of the two is exact."""
+    """The rows look the same, and one of the two is exact."""
     settings = graph_settings()
     with open_services(
         from_the_index(settings) if by_index else settings, FakeBackend(router=the_model)
@@ -234,13 +234,13 @@ def test_either_mode_says_whether_the_index_answered(
     found = document["attempts"][-1]
     assert found["rows"] > 0
     assert [branch["from_index"] for branch in found["branches"]] == [by_index]
-    whole = "every searchable listing was checked, without the index"
+    whole = "every searchable listing was checked: these are the closest"
     if by_index:
         assert (found["exact"], found["index_rows"]) == (False, found["rows"])
         assert whole not in shown
     else:
-        assert (found["exact"], found["index_rows"]) == (True, None)
-        assert whole in shown
+        assert (found["exact"], found["index_rows"], found["ef_search"]) == (True, None, None)
+        assert whole in shown and "the index" not in shown
 
 
 @pytest.mark.parametrize("mode", ["agent", "fixed"])

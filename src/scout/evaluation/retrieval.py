@@ -142,14 +142,14 @@ BRINDLE_FREE: Final = Method("Brindle, any plan", BRINDLE_INDEX, ordinary=True)
 ITERATIVE_FREE: Final = Method(
     "pgvector iterative, any plan", PGVECTOR_INDEX, _ITERATIVE, ordinary=True
 )
-#: What Scout sends for a search of ten, which is what the agent asks for unless it says
-#: otherwise, in the database as Scout sets it up.
-SCOUT: Final = Method("Brindle, then exact if short", BRINDLE_INDEX)
+#: What Scout sends for a search of ten when it is told to search with Brindle's index, as it
+#: always did until both published runs had been made. Otherwise it sends `EXACT`.
+BRINDLE_CHECKED: Final = Method("Brindle, then exact if short", BRINDLE_INDEX)
 
 #: The ones whose search effort is `ef_search`, and nothing else.
 SWEPT: Final = (BRINDLE, AFTERWARDS, ITERATIVE)
 ALONE: Final = (*SWEPT, UNCAPPED)
-METHODS: Final = (*ALONE, EXACT, FILTERS_INDEXED, BRINDLE_FREE, ITERATIVE_FREE, SCOUT)
+METHODS: Final = (*ALONE, EXACT, FILTERS_INDEXED, BRINDLE_FREE, ITERATIVE_FREE, BRINDLE_CHECKED)
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,7 +158,7 @@ class Search:
 
     method: Method
     queries: tuple[RetrievalQuery, ...]
-    #: What Scout runs instead when `queries` come to fewer than `TOP` listings.
+    #: What `BRINDLE_CHECKED` runs instead when `queries` come to fewer than `TOP` listings.
     if_short: tuple[RetrievalQuery, ...] = ()
 
 
@@ -220,7 +220,7 @@ def compose(
     pgvector = pgvector_query(filters, vector, indexed_amenities=indexed_amenities)
     queries = {None: (exact,), BRINDLE_INDEX: brindle, PGVECTOR_INDEX: (pgvector,)}
     searches = {method.name: Search(method, queries[method.index]) for method in METHODS}
-    searches[SCOUT.name] = Search(SCOUT, brindle, if_short=(exact,))
+    searches[BRINDLE_CHECKED.name] = Search(BRINDLE_CHECKED, brindle, if_short=(exact,))
     return searches
 
 

@@ -1,8 +1,10 @@
-"""Build the index Scout searches, and the pgvector baseline it is measured against.
+"""Build Brindle's index over the listings, and the pgvector baseline it is measured against.
 
-Two indexes over the same `listings` rows:
+A search needs neither: it reads every listing that matches (`scout.retrieval.search`).
+`scout eval retrieval` compares the two, and `SCOUT_SEARCH_METHOD=brindle_index` searches
+with the first. Both hold the same `listings` rows:
 
-- **Brindle**, the one Scout searches: the embedding as key column 1, then every
+- **Brindle**: the embedding as key column 1, then every
   filter column but `maximum_nights` as a further *key* column, so a `WHERE` on
   any of them is evaluated during graph traversal (`Index Cond`) instead of after
   it (`Filter`). `INCLUDE` columns look equivalent and are not: PostgreSQL only
@@ -29,7 +31,7 @@ Every check runs before anything is built, under a lock that keeps writers (not 
 out until the build commits:
 
 - a listing with a NULL embedding is skipped by every ranked scan without an
-  error, so it would be silently missing from every search;
+  error, so it would be silently missing from every search with an index;
 - a vector of the wrong width would be refused by the baseline's cast halfway
   through a build that has already taken minutes;
 - an amenity column the code filters on but the index lacks would turn that

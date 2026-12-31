@@ -39,6 +39,17 @@ def test_a_real_api_key_is_kept_verbatim() -> None:
     assert settings.require_anthropic_key().get_secret_value() == "sk-ant-xyz"
 
 
+def test_a_search_reads_every_listing_unless_the_index_is_asked_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert Settings(_env_file=None).search_method == "every_listing"
+    monkeypatch.setenv("SCOUT_SEARCH_METHOD", "brindle_index")
+    assert Settings(_env_file=None).search_method == "brindle_index"
+    monkeypatch.setenv("SCOUT_SEARCH_METHOD", "brindle")
+    with pytest.raises(ValidationError, match="'every_listing' or 'brindle_index'"):
+        Settings(_env_file=None)
+
+
 def test_ef_search_is_bounded_by_what_both_indexes_accept() -> None:
     """brindle.ef_search takes 1..10000, hnsw.ef_search 1..1000; both are set to it."""
     with pytest.raises(ValidationError):

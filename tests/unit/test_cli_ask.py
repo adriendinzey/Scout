@@ -323,7 +323,7 @@ def test_no_match_is_a_completed_run(monkeypatch: pytest.MonkeyPatch) -> None:
     result = ask(QUERY)
 
     assert result.exit_code == 0, result.output
-    assert "none: no search returned a listing" in result.stdout
+    assert "none: every searchable listing was checked, and none matches" in result.stdout
 
 
 # --- Refused before anything loads ------------------------------------------------
@@ -458,6 +458,25 @@ def test_a_limit_under_a_cent_is_not_shown_as_nothing(monkeypatch: pytest.Monkey
     )
 
 
+@pytest.mark.parametrize(
+    ("chosen", "says"),
+    [
+        ({}, "every_listing (compares each that matches, returns at most 100)"),
+        ({"search_method": "brindle_index"}, "brindle_index (ef_search 100, at most 100 listings)"),
+    ],
+)
+def test_doctor_names_the_search_method_and_an_index_only_if_it_is_searched(
+    monkeypatch: pytest.MonkeyPatch, chosen: dict[str, Any], says: str
+) -> None:
+    install(monkeypatch, settings=Settings(_env_file=None, **chosen))
+    monkeypatch.setattr(cli, "_check_database", lambda settings: True)
+
+    told = runner.invoke(cli.app, ["doctor"]).stdout
+
+    assert f"search method  : {says}" in told
+    assert ("ef_search" in told) is bool(chosen)
+
+
 def test_the_help_states_the_limits_the_settings_default_to() -> None:
     """The help is written by hand, so nothing but this ties its numbers to the code."""
     # In CI it comes in colour, with the codes between its lines.
@@ -496,8 +515,8 @@ OPEN_FAILURES: list[tuple[str, Exception, str]] = [
     ),
     ("encoder", EmbeddingError("needs the optional `embed` extra"), "could not load the embedding"),
     (
-        "index",
-        RetrievalError("the Brindle index is not on the listings table"),
+        "listings",
+        RetrievalError("9 of 10 listings have no embedding; run `scout data embed`"),
         "the search path is not ready",
     ),
 ]

@@ -188,7 +188,8 @@ def test_an_attempt_is_post_filtered_exactly_when_a_column_was() -> None:
 
 
 def test_the_check_of_every_listing_counts_as_a_scan_and_a_plan_that_did_it_does_not() -> None:
-    by_index = search_result(Filters(), limit=10).attempt
+    assert search_result(Filters(), limit=10).attempt.scans == 1
+    by_index = search_result(Filters(), limit=10, ef_search=100).attempt
     assert by_index.scans == 1
     assert replace(by_index, exact=True).scans == 2
     (only,) = by_index.branches
@@ -202,7 +203,9 @@ def test_the_check_of_every_listing_counts_as_a_scan_and_a_plan_that_did_it_does
 def test_the_longest_stay_is_recorded_as_a_post_filter_and_weakens_only_a_short_search() -> None:
     """Every search with a length of stay has it, and most listings pass it."""
     after_the_scan = ("amenities", LONGEST_STAY)
-    short = search_result(Filters(), limit=10, post_filter_columns=after_the_scan).attempt
+    short = search_result(
+        Filters(), limit=10, ef_search=100, post_filter_columns=after_the_scan
+    ).attempt
     full = replace(short, rows=10)
     assert (short.weakened_by, full.weakened_by) == (after_the_scan, ("amenities",))
     assert not replace(full, post_filter_columns=(LONGEST_STAY,)).post_filtered
@@ -356,11 +359,20 @@ def test_a_query_vector_is_checked_like_every_corpus_vector(
         retriever(encoder=FixedEncoder(vector)).search(Filters(), "quiet")
 
 
-def test_a_database_failure_raises_with_context_and_is_never_an_empty_result() -> None:
+@pytest.mark.parametrize(
+    ("method", "says"),
+    [
+        ("every_listing", "search for 'quiet' failed, and nothing is returned"),
+        ("brindle_index", "search for 'quiet' failed before the first branch"),
+    ],
+)
+def test_a_database_failure_raises_with_context_and_is_never_an_empty_result(
+    method: str, says: str
+) -> None:
     """The agent cannot tell "nothing matched" from "the database is down", and
     would loosen filters to fix a dead connection. So this must raise."""
-    with pytest.raises(RetrievalError, match="search for 'quiet' failed before the first branch"):
-        retriever(pool=DeadPool()).search(Filters(), "quiet")
+    with pytest.raises(RetrievalError, match=says):
+        retriever(pool=DeadPool(), search_method=method).search(Filters(), "quiet")
 
 
 # ----------------------------------------------------------- the index guard --
@@ -437,11 +449,12 @@ class BusyPool:
     [(12.5, 12.5), (45.0, 30.0), (0.002, 1.0), (-3.0, 1.0)],
     ids=["what is left", "the pool's own limit", "a floor near the end", "a floor past it"],
 )
+@pytest.mark.parametrize("method", ["every_listing", "brindle_index"])
 def test_with_a_deadline_a_connection_is_waited_for_only_that_long(
-    remaining_s: float, wait_s: float
+    method: str, remaining_s: float, wait_s: float
 ) -> None:
     pool = BusyPool()
-    held = retriever(pool).with_deadline(lambda: remaining_s)
+    held = retriever(pool, search_method=method).with_deadline(lambda: remaining_s)
 
     with pytest.raises(RetrievalError) as info:
         held.search(Filters(), "anything")

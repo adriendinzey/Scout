@@ -87,21 +87,23 @@ def search_result(
     *,
     semantic_query: str = "anything",
     limit: int = 10,
-    ef_search: int = 100,
+    ef_search: int | None = None,
     post_filter_columns: tuple[str, ...] = (),
     null_excluding_columns: tuple[str, ...] = (),
-    exact: bool = False,
+    exact: bool | None = None,
 ) -> SearchResult:
+    """What a search hands back. With ``ef_search``, one that Brindle's index answered."""
+    by_index = ef_search is not None
     attempt = Attempt(
         filters=filters,
         semantic_query=semantic_query,
         limit=limit,
         ef_search=ef_search,
-        branches=(BranchRun(branch={}, rows=len(candidates), latency_ms=1.0, from_index=True),),
+        branches=(BranchRun({}, rows=len(candidates), latency_ms=1.0, from_index=by_index),),
         post_filter_columns=post_filter_columns,
         null_excluding_columns=null_excluding_columns,
-        index_rows=len(candidates),
-        exact=exact,
+        index_rows=len(candidates) if by_index else None,
+        exact=not by_index if exact is None else exact,
         rows=len(candidates),
         embed_ms=1.0,
         latency_ms=2.0,

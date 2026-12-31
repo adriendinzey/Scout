@@ -79,9 +79,9 @@ from scout.retrieval.vocabulary import NamedFilters, resolve_names
 
 ROOT = Path(__file__).resolve().parents[1]
 
-#: The versions of `scout ask --json` whose searches can be run again. What the second
-#: changed is what a run says of how each search went, which nothing here reads.
-SEARCHABLE = (1, 2)
+#: The versions of `scout ask --json` whose searches can be run again. What each changed is
+#: what a run says of how its searches went, which nothing here reads.
+SEARCHABLE = (1, 2, 3)
 
 #: How many bytes of a request make a token. English is about four and Chinese about two,
 #: and the names and brackets of JSON fewer, so the first is a fair guess and the second a

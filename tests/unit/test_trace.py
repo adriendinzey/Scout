@@ -136,7 +136,21 @@ def branch(field: str, lookup_id: int, rows: int, latency_ms: float) -> BranchRu
     )
 
 
+def every_listing(rows: int, **fields: Any) -> Attempt:
+    """A search as it runs by default: one statement, and no index in it."""
+    return attempt(
+        ef_search=None,
+        branches=(BranchRun(MappingProxyType({}), rows, 90.0, from_index=False),),
+        null_excluding_columns=(),
+        index_rows=None,
+        exact=True,
+        rows=rows,
+        **fields,
+    )
+
+
 def attempt(**fields: Any) -> Attempt:
+    """A search with Brindle's index, unless ``fields`` say otherwise."""
     base = Attempt(
         filters=FILTERS,
         semantic_query="quiet flat",
@@ -700,6 +714,29 @@ def test_a_search_the_index_did_not_answer_says_so(rows: int, says: str) -> None
     )
     _, *notes = steps(run(attempts=(read_whole,)))
     assert flat("\n".join(notes)).strip() == says
+
+
+@pytest.mark.parametrize(
+    ("rows", "says"),
+    [
+        (100, "every searchable listing was checked: these are the closest"),
+        (3, "every searchable listing was checked: no others match"),
+        (0, "every searchable listing was checked: none matches"),
+    ],
+)
+def test_a_search_of_every_listing_says_what_that_proves_and_names_no_index(
+    rows: int, says: str
+) -> None:
+    result = run(attempts=(every_listing(rows),))
+    _, *notes = steps(result)
+    assert flat("\n".join(notes)).strip() == says
+    assert "index" not in render_trace(result, NAMES)
+
+    (recorded,) = run_to_json(result, NAMES)["attempts"]
+    assert (recorded["exact"], recorded["rows"]) == (True, rows)
+    assert (recorded["ef_search"], recorded["index_rows"]) == (None, None)
+    assert recorded["post_filter_columns"] == []
+    assert [branch["from_index"] for branch in recorded["branches"]] == [False]
 
 
 def test_every_way_a_result_is_weaker_than_it_looks_is_stated() -> None:
@@ -1487,7 +1524,7 @@ def test_the_top_level_keys_are_the_documented_ones_in_order() -> None:
     document = run_to_json(run(), NAMES)
 
     assert list(document) == TOP_LEVEL_KEYS
-    assert document["schema_version"] == SCHEMA_VERSION == 2
+    assert document["schema_version"] == SCHEMA_VERSION == 3
     assert document["scout_version"] == __version__
 
 
@@ -1685,7 +1722,7 @@ def test_the_document_survives_a_round_trip_through_json() -> None:
 
 
 def test_the_documented_example_has_exactly_the_keys_the_code_emits() -> None:
-    emitted = run_to_json(run(), NAMES)
+    emitted = run_to_json(run(attempts=(every_listing(20),)), NAMES)
 
     assert key_differences(documented_example(), emitted) == []
 
@@ -1728,14 +1765,8 @@ def documented_run() -> RunResult:
         min_rating=4.8,
     )
     raised = asked.model_copy(update={"max_price": 115.0})
-    search = attempt(
-        filters=raised,
-        branches=(),
-        limit=5,
-        rows=5,
-        latency_ms=335.0,
-        null_excluding_columns=("price_gbp", "rating"),
-    )
+    found_five = every_listing(5, filters=raised, limit=5, latency_ms=335.0)
+    search = replace(found_five, null_excluding_columns=("price_gbp", "rating"))
     without_price = tool_arguments(asked.model_copy(update={"max_price": None}), NAMES)
     prices = {"matches": 412, "non_null": 396, "min": 41.0, "median": 128.0, "max": 640.0}
     found = (

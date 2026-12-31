@@ -21,6 +21,7 @@ from scout.evaluation.retrieval import (
     AFTERWARDS,
     ALONE,
     BRINDLE,
+    BRINDLE_CHECKED,
     BRINDLE_FREE,
     EXACT,
     FILTERS_INDEXED,
@@ -29,7 +30,6 @@ from scout.evaluation.retrieval import (
     ITERATIVE_FREE,
     METHODS,
     SCAN_CAP,
-    SCOUT,
     TOP,
     UNCAPPED,
     Method,
@@ -47,7 +47,7 @@ _GROUPS: Final[Mapping[str, tuple[Method, ...]]] = {
     "No vector index": (EXACT, FILTERS_INDEXED),
     "Postgres choosing, with the filters indexed as well (pgvector's times run long: it converts "
     "each vector it compares)": (BRINDLE_FREE, ITERATIVE_FREE),
-    "What Scout runs, for a search of ten": (SCOUT,),
+    "Scout set to search with Brindle's index, for a search of ten": (BRINDLE_CHECKED,),
 }
 
 #: What Brindle is compared with: everything else that could have answered.
@@ -415,7 +415,9 @@ def report(run: dict[str, Any]) -> Iterator[str]:
             _split(summary["by_effort"], [name for name in alone if name != UNCAPPED.name])
         ),
         f"Good answers among the first {FIRST} (precision@{FIRST}), by who judged them. A range: "
-        "some were never judged": _judged(summary["precision"], [*alone, EXACT.name, SCOUT.name]),
+        "some were never judged": _judged(
+            summary["precision"], [*alone, EXACT.name, BRINDLE_CHECKED.name]
+        ),
     }
     for title, rows in tables.items():
         yield ""
@@ -451,8 +453,9 @@ def _notes(run: dict[str, Any]) -> Iterator[str]:
     )
     yield (
         f"{summary['either_or']} searches ask for any of several areas or kinds. Brindle gets a "
-        f"statement for each, as Scout sends them: up to {cap}, so up to {cap} times the effort, "
-        "all of it timed. pgvector gets one with a list, as somebody using it would write."
+        f"statement for each, as Scout sends them to its index: up to {cap}, so up to {cap} times "
+        "the effort, all of it timed. pgvector gets one with a list, as somebody using it would "
+        "write."
     )
     yield (
         f"{summary['has_stay']} give a length of stay, which is in no index and is tested on what "
@@ -470,8 +473,9 @@ def _notes(run: dict[str, Any]) -> Iterator[str]:
         "new connection has them, so they have no cold figure."
     )
     yield (
-        "The exact scan after a short search is Scout's own, and would help pgvector too. The "
-        "agent asks for ten. Fixed mode asks for twenty, and so pays for that scan more often."
+        "Scout searches with the exact scan. Set to search with Brindle's index, it runs one only "
+        "after a short search, which would help pgvector too. The agent asks for ten. Fixed mode "
+        "asks for twenty, and so would pay for that scan more often."
     )
     yield (
         f"Each search was timed {run['rounds']['warm']} times warm and {run['rounds']['cold']} "

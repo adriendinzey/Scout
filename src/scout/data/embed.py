@@ -1,4 +1,4 @@
-"""Turn each listing's `doc_text` into the vector Brindle searches.
+"""Turn each listing's `doc_text` into the vector a search ranks it by.
 
 Three things here are easy to get silently wrong, and each one is checked
 rather than trusted:
@@ -245,7 +245,7 @@ class EmbedReport:
     # Encoding and writing, which is what the throughput is measured over.
     elapsed_s: float
     listings: int
-    # Listings that still have no vector. Must be zero before the index is built:
+    # Listings that still have no vector. Must be zero before anything is searched:
     # left by an interrupt, or locked by a load while this run passed them.
     missing: int
     # Of those, the ones with no document to embed at all: `scout data docs`.
@@ -261,7 +261,7 @@ class EmbedReport:
         """Every listing has a vector, and there was at least one listing.
 
         "Nothing missing" out of nothing is not success: it is embed run before
-        load, and the index build after it would index an empty table.
+        load, which leaves nothing to search.
         """
         return self.listings > 0 and self.missing == 0
 

@@ -112,7 +112,7 @@ def answer(
             "query": "a quiet flat",
             "parsed": parsed,
             "candidates": found,
-            "attempts": [search_result(parsed.filters, found, exact=True).attempt],
+            "attempts": [search_result(parsed.filters, found).attempt],
             "stop_reason": stop_reason,
         },
         Runtime(context=context),

@@ -1,7 +1,7 @@
 """`search_listings`: the one tool that runs a filtered vector search.
 
-It adds no retrieval logic of its own. Embedding, fan-out over disjunctions,
-`ef_search`, the merge and the attempt record are `Retriever.search`'s. Both
+It adds no retrieval logic of its own. How the closest listings are found, and the
+record of it, are `Retriever.search`'s. Both
 modes search through this tool, so a search costs and means the same whichever
 asked for it. What this module owns is the boundary: the arguments the model may
 send, and a result small enough that four of them do not crowd the context, yet
@@ -158,9 +158,9 @@ def listing_row(candidate: Candidate, filters: Filters) -> dict[str, Any]:
 def short_result_note(search: SearchResult) -> str | None:
     """What fewer listings than the limit says about how many match.
 
-    ``None`` when the search filled its limit. Usually that these are all of them,
-    because every searchable listing was checked. When the check is turned off, or
-    ran out of time, one sentence on why they may not be, because the model cannot see
+    ``None`` when the search filled its limit. That these are all of them, because every
+    searchable listing was checked. Only a search with Brindle's index whose check is turned
+    off, or ran out of time, says why they may not be, because the model cannot see
     it: conditions the index could not take were applied to the at most ``ef_search``
     rows the ranked scan returned on the others alone, and even fully pushed down, when
     few listings match, the index can miss some of them.
@@ -195,7 +195,7 @@ class SearchListingsResult:
     def to_json(self) -> dict[str, Any]:
         """Ranked rows, plus what the model must know to read them.
 
-        ``post_filtered`` names the filters applied after the ranked scan, so
+        ``post_filtered`` names the filters applied after a scan of Brindle's index, so
         recall on them is weaker, unless every listing was then checked;
         ``excludes_unknown`` names the filters that
         dropped every listing not publishing the value (an unrated listing

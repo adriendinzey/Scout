@@ -1292,6 +1292,7 @@ Suggested:   Dedicated workspace. Hinted at and not asked for, so not required
                                                                       412 listings
  3  count_matches    max_price £90 → £115                             14 matches               41 ms
  4  search_listings  max_price £90 → £115                             5 listings (limit)      336 ms
+                     every searchable listing was checked: these are the closest
                      leaves out listings that do not state their price or rating
 
 Stopped:     the agent decided it was done (finished)
@@ -1422,7 +1423,7 @@ disagree on any key.
 
 ```json
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "scout_version": "0.0.1",
   "redacted": false,
   "query": "quiet flat for two in Hackney or Islington under 150 a night with wifi",
@@ -1483,18 +1484,17 @@ disagree on any key.
       },
       "semantic_query": "quiet flat",
       "limit": 20,
-      "ef_search": 100,
+      "ef_search": null,
       "branches": [
-        {"branch": {"neighbourhood": "Hackney"}, "rows": 20, "latency_ms": 9.3, "from_index": true},
-        {"branch": {"neighbourhood": "Islington"}, "rows": 20, "latency_ms": 8.0, "from_index": true}
+        {"branch": {}, "rows": 20, "latency_ms": 61.8, "from_index": false}
       ],
       "post_filter_columns": [],
       "null_excluding_columns": ["price_gbp"],
-      "index_rows": 20,
-      "exact": false,
+      "index_rows": null,
+      "exact": true,
       "rows": 20,
       "embed_ms": 75.4,
-      "latency_ms": 101.1
+      "latency_ms": 141.9
     }
   ],
   "candidates": [

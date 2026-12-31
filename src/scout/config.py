@@ -20,6 +20,10 @@ LlmBackend = Literal["anthropic", "fake"]
 # retrieve-then-relax path. The second exists to be measured against the first.
 SearchMode = Literal["agent", "fixed"]
 
+# How a search finds the closest listings. `every_listing` compares each one that matches,
+# and so misses none. `brindle_index` asks Brindle's vector index, which can.
+SearchMethod = Literal["every_listing", "brindle_index"]
+
 
 #: The answer's parts, each at its own limit (`scout.graph.limits`).
 LEAST_ANSWER_S = 8.5
@@ -63,15 +67,20 @@ class Settings(BaseSettings):
     embedding_batch_size: int = Field(default=64, ge=1, le=4096)
 
     # --- Retrieval ---------------------------------------------------------
+    search_method: SearchMethod = "every_listing"
+    candidate_pool: int = Field(default=100, ge=1)
+    # The next three are for searching with Brindle's index only, but that `scout data index`
+    # and `scout eval retrieval` read `ef_search` too.
+    #
     # Brindle accepts 1..10000, but the pgvector baseline is queried at the same
     # value and hnsw.ef_search stops at 1000. A setting one of the two indexes
     # would refuse is caught here, at startup, not by the first baseline query.
     ef_search: int = Field(default=100, ge=1, le=1_000)
-    candidate_pool: int = Field(default=100, ge=1)
     # When the index returns fewer listings than asked for, read every row instead,
     # so that a short result is all there is. Off, what the index found stands, which is
     # for measuring it. Postgres may read every row by its own choice either way.
     exact_when_short: bool = True
+    disjunction_fanout_cap: int = Field(default=4, ge=1)
 
     # --- Agent loop --------------------------------------------------------
     # The model decides what to do; these decide what it is allowed to do. Each
@@ -95,8 +104,6 @@ class Settings(BaseSettings):
     # search again, at most `max_relaxations` times.
     thin_result_threshold: int = Field(default=5, ge=1)
     max_relaxations: int = Field(default=3, ge=0)
-
-    disjunction_fanout_cap: int = Field(default=4, ge=1)
 
     # --- Tracing -----------------------------------------------------------
     # Not used yet: storing runs is planned. Each will write a JSONL file here as well

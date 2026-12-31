@@ -193,7 +193,7 @@ def run_query(
     ``thin_result_threshold``, ``candidate_pool``, ``answer_timeout_s``, and a shorter
     ``query_timeout_s``, which has to stay above it: ``model_copy`` does not check, and
     there would be no time to search. The retriever keeps the others as it was opened
-    with them: ``ef_search``, ``exact_when_short``, ``disjunction_fanout_cap``, the
+    with them: ``search_method`` and the settings of Brindle's index, the
     embedding model and the database, and it still holds each statement to the opened
     ``query_timeout_s`` when a longer one is set. Changed here, those would be recorded
     and not used, so open new services for them.
@@ -259,9 +259,9 @@ def open_services(settings: Settings, backend: LlmBackend) -> Iterator[Services]
 
     The vocabulary first: one connection, so an unreachable or empty database
     is refused before anything heavy loads. Then the pool, the encoder -- seconds
-    of torch import, and a download the first time -- and last the check that
-    the Brindle index is there, which needs the encoder to build the retriever.
-    A missing index therefore costs the model load, but nothing at the API:
+    of torch import, and a download the first time -- and last the check that the
+    listings can be searched, which comes with the retriever and that needs the encoder.
+    Listings not embedded yet therefore cost the model load, but nothing at the API:
     everything is ready before the first query is parsed.
 
     A failure to close the pool is logged, never raised. By then the queries
@@ -273,7 +273,8 @@ def open_services(settings: Settings, backend: LlmBackend) -> Iterator[Services]
         GroundingError: if the vocabulary cannot be read, or no snapshot is loaded.
         psycopg.OperationalError: if the pool cannot connect (``PoolTimeout``).
         EmbeddingError: if the embedding model cannot be loaded.
-        RetrievalError: if the Brindle index is missing or invalid.
+        RetrievalError: if the listings cannot be searched as the settings say
+            (`Retriever.from_pool`).
     """
     grounding = grounding_for(settings.database_url)
     pool = open_pool(settings.database_url, max_size=settings.db_pool_size)

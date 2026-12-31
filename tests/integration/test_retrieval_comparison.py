@@ -37,11 +37,11 @@ from scout.evaluation.retrieval import (
     AFTERWARDS,
     ALONE,
     BRINDLE,
+    BRINDLE_CHECKED,
     EXACT,
     FILTERS_INDEXED,
     ITERATIVE,
     METHODS,
-    SCOUT,
     SWEPT,
     TRUTH_DEPTH,
     UNCAPPED,
@@ -461,12 +461,12 @@ def test_brindle_s_line_is_scouts_search_without_its_check_and_scouts_line_is_wi
     # One listing in seven says nothing of its longest stay, so few of the forty that a scan
     # returns can take one of 400 nights, and the search comes back short.
     long_stay = Filters(stay_nights=400)
-    effort = {"ef_search": 40, "candidate_pool": 40}
+    effort = {"search_method": "brindle_index", "ef_search": 40, "candidate_pool": 40}
     returned = {}
     # Both steered to the index, which a newer Brindle leaves to Postgres on so small a table.
-    steered = replace(SCOUT, settings=BRINDLE.settings)
+    steered = replace(BRINDLE_CHECKED, settings=BRINDLE.settings)
     with open_pool(_with(settings, *STEERED), max_size=1) as pool:
-        for method, checks in ((BRINDLE, False), (SCOUT, True)):
+        for method, checks in ((BRINDLE, False), (BRINDLE_CHECKED, True)):
             scouts = Retriever.from_pool(
                 pool,
                 TextEncoder(),
@@ -474,7 +474,7 @@ def test_brindle_s_line_is_scouts_search_without_its_check_and_scouts_line_is_wi
             )
             for filters in (*_filter_sets(corpus), long_stay):
                 search = _searches(retriever, _case(retriever, filters))[method.name]
-                if method is SCOUT:
+                if method is BRINDLE_CHECKED:
                     search = replace(search, method=steered)
                 answer = run_search(conn, search, ef_search=40)
                 result = scouts.search(filters, TEXT, limit=10)
@@ -482,7 +482,20 @@ def test_brindle_s_line_is_scouts_search_without_its_check_and_scouts_line_is_wi
                 assert answer.listings == expected
                 assert answer.fell_back == result.attempt.exact
                 returned[method.name] = len(answer.found)
-    assert returned[BRINDLE.name] < returned[SCOUT.name] == 10
+    assert returned[BRINDLE.name] < returned[BRINDLE_CHECKED.name] == 10
+
+
+def test_the_exact_scan_s_line_is_scouts_search_as_it_runs_by_default(
+    corpus: Connection, conn: Connection, retriever: Retriever, settings: Settings
+) -> None:
+    assert settings.search_method == "every_listing"
+    for filters in (*_filter_sets(corpus), Filters(stay_nights=400)):
+        search = _searches(retriever, _case(retriever, filters))[EXACT.name]
+        found = retriever.search(filters, TEXT, limit=10).candidates
+        assert found
+        assert run_search(conn, search, ef_search=40).listings == [
+            candidate.source_listing_id for candidate in found
+        ]
 
 
 def test_every_method_returns_only_listings_that_meet_the_filters(
@@ -550,8 +563,8 @@ def test_scout_s_exact_scan_is_counted_as_the_work_it_is_and_only_when_it_runs(
     with new_backend(_with(settings, *PARALLEL)) as eager:
         for filters, short in ((Filters(), False), (Filters(stay_nights=400), True)):
             case = _case(retriever, filters)
-            search = _searches(retriever, case)[SCOUT.name]
-            search = replace(search, method=replace(SCOUT, settings=BRINDLE.settings))
+            search = _searches(retriever, case)[BRINDLE_CHECKED.name]
+            search = replace(search, method=replace(BRINDLE_CHECKED, settings=BRINDLE.settings))
             answer, run = check_search(eager, search, case, ef_search=40)
             assert (answer.fell_back, run.workers > 0) == (short, short)
 
@@ -653,8 +666,8 @@ def test_a_search_is_timed_over_all_of_its_statements(
     assert run_search(conn, searches[BRINDLE.name], ef_search=100).ms == 3000
     assert run_search(conn, searches[ITERATIVE.name], ef_search=100).ms == 1000
     # Scout pays for the search that came back short as well as for the exact scan after it.
-    short = _searches(retriever, _case(retriever, Filters(stay_nights=400)))[SCOUT.name]
-    steered = replace(short, method=replace(SCOUT, settings=BRINDLE.settings))
+    short = _searches(retriever, _case(retriever, Filters(stay_nights=400)))[BRINDLE_CHECKED.name]
+    steered = replace(short, method=replace(BRINDLE_CHECKED, settings=BRINDLE.settings))
     answer = run_search(conn, steered, ef_search=40)
     assert (answer.fell_back, answer.ms) == (True, 2000)
 

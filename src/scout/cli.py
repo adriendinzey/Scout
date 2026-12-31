@@ -105,7 +105,7 @@ def doctor() -> None:
     print(f"  parse / agent  : {settings.model_parse} / {settings.model_agent}")
     print(f"  answer         : {settings.model_answer}")
     print(f"  embedding      : {settings.embedding_model} ({settings.embedding_dims}d)")
-    print(f"  ef_search      : {settings.ef_search} (candidate pool {settings.candidate_pool})")
+    print(f"  search method  : {settings.search_method} ({_describe_method(settings)})")
     print(f"  mode           : {settings.mode}")
     print(
         f"  agent limits   : {settings.max_tool_calls} tool calls, "
@@ -123,6 +123,12 @@ def doctor() -> None:
     if not ok:
         raise typer.Exit(code=1)
     typer.secho("environment looks good", fg=typer.colors.GREEN)
+
+
+def _describe_method(settings: Settings) -> str:
+    if settings.search_method == "brindle_index":
+        return f"ef_search {settings.ef_search}, at most {settings.candidate_pool} listings"
+    return f"compares each that matches, returns at most {settings.candidate_pool}"
 
 
 def _check_database(settings: Settings) -> bool:
@@ -568,14 +574,11 @@ def _ask(
         ) from exc
     except RetrievalError as exc:
         if usage.call_count == 0:
-            # Raised while the services opened -- the index check or the
-            # lookups -- before any query was parsed: nothing was searched or spent.
+            # Raised while the services opened, before any query was parsed: nothing
+            # was searched or spent.
             raise _fail(
                 _reason("the search path is not ready", exc, redact=redact),
-                hint=(
-                    "check with: scout doctor. If the Brindle index is missing, "
-                    "build it with: scout data index"
-                ),
+                hint="check with: scout doctor",
             ) from exc
         raise _fail(_reason("search failed", exc, redact=redact), hint=_spent(usage)) from exc
     except RunawayGraphError as exc:
@@ -927,7 +930,10 @@ def data_embed() -> None:
 
 @data_app.command("index")
 def data_index() -> None:
-    """Build the Brindle index and the pgvector baselines, recording build times.
+    """Build Brindle's index and pgvector's, and record how long each took.
+
+    A search needs neither, unless SCOUT_SEARCH_METHOD=brindle_index. `scout eval retrieval`
+    needs both.
 
     Refuses, before anything is built, when a listing has no embedding or the index would
     need more than 32 key columns. Rebuilds an existing index from scratch.

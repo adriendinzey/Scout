@@ -58,10 +58,6 @@ PROPERTY_TYPES: Final = ("Entire rental unit", "Boat")
 PETS: Final = "Pets allowed"
 UNINDEXED: Final = "Wifi"
 SNAPSHOT: Final = Snapshot(city="Synthetic City", released=date(2026, 1, 1))
-#: Left without a vector once the indexes are built, as a listing changed by a
-#: reload is until it is embedded again.
-UNEMBEDDED: Final = 1
-
 #: Listings that share one vector, the one this text embeds to.
 TWINS: Final = tuple(range(50, 90))
 TWIN_TEXT: Final = "forty of a kind"
@@ -113,7 +109,6 @@ def corpus() -> Iterator[Connection]:
             _insert_listings(conn)
             conn.execute("ANALYZE listings")
             build_indexes(conn, dims=DIMS, ef_search=100)
-            conn.execute("UPDATE listings SET embedding = NULL WHERE id = %s", (UNEMBEDDED,))
             yield conn
         finally:
             _drop_schema(conn)
@@ -250,7 +245,7 @@ def _nearest(conn: Connection, keep: Keep, limit: int) -> list[int]:
             "SELECT l.id, n.name AS area, r.name AS room, price_gbp, rating, accommodates, "
             "amenities, embedding::real[] AS vector FROM listings l "
             "JOIN neighbourhoods n ON n.id = neighbourhood_id "
-            "JOIN room_types r ON r.id = room_type_id WHERE embedding IS NOT NULL"
+            "JOIN room_types r ON r.id = room_type_id"
         ).fetchall()
 
     def distance(row: Row) -> float:
@@ -329,11 +324,32 @@ def test_listings_at_the_same_distance_come_back_in_id_order(retriever: Retrieve
     assert [candidate.id for candidate in found] == list(TWINS[:10])
 
 
-def test_a_listing_with_no_embedding_is_left_out(retriever: Retriever) -> None:
-    """No ranked scan returns one, so counting it would charge every index a miss."""
-    found = retriever.search_exact(Filters(), QUERY_TEXT, limit=LISTINGS)
+def test_a_listing_with_no_embedding_is_left_out(corpus: Connection, retriever: Retriever) -> None:
+    """No ranked scan returns one, so counting it would charge every index a miss. A reload
+    can leave one waiting under a running process, and one that starts then is refused."""
+    waiting = 1
+    with corpus.transaction(force_rollback=True):
+        corpus.execute("UPDATE listings SET embedding = NULL WHERE id = %s", (waiting,))
+        reader = Retriever(
+            _OnlyConnection(corpus),  # type: ignore[arg-type]
+            TextEncoder(),
+            settings=retriever._settings,
+            lookups=retriever.lookups,
+        )
+        found = reader.search_exact(Filters(), QUERY_TEXT, limit=LISTINGS)
     assert len(found) == LISTINGS - 1
-    assert UNEMBEDDED not in {candidate.id for candidate in found}
+    assert waiting not in {candidate.id for candidate in found}
+
+
+class _OnlyConnection:
+    """A pool of the one connection that sees what its transaction has changed."""
+
+    def __init__(self, conn: Connection) -> None:
+        self._conn = conn
+
+    @contextmanager
+    def connection(self) -> Iterator[Connection]:
+        yield self._conn
 
 
 EXPLAIN: Final = sql.SQL("EXPLAIN (COSTS OFF, FORMAT JSON) {}")
@@ -424,7 +440,8 @@ def test_the_next_ordinary_search_uses_the_index_again(
 ) -> None:
     """They share a pooled connection. A switch left behind would make every later
     search exact, and recall would compare exact search with itself."""
-    with _retriever_with(settings, "enable_seqscan=off", "enable_sort=off") as retriever:
+    by_index = settings.model_copy(update={"search_method": "brindle_index"})
+    with _retriever_with(by_index, "enable_seqscan=off", "enable_sort=off") as retriever:
         retriever.search_exact(Filters(), QUERY_TEXT, limit=10)
         retriever.search(Filters(), QUERY_TEXT, limit=10)
     (_, exact), (_, ordinary) = executed
@@ -439,13 +456,16 @@ def test_an_area_is_one_of_the_conditions(retriever: Retriever) -> None:
     assert retriever.search_exact(Filters(near=elsewhere), QUERY_TEXT, limit=5) == ()
 
 
-def test_exact_search_refuses_to_answer_from_an_index(settings: Settings) -> None:
+@pytest.mark.parametrize("search", [Retriever.search_exact, Retriever.search])
+def test_exact_search_refuses_to_answer_from_an_index(
+    settings: Settings, search: Callable[..., object]
+) -> None:
     """Where the switches are not enough, an error: the rows would look fine."""
     with (
         _retriever_with(settings, "seq_page_cost=1e+09") as retriever,
         pytest.raises(RetrievalError, match="would have used listings_embedding_brindle"),
     ):
-        retriever.search_exact(SELECTIVE, QUERY_TEXT, limit=10)
+        search(retriever, SELECTIVE, QUERY_TEXT, limit=10)
 
 
 def test_an_exact_search_that_fails_raises(
@@ -536,7 +556,7 @@ def test_check_passes_a_set_the_database_can_score(
         for line in result.stdout.splitlines()
         if line.startswith(("harbour-boat", "calm", "free-boat"))
     }
-    assert counts == {"harbour-boat": "3", "calm": f"{LISTINGS - 1:,}", "free-boat": "0"}
+    assert counts == {"harbour-boat": "3", "calm": f"{LISTINGS:,}", "free-boat": "0"}
 
 
 @pytest.mark.parametrize(
