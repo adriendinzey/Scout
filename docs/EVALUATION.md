@@ -217,7 +217,8 @@ comparison is the same. It calls Scout's own code for Brindle's statements, and 
   method that reads the table may be faster for that. PostgreSQL itself goes from 17.11 to 17.12 with the image.
 
 So the methods are to be compared within one run, as the page does. **The milliseconds of the two runs are not
-to be compared with each other.** What each finds can be.
+to be compared with each other.** What each finds can be, but not on the two lines where Postgres chooses:
+the size of the table changes which plan it picks, and so what those two find.
 
 | | Method | What it is |
 |---|---|---|

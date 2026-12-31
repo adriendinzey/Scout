@@ -61,6 +61,9 @@ docker volume inspect "$volume" >/dev/null 2>&1 || die "there is no volume $volu
 
 case "${1:-}" in
   keep)
+    # Before anything is said about a copy: it may be the only whole database there is.
+    in_volumes -v "$volume:/from:ro" "$IMAGE" test ! -e /from/.restoring ||
+      die "a restore into $volume was not finished, or it could not be looked at. Keep $copy, and run: scripts/db_copy.sh restore"
     if docker volume inspect "$copy" >/dev/null 2>&1; then
       nobody_else_uses "$copy"
       is_sealed && die "there is a whole copy already. If it is not wanted: docker volume rm $copy"
