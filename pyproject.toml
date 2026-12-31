@@ -1,7 +1,7 @@
 [project]
 name = "scout"
 version = "0.0.1"
-description = "An agentic search workflow over short-term rental listings, backed by Brindle filtered vector search"
+description = "An agentic search workflow over short-term rental listings, in plain English"
 readme = "README.md"
 requires-python = ">=3.12"
 license = { file = "LICENSE" }

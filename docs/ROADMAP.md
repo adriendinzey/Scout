@@ -19,7 +19,8 @@ enforced and tested. **In:** the schema, the migration runner (`scout data
 migrate`), `scout data load`, which drops host and reviewer identity while
 parsing instead of nulling it afterwards, the amenity columns, the document
 template, `scout data embed`, and `scout data index`, which builds the Brindle
-index and the pgvector baseline and checks `Index Cond` on the real table.
+index and the pgvector baseline and checks `Index Cond` on the real table. A search
+has not needed either since 2026-12-31.
 *Exit: every listing is embedded, the Brindle index builds, `EXPLAIN` shows
 `Index Cond`, and cold and warm latency and backend memory are measured.* **Met**, on
 Brindle 0.0.1. `scout eval retrieval` measures all of it now.
@@ -42,9 +43,9 @@ except the optional measurement, which needs an idle machine and ran on the full
 index that day. Six queries then ran on the London index with recorded answers from
 the real model, and all 532 listings they returned met conditions written separately
 from the request. On selective filters a search missed some matching listings: 70 of 74
-and 62 of 70 came back. Since 2026-12-26 a search that comes back short checks every
-listing, so this no longer happens to one. The evaluation measures the index by itself.
-*Exit: `scout ask` returns filtered results from Brindle for a real query.* **Met.**
+and 62 of 70 came back. Since 2026-12-31 a search reads every listing that matches, and
+misses none. Brindle's index is a setting, because of what the comparison in M5 found.
+*Exit: `scout ask` returns filtered results from Brindle for a real query.* **Met**, before that.
 
 ## M3: Agent tool loop 🚧 *(priority)*
 This is the agentic part. Claude is given five tools, which are search, count

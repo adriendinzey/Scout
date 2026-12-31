@@ -4,7 +4,7 @@ Run it from the repository root, after `scout data migrate`:
 
     uv run python scripts/fill_longest_stays.py           # says what there is to do
     uv run python scripts/fill_longest_stays.py --write   # does it
-    uv run scout data index                               # then this, before any search
+    uv run scout data index                               # then this, if you use the indexes
 
 A database loaded since has them already, and there is then nothing to do. It reads the
 listings file in the settings and spends nothing.
@@ -17,8 +17,8 @@ scrubber has been improved since, loses its embedding. This writes one column.
 needs a new entry in every index on the table, beside the old one. Tried on 5,000 of 92,633
 made-up listings, that took 8 ms each, which is 12 minutes for them all, and Brindle's index
 grew by 5%. Building both again is quicker and leaves nothing behind. So both go in the
-transaction that fills the column in: either all of it happens or none of it does. Until
-`scout data index` has built them again, a search refuses to run.
+transaction that fills the column in: either all of it happens or none of it does. A search
+needs neither, unless SCOUT_SEARCH_METHOD=brindle_index.
 """
 
 from __future__ import annotations
@@ -127,7 +127,7 @@ def main() -> int:
         say(f"nothing to fill in: all {found.listings:,} listings are as the file has them")
     elif write:
         say(f"filled in {found.to_fill:,} of {found.listings:,} listings in {took}")
-        say("both vector indexes are gone; build them now with: uv run scout data index")
+        say("both vector indexes are gone; if you use them: uv run scout data index")
     else:
         say(f"{found.to_fill:,} of {found.listings:,} listings to fill in (read in {took})")
         say("nothing was changed; --write drops both vector indexes and fills them in")

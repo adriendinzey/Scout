@@ -442,12 +442,11 @@ _SET_READ_LIMITS: Final = (
 # A deadline moves while an attempt runs, so each branch sets the limit afresh.
 _SET_STATEMENT_TIMEOUT: Final = "SELECT set_config('statement_timeout', %s, true)"
 
-# What steers a search that reads every listing away from the vector indexes. With one in
-# play "no others match" would be a guess, and the reference an index is judged against
-# the index's own approximation. These switches
-# only add a cost, so the scan and the sort have to be left on: with every plan
-# penalised alike, an index could win again. That still leaves the cost settings,
-# so the plan is read before it is trusted (`_refuse_an_index`), and planned with
+# What keeps the vector indexes out of a search that reads every listing. With one in play
+# "no others match" would be a guess, and so would the reference the indexes are measured
+# against. These switches only add a cost, so the scan and the sort have to be left on:
+# with every plan penalised alike, an index could win again. That still leaves the cost
+# settings, so the plan is read before it is trusted (`_refuse_an_index`), and planned with
 # its values each time, so that the plan read is the plan run.
 _DISCOURAGE_INDEXES: Final = (
     "SELECT set_config('enable_seqscan', 'on', true), "
@@ -572,10 +571,10 @@ class Retriever:
         """A retriever for the database behind `pool`, after checking it can serve one.
 
         Raises:
-            RetrievalError: if a listing has no embedding, or, to search with the Brindle
-                index, if that is missing or invalid. If the
-                database was set up under another version of an extension or has
-                not been migrated to the longest stay, or the lookups cannot be read.
+            RetrievalError: if a listing has no embedding or, where searches use it, the
+                Brindle index is missing or invalid. Also if the database was set up under
+                another version of an extension or has not been migrated to the longest
+                stay, or the lookups cannot be read.
         """
         try:
             with pool.connection() as conn:
@@ -604,8 +603,8 @@ class Retriever:
         """This retriever for one part of a query, held to the time that part has left.
 
         ``remaining_s`` is asked before waiting for a connection, as each
-        transaction starts, and again before each branch of a search. A
-        statement that outlasts the answer is cancelled by the database and
+        transaction starts, and again before each branch of a search with
+        Brindle's index. A statement that outlasts the answer is cancelled by the database and
         raises a `RetrievalError` whose ``timed_out`` is true. (Two statements
         run in one `read_transaction` share the limit it started with, so the
         second can end that much late.) A search that found no connection in

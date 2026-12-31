@@ -232,7 +232,7 @@ Notable changes to Scout. Format loosely follows
   measurement: throughput stops improving after 64. On the London snapshot,
   after an interrupt and a resume, all 92,633 listings are embedded (88,281 of
   them in the resumed run's 28m45s, at 51.2 listings/s on 8 CPU cores).
-- `scout data index`, which builds the Brindle index Scout searches and the
+- `scout data index`, which builds Brindle's index and the
   pgvector HNSW baseline it is measured against. The Brindle index has 30 key
   columns: the embedding, every filter column and the 13 amenity booleans, all
   as key columns so a `WHERE` is pushed into the index. The baseline indexes
@@ -411,6 +411,18 @@ Notable changes to Scout. Format loosely follows
 
 ### Changed
 
+- **A search reads every listing that matches, instead of asking Brindle's index.** What it returns is the
+  true closest, and a result shorter than was asked for is every listing that matches. On 71 London
+  searches this found all of the true ten, where the index with a check of short results found 92.1%, in 38 ms at
+  the median and 169 at p95 (`docs/RETRIEVAL_RESULTS.md`).
+  - **`SCOUT_SEARCH_METHOD=brindle_index` searches as before.** `SCOUT_EF_SEARCH`, `SCOUT_EXACT_WHEN_SHORT` and
+    `SCOUT_DISJUNCTION_FANOUT_CAP` are for that method only. `scout doctor` names the method.
+  - **No index has to be built.** `scout data index` is no longer a step of the setup. It is for that setting and for
+    `scout eval retrieval`. A database already set up needs nothing, and may keep its indexes or drop them.
+  - A database where some listing has no embedding is refused before anything is searched or paid for. The index build
+    used to refuse it. Without that, an interrupted `scout data embed` would leave every search saying that no others match.
+  - The trace says under each search that every listing was checked, and that these are the closest or that no others match.
+  - `--json` is at `schema_version` 3: `attempts[].ef_search` is `null` when Brindle's index was not to be searched.
 - **Brindle 0.5.0 and pgvector 1.0.0,** in place of 0.0.1 and 0.8.0. Both moved together, so that
   neither is compared with an old version of the other. No figure measured before this describes
   them.
@@ -511,17 +523,16 @@ Notable changes to Scout. Format loosely follows
   put under 14 nights. The length of stay a guest gives is now held against both, in
   searches, counts, statistics, exact search and what may be offered, in both modes. Loosening
   the filter on the shortest stay does not bring back a place that does not take the stay, and
-  one that states no longest stay is kept. The new column, `maximum_nights`, is not in the
-  index, so it is tested after the ranked scan. A listings file without it is now refused, and
+  one that states no longest stay is kept. The new column, `maximum_nights`, is not in Brindle's
+  index, so a search with that tests it after the ranked scan. A listings file without it is now refused, and
   a value that cannot be read is stored as unknown and counted. On a database loaded before
   this, `scout ask` refuses to run until `scout data migrate` has. It then answers as before
-  until the column is filled in, with `scripts/fill_longest_stays.py --write` and
-  `scout data index`.
+  until the column is filled in, with `scripts/fill_longest_stays.py --write`.
 - The name scrubber kept the first name of a list that opens a sentence ("Anna, Ben and
   Theo were lovely", "the kids: Anna, Ben"). Reviews that are shown or quoted change at
   once. Documents embedded before this change only when `scout data docs` and `scout data
-  embed` run again. Those rewrite only the listings whose text changed, and a search cannot
-  find those in between.
+  embed` run again. Those rewrite only the listings whose text changed, and nothing can be
+  searched in between.
 - The agent's closing words contradicted its own run: it said it had loosened no
   filter when it had, and that Scout has no filter for a workspace when it does. Each
   search result now names the request's filters that search let go, the agent is told
@@ -530,7 +541,7 @@ Notable changes to Scout. Format loosely follows
 - A search could say that nothing matched when something did. When few listings
   match, the index's walk often ends before it has reached them: on London it
   returned 4 of 8 on average for one filter set, and usually none of 1 for another. When the index
-  returns fewer than the limit, a search now reads every row, so a short result is
+  returns fewer than the limit, a search with it now reads every row, so a short result is
   every listing that matches. A search whose index fills the limit
   never pays for it. `index_rows` and `exact` on each attempt keep the index's own
   answer apart, and `SCOUT_EXACT_WHEN_SHORT=false` turns the check off to measure it.

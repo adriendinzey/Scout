@@ -53,8 +53,8 @@ the only run made on its pair with these listings.
   query spends about 20 seconds waiting for a model, so at 92,633 listings an exact scan would cost a guest
   nothing they could notice. A vector index should start to pay with many more listings, or many searches at
   once, and neither was measured.
-- **What Scout runs today,** Brindle and then an exact scan when it comes back short, found 92.1% in 15 ms at
-  the median.
+- **What Scout ran until this result,** Brindle and then an exact scan when it comes back short, found 92.1% in
+  15 ms at the median. It searches by exact scan now.
 - **The labels tell most methods apart only a little.** Of the first five results, by Claude's labels Brindle had
   59 to 60% good, the iterative scan 61 to 63%, exact search 63% and filtering afterwards 45%. By my own, on
   ten queries, Brindle had 64 to 66% and exact search 58 to 60%, which is too few to say anything.
