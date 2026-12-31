@@ -137,9 +137,10 @@ class BranchRun:
     #: Rows the statement actually returned, before the merge.
     rows: int
     latency_ms: float
-    #: Whether Brindle's index answered it. False only when Postgres was seen to read the
-    #: whole table, and so compared every listing that matches: that finds the true closest.
-    #: None when neither was seen, which proves nothing and is claimed as nothing.
+    #: Whether Brindle's index answered it. False when every listing that matches was compared,
+    #: which finds the true closest: the plan was refused if it had an index in it, or, in a
+    #: search with that index, Postgres was seen to read the whole table. None when neither was
+    #: seen, which proves nothing and is claimed as nothing.
     from_index: bool | None
 
 
@@ -440,8 +441,13 @@ _SET_READ_LIMITS: Final = (
     "set_config('transaction_read_only', 'on', true)"
 )
 
-# A deadline moves while an attempt runs, so each branch sets the limit afresh.
+# A deadline moves while an attempt runs, so the limit is set afresh before each statement
+# that searches.
 _SET_STATEMENT_TIMEOUT: Final = "SELECT set_config('statement_timeout', %s, true)"
+
+# For what is read before any query has a clock. Counting the listings with no embedding takes
+# a fraction of a second, but it waits for whoever has locked the table.
+_STARTUP_READ_LIMIT: Final = "60s"
 
 # What keeps the vector indexes out of a search that reads every listing. With one in play
 # "no others match" would be a guess, and so would the reference the indexes are measured
@@ -572,40 +578,42 @@ class Retriever:
         """A retriever for the database behind `pool`, after checking it can serve one.
 
         Raises:
-            RetrievalError: if a listing has no embedding or, where searches use it, the
-                Brindle index is missing or invalid. Also if the database was set up under
-                another version of an extension or has not been migrated to the longest
-                stay, or the lookups cannot be read.
+            RetrievalError: if the database was set up under another version of an extension
+                or has not been migrated to the longest stay, or cannot be read. Also if a
+                listing has no embedding or, where searches use it, the Brindle index is
+                missing or invalid.
         """
         try:
+            # All of it now, rather than at the first search, which comes after Parse has been
+            # paid for. In the order somebody would put it right.
             with pool.connection() as conn:
+                conn.execute(_SET_STATEMENT_TIMEOUT, (_STARTUP_READ_LIMIT,))
+                stale = stale_extensions(conn)
+                if stale is not None:
+                    raise RetrievalError(stale)
+                if conn.execute(_HAS_COLUMN, (LONGEST_STAY,)).fetchone() is None:
+                    raise RetrievalError(
+                        f"listings has no {LONGEST_STAY} column; run `scout data migrate`"
+                    )
                 if settings.search_method == "brindle_index":
                     _require_brindle_index(
                         conn.execute(_BRINDLE_INDEX_STATE, (BRINDLE_INDEX,)).fetchone()
                     )
                 else:
                     _require_embeddings(conn)
-                # Now, rather than at the first search, which comes after Parse has been
-                # paid for.
-                stale = stale_extensions(conn)
-                migrated = conn.execute(_HAS_COLUMN, (LONGEST_STAY,)).fetchone() is not None
                 lookups = _load_lookups(conn)
         except psycopg.Error as exc:
             raise RetrievalError(
                 f"could not read what a search needs from the database: {exc}"
             ) from exc
-        if stale is not None:
-            raise RetrievalError(stale)
-        if not migrated:
-            raise RetrievalError(f"listings has no {LONGEST_STAY} column; run `scout data migrate`")
         return cls(pool, encoder, settings=settings, lookups=lookups)
 
     def with_deadline(self, remaining_s: Callable[[], float]) -> Retriever:
         """This retriever for one part of a query, held to the time that part has left.
 
         ``remaining_s`` is asked before waiting for a connection, as each
-        transaction starts, and again before each branch of a search with
-        Brindle's index. A statement that outlasts the answer is cancelled by the database and
+        transaction starts, and again before each statement that searches. A
+        statement that outlasts the answer is cancelled by the database and
         raises a `RetrievalError` whose ``timed_out`` is true. (Two statements
         run in one `read_transaction` share the limit it started with, so the
         second can end that much late.) A search that found no connection in
@@ -969,6 +977,8 @@ class Retriever:
             with self.read_transaction() as conn:
                 conn.execute(_DISCOURAGE_INDEXES)
                 _refuse_an_index(conn, query)
+                # Reading the plan waits for a lock too, and what that took is gone.
+                conn.execute(_SET_STATEMENT_TIMEOUT, (self._statement_timeout_ms,))
                 with conn.cursor(row_factory=dict_row) as cursor:
                     started = time.perf_counter()
                     rows = _fetch_branch(cursor, query)

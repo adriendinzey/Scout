@@ -421,6 +421,7 @@ Notable changes to Scout. Format loosely follows
     `scout eval retrieval`. A database already set up needs nothing, and may keep its indexes or drop them.
   - A database where some listing has no embedding is refused before anything is searched or paid for. The index build
     used to refuse it. Without that, an interrupted `scout data embed` would leave every search saying that no others match.
+    With `brindle_index` it is still the build that refuses it.
   - The trace says under each search that every listing was checked, and that these are the closest or that no others match.
   - `--json` is at `schema_version` 3: `attempts[].ef_search` is `null` when Brindle's index was not to be searched.
 - **Brindle 0.5.0 and pgvector 1.0.0,** in place of 0.0.1 and 0.8.0. Both moved together, so that
@@ -531,8 +532,8 @@ Notable changes to Scout. Format loosely follows
 - The name scrubber kept the first name of a list that opens a sentence ("Anna, Ben and
   Theo were lovely", "the kids: Anna, Ben"). Reviews that are shown or quoted change at
   once. Documents embedded before this change only when `scout data docs` and `scout data
-  embed` run again. Those rewrite only the listings whose text changed, and nothing can be
-  searched in between.
+  embed` run again. Those rewrite only the listings whose text changed, and `scout ask` refuses
+  to run in between.
 - The agent's closing words contradicted its own run: it said it had loosened no
   filter when it had, and that Scout has no filter for a workspace when it does. Each
   search result now names the request's filters that search let go, the agent is told

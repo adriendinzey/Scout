@@ -1,8 +1,8 @@
 """Ask Scout each request in `whole_runs.txt`, once. With `--send`, this spends money.
 
 It is there to see whole runs end in an answer, before anyone is told that they do. Run it
-as a module from the repository root, against a database `scout data index` built. It needs
-the `embed` extra (`uv sync --extra embed`).
+as a module from the repository root, against a database whose listings are all embedded. It
+needs the `embed` extra (`uv sync --extra embed`).
 
     uv run python -m scripts.whole_runs
     SCOUT_LLM_BACKEND=anthropic uv run python -m scripts.whole_runs --send

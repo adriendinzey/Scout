@@ -698,7 +698,8 @@ that could change, and neither was measured. So the index is still there, [as a 
   and no count. So a process refuses to start on a database where some have none, and says to run
   `scout data embed`. After an interrupted run it would otherwise search half a city and say that no others match. A reload under
   a running process can still leave some waiting, which is why the trace says "every searchable listing".
-- **It has the time the query has left.** Before a statement runs, `statement_timeout` is set to that, and
+- **It has the time the query has left.** `statement_timeout` is set to that as the search starts and again once
+  the plan has been read, and
   waiting for a connection is bounded the same way. One that runs out is cancelled and raises, and the run ends
   as `timeout`, never as "nothing matched". The server enforces it, so it does not bound a connection that has
   gone silent (§ 2).
@@ -1101,7 +1102,7 @@ fresh interpreter.
   stored.
 - **Every listing gets a vector, or the command fails.** A listing with no vector has
   no distance, so it would be silently missing from every search. The command exits
-  non-zero unless every listing has a vector, and nothing can be searched until then (§ 4). A listing with no document is reported separately, since
+  non-zero unless every listing has a vector, and until then `scout ask` refuses to run (§ 4). A listing with no document is reported separately, since
   `scout data docs` fixes it.
 
 The defaults were measured on 8 CPU cores over 2,048 London documents:

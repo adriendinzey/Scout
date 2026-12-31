@@ -38,8 +38,8 @@ uv run scout data amenities --report
 uv run scout data show-doc 1
 
 # 8. Embed every listing. Needs the extras from step 2. About 30 minutes on
-#    8 CPU cores; interrupt it and run it again to resume. Nothing can be searched
-#    while a listing lacks an embedding, because every search would miss it.
+#    8 CPU cores; interrupt it and run it again to resume. `scout ask` refuses to
+#    run while a listing lacks an embedding, because every search would miss it.
 uv run scout data embed
 
 # 9. Run the tests. The integration tests need the database from step 1.

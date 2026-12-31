@@ -578,7 +578,11 @@ def _ask(
             # was searched or spent.
             raise _fail(
                 _reason("the search path is not ready", exc, redact=redact),
-                hint="check with: scout doctor",
+                hint=(
+                    "check with: scout doctor. A search needs every listing embedded "
+                    "(scout data embed), and with SCOUT_SEARCH_METHOD=brindle_index "
+                    "the index (scout data index)"
+                ),
             ) from exc
         raise _fail(_reason("search failed", exc, redact=redact), hint=_spent(usage)) from exc
     except RunawayGraphError as exc:

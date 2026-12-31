@@ -370,13 +370,18 @@ def test_a_whole_run_needs_nothing_but_loaded_and_embedded_listings(
 
 
 def test_listings_that_are_not_all_embedded_are_refused_before_anything_is_searched(
-    searched: Searched,
+    searched: Searched, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Building an index used to refuse them. Now an interrupted `scout data embed` would leave a
     smaller city, of which every search said that no others match."""
     pool, encoder = searched.retriever._pool, TextEncoder()
     with pytest.raises(RetrievalError, match=r"3 of 3,000 .* run `scout data embed`"):
         Retriever.from_pool(pool, encoder, settings=searched.settings)
+    # Embedding takes half an hour, so what has to be done before it is said first.
+    with monkeypatch.context() as patched:
+        patched.setattr(search_module, "stale_extensions", lambda conn: "move it across first")
+        with pytest.raises(RetrievalError, match="move it across first"):
+            Retriever.from_pool(pool, encoder, settings=searched.settings)
     with _all_embedded(searched):
         Retriever.from_pool(pool, encoder, settings=searched.settings)
 
@@ -403,6 +408,48 @@ def test_a_search_with_no_time_left_says_so_and_is_never_an_empty_result(
     assert time.monotonic() - started < 4
     # The connection it ran on is good for the next one, with no limit left on it.
     assert searched.retriever.search(Filters(), TEXT, limit=10).attempt.rows == 10
+
+
+def test_the_time_the_plan_took_to_read_is_not_given_back_to_the_search(
+    searched: Searched, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Behind a lock let go of late, the plan can take most of what the query had left."""
+    limits: list[str] = []
+    run, refuse = search_module._fetch_branch, search_module._refuse_an_index
+
+    def limit(conn: psycopg.Connection[Any]) -> str:
+        return str(conn.execute("SELECT current_setting('statement_timeout')").fetchone()[0])
+
+    def note_the_plan(conn: Connection, query: RetrievalQuery) -> None:
+        limits.append(limit(conn))
+        refuse(conn, query)
+
+    def note_the_search(cursor: psycopg.Cursor[DictRow], query: RetrievalQuery) -> list[DictRow]:
+        row = cursor.execute("SHOW statement_timeout").fetchone()
+        assert row is not None
+        limits.append(str(row["statement_timeout"]))
+        return run(cursor, query)
+
+    monkeypatch.setattr(search_module, "_refuse_an_index", note_the_plan)
+    monkeypatch.setattr(search_module, "_fetch_branch", note_the_search)
+    left = iter([12.0, 10.0, 3.0])
+    searched.retriever.with_deadline(lambda: next(left)).search(Filters(), TEXT, limit=5)
+    # The first answer went to waiting for a connection.
+    assert limits == ["10s", "3s"]
+
+
+def test_a_locked_table_is_not_waited_for_without_end_before_the_first_query(
+    searched: Searched, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(search_module, "_STARTUP_READ_LIMIT", "300ms")
+    with psycopg.connect(searched.settings.database_url) as blocker:
+        blocker.execute("SET idle_in_transaction_session_timeout = '4s'")
+        blocker.execute(
+            sql.SQL("LOCK TABLE {} IN ACCESS EXCLUSIVE MODE").format(_table("listings"))
+        )
+        with pytest.raises(RetrievalError, match="could not read what a search needs"):
+            Retriever.from_pool(searched.retriever._pool, TextEncoder(), settings=searched.settings)
+        blocker.rollback()
 
 
 def test_the_statement_itself_gets_only_the_time_the_query_has_left(
