@@ -24,8 +24,8 @@ the only run made on its pair with these listings.
 | First search on a connection, median | 22 ms | 10 ms | **Brindle is slower:** 11 ms (6 to 18) |
 | Memory each connection holds | 4 MiB | 4 MiB | |
 
-- **Brindle was the faster on 11 of the 71.** Ten of those are the searches that fewer than ten listings match.
-  There it took 13 ms less on average, and found 71% where the iterative scan found 82%.
+- **Brindle was the faster on 11 of the 71,** and nine of those are among the ten searches that fewer than ten
+  listings match. Over those ten it took 13 ms less on average, and found 71% where the iterative scan found 82%.
 - **On those ten, ordinary indexes beat both.** With PostgreSQL's own indexes on the filters, an exact scan found
   everything in 2.6 ms at the median.
 - **It is slowest where a request names several areas or kinds:** 50 ms at the median against 4, though it found
