@@ -1,28 +1,31 @@
 """Filtered vector search: one filter set and one sentence in, ranked listings out.
 
-This is the retrieval path both modes run on, each through the `search_listings`
-tool, so fan-out, merging and `ef_search` are handled here once. It lives in the
-retrieval layer because the tools layer may depend on retrieval but never on the
-graph.
+Both modes search through `Retriever.search`, by way of the `search_listings` tool. It
+lives in the retrieval layer because the tools layer may depend on retrieval but never on
+the graph.
 
-One search is one **attempt**:
+**A search reads every listing that matches, and keeps the closest.** One statement does
+it, whatever the filters are, and no index may answer it. So what comes back is the true
+closest, and when it is fewer than were asked for, no others match.
 
-1. **Embed** the semantic query with the encoder the corpus was embedded with,
-   checked the way every corpus vector was: the configured width, unit length.
-   A query vector that is not unit length still ranks -- wrongly, and silently.
-2. **Compose** the statements with `filters_to_sql`: one per disjunction branch,
+**Brindle's index is the other method,** for `SCOUT_SEARCH_METHOD=brindle_index`. It is
+approximate, so it needs more care (`Retriever._search_index`):
+
+1. **Compose** the statements with `filters_to_sql`: one per disjunction branch,
    or a single one past the fan-out cap.
-3. **Run** the branches one after another, on one pooled connection, inside one
+2. **Run** the branches one after another, on one pooled connection, inside one
    transaction that first sets `brindle.ef_search`. Postgres decides how it answers
    each: from the index, or by comparing every listing that matches where it expects
    that to be quicker, or the index to come back short. What each statement was seen to
    read says which it was.
-4. **Merge** by distance, keep each listing once, truncate to the limit.
-5. **Check** every listing instead, if the index was used and that came to fewer than
+3. **Merge** by distance, keep each listing once, truncate to the limit.
+4. **Check** every listing instead, if the index was used and that came to fewer than
    the limit, so that a short result is all that matches.
-6. **Record** an `Attempt`: the filters, each branch's real row count, latency and
-   whether the index answered it, whether any condition was applied after the scan,
-   and whether every listing was checked.
+
+Either way the semantic query is embedded with the encoder the corpus was embedded with,
+and checked the way every corpus vector was: a query vector that is not unit length still
+ranks, wrongly and silently. And either way an `Attempt` records the search: the filters,
+each statement's real row count and latency, and whether every listing was checked.
 
 **A failure is never an empty result.** "Nothing matched" and "the database
 refused the query" look identical to the agent, which would start loosening
@@ -60,6 +63,7 @@ from scout.retrieval.query import (
     exact_query,
     filters_to_sql,
     measure_query,
+    where_clause,
 )
 
 #: How near its time limit a query has to be for something that ran out of time
@@ -128,14 +132,15 @@ class BranchRun:
     """One statement of an attempt: which branch it pinned, and what it did."""
 
     #: The disjunctive value the branch fixed, e.g. ``{"neighbourhood_ids": 7}``.
-    #: Empty when the filter set needed no fan-out, or exceeded the cap.
+    #: Empty for a statement that pins none.
     branch: Mapping[str, int]
     #: Rows the statement actually returned, before the merge.
     rows: int
     latency_ms: float
-    #: Whether Brindle's index answered it. False only when Postgres was seen to read the
-    #: whole table, and so compared every listing that matches: that finds the true closest.
-    #: None when neither was seen, which proves nothing and is claimed as nothing.
+    #: Whether Brindle's index answered it. False when every listing that matches was compared,
+    #: which finds the true closest: the plan was refused if it had an index in it, or, in a
+    #: search with that index, Postgres was seen to read the whole table. None when neither was
+    #: seen, which proves nothing and is claimed as nothing.
     from_index: bool | None
 
 
@@ -150,10 +155,11 @@ class Attempt:
 
     filters: Filters
     semantic_query: str
-    #: Rows asked of each branch, which is also the most the merge keeps.
+    #: The most listings asked for: of the search, and of each branch.
     limit: int
-    #: `brindle.ef_search` in force for every branch.
-    ef_search: int
+    #: `brindle.ef_search` in force for every branch. None when Brindle's index was not
+    #: what was to be searched.
+    ef_search: int | None
     branches: tuple[BranchRun, ...]
     #: Columns tested after the ranked scan rather than inside it.
     post_filter_columns: tuple[str, ...]
@@ -164,9 +170,10 @@ class Attempt:
     #: merge, the dedupe, and the truncation. None when it was seen to answer none of them.
     index_rows: int | None
     #: Whether every searchable listing was checked, so that the candidates are the true
-    #: closest: by Postgres, which was seen to answer every branch that way, or by the check
-    #: that otherwise follows when fewer than `limit` came back. Searchable means
-    #: it has an embedding: one waiting to be embedded again is in no search and no count.
+    #: closest. Always, unless Brindle's index was to be searched: then by Postgres, which
+    #: was seen to answer every branch that way, or by the check that otherwise follows
+    #: when fewer than `limit` came back. Searchable means it has an embedding: one
+    #: waiting to be embedded again is in no search and no count.
     exact: bool
     #: Candidates returned.
     rows: int
@@ -278,6 +285,10 @@ _NEIGHBOURHOOD_NAMES: Final = "SELECT id, name FROM neighbourhoods"
 _ROOM_TYPE_NAMES: Final = "SELECT id, name FROM room_types"
 _PROPERTY_TYPE_NAMES: Final = "SELECT id, name FROM property_types"
 
+_WITHOUT_AN_EMBEDDING: Final = (
+    "SELECT count(*) FILTER (WHERE embedding IS NULL), count(*) FROM listings"
+)
+
 # Whether the index is valid, or no row when it is not on the table. Resolved
 # through the search path, as the search's own unqualified `listings` is, so this
 # checks the table a search will actually read.
@@ -289,25 +300,54 @@ _BRINDLE_INDEX_STATE: Final = (
 
 # Any: a row of `_BRINDLE_INDEX_STATE`, a bool as psycopg adapts it.
 def _require_brindle_index(state: tuple[Any, ...] | None) -> None:
-    """Refuse to search a table the Brindle index is not on.
+    """Refuse to search with the Brindle index a table it is not on.
 
-    Without it a ranked search does not fail: the planner scans the table and
-    sorts by exact distance, which returns correct rows, slowly, with none of
-    the in-index filtering Scout exists to measure. That is a database somebody has
-    not finished setting up, and it should say so.
+    Without it such a search does not fail: the planner scans the table and sorts by exact
+    distance. Somebody who chose the index would be trying something else.
 
     `state` is the row `_BRINDLE_INDEX_STATE` returned.
     """
     if state is None:
         raise RetrievalError(
-            f"{BRINDLE_INDEX} is not on the listings table, so every search would be an "
-            f"exact scan rather than a filtered index search; run `scout data index`"
+            f"{BRINDLE_INDEX} is not on the listings table, so nothing can be searched with it; "
+            f"run `scout data index`. Only SCOUT_SEARCH_METHOD=brindle_index and the comparison "
+            f"of search methods need it"
         )
     if state[0] is not True:
         raise RetrievalError(
             f"{BRINDLE_INDEX} exists but is not valid -- a build that did not finish -- "
             f"so it cannot serve a search; run `scout data index`"
         )
+
+
+def _require_embeddings(conn: Connection) -> None:
+    """Refuse to search listings that are not all embedded.
+
+    No search would find the others, nor say so: "no others match" would be said of half a
+    city after an interrupted `scout data embed`.
+    """
+    ((missing, listings),) = conn.execute(_WITHOUT_AN_EMBEDDING).fetchall()
+    if missing:
+        raise RetrievalError(
+            f"{missing:,} of {listings:,} listings have no embedding, so no search would find "
+            f"them; run `scout data embed`, which does only those"
+        )
+
+
+def require_searchable(conn: Connection, settings: Settings) -> None:
+    """Refuse listings that the chosen method cannot search, or would search in part.
+
+    Limits what is left of the transaction to `_STARTUP_READ_LIMIT` a statement.
+
+    Raises:
+        RetrievalError: if the index that is to be searched is missing or invalid, or, where
+            every listing is read, if one has no embedding.
+    """
+    conn.execute(_SET_STATEMENT_TIMEOUT, (_STARTUP_READ_LIMIT,))
+    if settings.search_method == "brindle_index":
+        _require_brindle_index(conn.execute(_BRINDLE_INDEX_STATE, (BRINDLE_INDEX,)).fetchone())
+    else:
+        _require_embeddings(conn)
 
 
 def _load_lookups(conn: Connection) -> Lookups:
@@ -417,14 +457,19 @@ _SET_READ_LIMITS: Final = (
     "set_config('transaction_read_only', 'on', true)"
 )
 
-# A deadline moves while an attempt runs, so each branch sets the limit afresh.
+# A deadline moves while an attempt runs, so the limit is set afresh before each statement
+# that searches.
 _SET_STATEMENT_TIMEOUT: Final = "SELECT set_config('statement_timeout', %s, true)"
 
-# What steers `search_exact` away from the vector indexes. With one in play the
-# "ground truth" would be the approximation it is there to judge. These switches
-# only add a cost, so the scan and the sort have to be left on: with every plan
-# penalised alike, an index could win again. That still leaves the cost settings,
-# so the plan is read before it is trusted (`_refuse_an_index`), and planned with
+# For what is read before any query has a clock. Counting the listings with no embedding takes
+# a fraction of a second, but it waits for whoever has locked the table.
+_STARTUP_READ_LIMIT: Final = "60s"
+
+# What keeps the vector indexes out of a search that reads every listing. With one in play
+# "no others match" would be a guess, and so would the reference the indexes are measured
+# against. These switches only add a cost, so the scan and the sort have to be left on:
+# with every plan penalised alike, an index could win again. That still leaves the cost
+# settings, so the plan is read before it is trusted (`_refuse_an_index`), and planned with
 # its values each time, so that the plan read is the plan run.
 _DISCOURAGE_INDEXES: Final = (
     "SELECT set_config('enable_seqscan', 'on', true), "
@@ -471,6 +516,14 @@ class _BranchRows:
     rows: list[DictRow]
     latency_ms: float
     from_index: bool | None
+
+    def record(self) -> BranchRun:
+        return BranchRun(
+            branch=MappingProxyType(dict(self.query.branch)),
+            rows=len(self.rows),
+            latency_ms=self.latency_ms,
+            from_index=self.from_index,
+        )
 
 
 def _fetch_branch(cursor: psycopg.Cursor[DictRow], query: RetrievalQuery) -> list[DictRow]:
@@ -541,35 +594,35 @@ class Retriever:
         """A retriever for the database behind `pool`, after checking it can serve one.
 
         Raises:
-            RetrievalError: if the Brindle index is missing or invalid, the
-                database was set up under another version of an extension or has
-                not been migrated to the longest stay, or the lookups cannot be read.
+            RetrievalError: if the database was set up under another version of an extension
+                or has not been migrated to the longest stay, or cannot be read. Also if a
+                listing has no embedding or, where searches use it, the Brindle index is
+                missing or invalid.
         """
         try:
+            # All of it now, rather than at the first search, which comes after Parse has been
+            # paid for. In the order somebody would put it right.
             with pool.connection() as conn:
-                _require_brindle_index(
-                    conn.execute(_BRINDLE_INDEX_STATE, (BRINDLE_INDEX,)).fetchone()
-                )
-                # Now, rather than at the first search, which comes after Parse has been
-                # paid for.
                 stale = stale_extensions(conn)
-                migrated = conn.execute(_HAS_COLUMN, (LONGEST_STAY,)).fetchone() is not None
+                if stale is not None:
+                    raise RetrievalError(stale)
+                if conn.execute(_HAS_COLUMN, (LONGEST_STAY,)).fetchone() is None:
+                    raise RetrievalError(
+                        f"listings has no {LONGEST_STAY} column; run `scout data migrate`"
+                    )
+                require_searchable(conn, settings)
                 lookups = _load_lookups(conn)
         except psycopg.Error as exc:
             raise RetrievalError(
                 f"could not read what a search needs from the database: {exc}"
             ) from exc
-        if stale is not None:
-            raise RetrievalError(stale)
-        if not migrated:
-            raise RetrievalError(f"listings has no {LONGEST_STAY} column; run `scout data migrate`")
         return cls(pool, encoder, settings=settings, lookups=lookups)
 
     def with_deadline(self, remaining_s: Callable[[], float]) -> Retriever:
         """This retriever for one part of a query, held to the time that part has left.
 
         ``remaining_s`` is asked before waiting for a connection, as each
-        transaction starts, and again before each branch of a search. A
+        transaction starts, and again before each statement that searches. A
         statement that outlasts the answer is cancelled by the database and
         raises a `RetrievalError` whose ``timed_out`` is true. (Two statements
         run in one `read_transaction` share the limit it started with, so the
@@ -627,10 +680,58 @@ class Retriever:
     def search(
         self, filters: Filters, semantic_query: str, *, limit: int | None = None
     ) -> SearchResult:
-        """Rank the listings matching `filters` by closeness to `semantic_query`.
+        """The listings matching `filters` that are closest to `semantic_query`, in order.
 
-        Returns at most `limit` candidates -- the configured candidate pool when
-        not given.
+        At most `limit` of them -- the configured candidate pool when not given. **These are
+        the true closest, and a result shorter than `limit` is every searchable listing
+        that matches** (`found_all`), because every one that matches is compared.
+
+        With `search_method` at ``brindle_index`` the index is searched instead, and
+        neither holds without a further look: see `_search_index`.
+
+        Raises:
+            ValueError: if `semantic_query` is blank, or `limit` is below 1.
+            RetrievalError: if the query cannot be embedded, or the database fails, would
+                use an index, or takes longer than the query's whole wall-clock budget (or,
+                with a deadline, than what is left of it). Never an empty result.
+        """
+        limit = self._settings.candidate_pool if limit is None else limit
+        if limit < 1:
+            raise ValueError(f"limit must be at least 1, got {limit}")
+        started = time.perf_counter()
+        vector = self._embed(semantic_query)
+        embed_ms = _elapsed_ms(started)
+        if self._settings.search_method == "brindle_index":
+            return self._search_index(filters, vector, semantic_query, limit, started, embed_ms)
+        read = self._read_every_row(filters, vector, semantic_query, limit=limit)
+        candidates = self._candidates(read)
+        where = where_clause(filters, indexed_amenities=self._lookups.indexed_amenities)
+        attempt = Attempt(
+            filters=filters,
+            semantic_query=semantic_query,
+            limit=limit,
+            ef_search=None,
+            branches=(read.record(),),
+            post_filter_columns=(),
+            null_excluding_columns=where.null_excluding_columns,
+            index_rows=None,
+            exact=True,
+            rows=len(candidates),
+            embed_ms=embed_ms,
+            latency_ms=_elapsed_ms(started),
+        )
+        return SearchResult(candidates=candidates, attempt=attempt)
+
+    def _search_index(
+        self,
+        filters: Filters,
+        vector: Sequence[float],
+        semantic_query: str,
+        limit: int,
+        started: float,
+        embed_ms: float,
+    ) -> SearchResult:
+        """`search`, with Brindle's index.
 
         **A short or empty result is every searchable listing that matches**
         (`found_all`), unless the query ran out of time before that could be checked.
@@ -640,7 +741,8 @@ class Retriever:
         listings in the whole table match, it often ends before it reaches them. So
         when the search fell short of `limit`, every row is read as well, unless Postgres
         was seen to have done so. A search whose index fills the limit never pays for
-        that. The attempt keeps what the index found by itself, in `index_rows`.
+        that, and may not hold the very closest. The attempt keeps what the index found
+        by itself, in `index_rows`.
 
         With `exact_when_short` off the index's answer stands, short or not, and
         only a count says how many listings match. That is for measuring the
@@ -648,23 +750,12 @@ class Retriever:
         own choice, and `exact` says when it did.
 
         Raises:
-            ValueError: if `semantic_query` is blank, or `limit` is below 1.
-            RetrievalError: if the query cannot be embedded, the Brindle index
-                is no longer on the table, one statement runs longer than the
-                query's whole wall-clock budget (or, with a deadline, than what
-                is left of it), the database fails or refuses any branch or the
-                check of every listing, or listings vanish between the two.
-                Nothing is returned in that case, including the rows of branches
-                that had already succeeded.
+            RetrievalError: as `search` does, for any branch or the check of every
+                listing. Also if the Brindle index is no longer on the table, or listings
+                vanish between the two. Nothing is returned in that case, including the
+                rows of branches that had already succeeded.
         """
-        limit = self._settings.candidate_pool if limit is None else limit
         ef_search = self._settings.ef_search
-        if limit < 1:
-            raise ValueError(f"limit must be at least 1, got {limit}")
-
-        started = time.perf_counter()
-        vector = self._embed(semantic_query)
-        embed_ms = _elapsed_ms(started)
         plan = filters_to_sql(
             filters,
             indexed_amenities=self._lookups.indexed_amenities,
@@ -674,10 +765,7 @@ class Retriever:
             select_columns=DEFAULT_SELECT_COLUMNS,
         )
         branches = self._run(plan, ef_search=ef_search, semantic_query=semantic_query)
-        found = [
-            (branch.from_index, [_candidate(row, self._lookups) for row in branch.rows])
-            for branch in branches
-        ]
+        found = [(branch.from_index, self._candidates(branch)) for branch in branches]
         candidates = merge_candidates((rows for _, rows in found), limit)
         by_index = [rows for from_index, rows in found if from_index]
         # Only what was seen: a branch nobody saw the reading of may be short of listings.
@@ -691,15 +779,7 @@ class Retriever:
             semantic_query=semantic_query,
             limit=limit,
             ef_search=ef_search,
-            branches=tuple(
-                BranchRun(
-                    branch=MappingProxyType(dict(branch.query.branch)),
-                    rows=len(branch.rows),
-                    latency_ms=branch.latency_ms,
-                    from_index=branch.from_index,
-                )
-                for branch in branches
-            ),
+            branches=tuple(branch.record() for branch in branches),
             post_filter_columns=plan.post_filter_columns,
             null_excluding_columns=plan.null_excluding_columns,
             index_rows=len(merge_candidates(by_index, limit)) if by_index else None,
@@ -843,10 +923,8 @@ class Retriever:
     ) -> tuple[Candidate, ...]:
         """The true nearest `limit` listings matching `filters`, by scanning every row.
 
-        The reference the index is measured against, what a person labelling
-        relevance is shown, and what `search` falls back on when the index comes
-        back short. No `ef_search` bounds it: fewer than `limit` rows means no
-        other listing with an embedding matches.
+        What `search` finds, whichever method that is set to use. The reference the indexes
+        are measured against, and what a person labelling relevance is shown.
 
         Raises:
             ValueError: if `semantic_query` is blank, or `limit` is below 1.
@@ -854,8 +932,8 @@ class Retriever:
                 use an index, or the database fails or takes longer than the
                 query's wall-clock budget.
         """
-        return self._read_every_row(
-            filters, self._embed(semantic_query), semantic_query, limit=limit
+        return self._candidates(
+            self._read_every_row(filters, self._embed(semantic_query), semantic_query, limit=limit)
         )
 
     def _check_every_row(
@@ -872,7 +950,9 @@ class Retriever:
         still worth handing on, as long as nobody calls it complete.
         """
         try:
-            checked = self._read_every_row(filters, vector, semantic_query, limit=limit)
+            checked = self._candidates(
+                self._read_every_row(filters, vector, semantic_query, limit=limit)
+            )
         except RetrievalError as exc:
             held = self._remaining_s
             if exc.timed_out and held is not None and held() <= CLOCK_SLACK_S:
@@ -891,7 +971,12 @@ class Retriever:
 
     def _read_every_row(
         self, filters: Filters, vector: Sequence[float], semantic_query: str, *, limit: int
-    ) -> tuple[Candidate, ...]:
+    ) -> _BranchRows:
+        """The closest of the listings that match, each of them compared.
+
+        One statement, which no index answers: the plan is read first, and this raises if
+        one is in it.
+        """
         query = exact_query(
             filters,
             indexed_amenities=self._lookups.indexed_amenities,
@@ -902,8 +987,17 @@ class Retriever:
             with self.read_transaction() as conn:
                 conn.execute(_DISCOURAGE_INDEXES)
                 _refuse_an_index(conn, query)
+                # Reading the plan waits for a lock too, and what that took is gone.
+                conn.execute(_SET_STATEMENT_TIMEOUT, (self._statement_timeout_ms,))
                 with conn.cursor(row_factory=dict_row) as cursor:
+                    started = time.perf_counter()
                     rows = _fetch_branch(cursor, query)
+                    took = _elapsed_ms(started)
         except psycopg.Error as exc:
-            raise RetrievalError(f"the exact search for {semantic_query!r} failed: {exc}") from exc
-        return tuple(_candidate(row, self._lookups) for row in rows)
+            raise RetrievalError(
+                f"the search for {semantic_query!r} failed, and nothing is returned: {exc}"
+            ) from exc
+        return _BranchRows(query, rows, took, from_index=False)
+
+    def _candidates(self, read: _BranchRows) -> tuple[Candidate, ...]:
+        return tuple(_candidate(row, self._lookups) for row in read.rows)

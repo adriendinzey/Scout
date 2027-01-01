@@ -1,7 +1,7 @@
 # Scout — Getting started
 
 Every step, with what it does. The short version is in the [README](../README.md), with
-what you need first. Before step 5, set `SCOUT_SNAPSHOT_DATE` in `.env`. Before step 11,
+what you need first. Before step 5, set `SCOUT_SNAPSHOT_DATE` in `.env`. Before step 10,
 set `ANTHROPIC_API_KEY`.
 
 These steps work today:
@@ -38,21 +38,18 @@ uv run scout data amenities --report
 uv run scout data show-doc 1
 
 # 8. Embed every listing. Needs the extras from step 2. About 30 minutes on
-#    8 CPU cores; interrupt it and run it again to resume.
+#    8 CPU cores; interrupt it and run it again to resume. `scout ask` refuses to
+#    run while a listing lacks an embedding, because every search would miss it.
 uv run scout data embed
 
-# 9. Build the Brindle index and the pgvector baseline, each on one core. A few
-#    minutes. It refuses to start while any listing lacks an embedding.
-uv run scout data index
-
-# 10. Run the tests. The integration tests need the database from step 1.
+# 9. Run the tests. The integration tests need the database from step 1.
 uv run pytest
 ```
 
 Then search. `scout ask` needs the `embed` extra and the real model, so it refuses to run on the default fake backend. **Every query is paid for.** In agent mode it makes one call to Claude to parse the request (two if the first answer fails validation) up to 11 more as the agent searches, and one to write the answer. After parsing, no further call is made once it has cost $0.10. In fixed mode it makes only the first and the last:
 
 ```bash
-# 11. Parse the query, let the agent search, and print an answer, every step and the
+# 10. Parse the query, let the agent search, and print an answer, every step and the
 # listings found.
 SCOUT_LLM_BACKEND=anthropic uv run scout ask "quiet place near the water for two, under £200, good for working remotely"
 
@@ -67,6 +64,11 @@ SCOUT_LLM_BACKEND=anthropic uv run scout ask "somewhere near the water with a wo
 # agent's, the answer's or a guest's own words.
 SCOUT_LLM_BACKEND=anthropic uv run scout ask "somewhere near the water with a workspace" --json --redact
 ```
+
+A search reads every listing that matches, so it needs no index. `scout data index` builds two, Brindle's and
+pgvector's, in a few minutes. Only `scout eval retrieval`, which compares them, and
+`SCOUT_SEARCH_METHOD=brindle_index`, which searches with the first, need them
+([why](ARCHITECTURE.md#4-retrieval)).
 
 `scout graph --mermaid` prints the diagrams in
 [ARCHITECTURE.md](ARCHITECTURE.md) and needs no database and no key. The remaining commands and flags are specified but not implemented. Each one exits 2 and names the milestone it lands in:

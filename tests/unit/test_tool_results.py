@@ -116,6 +116,7 @@ class TestShortResults:
             Filters(neighbourhood_ids=(1, 2, 3), room_type_ids=(1, 2)),
             [candidate(1)],
             limit=10,
+            ef_search=100,
             post_filter_columns=("neighbourhood_id", "room_type_id"),
             exact=True,
         )
@@ -127,20 +128,27 @@ class TestShortResults:
         )
         assert "post_filtered" not in body, "a warning about a check that no longer matters"
 
-    def test_a_full_result_needs_no_note_even_when_every_listing_was_checked(self) -> None:
-        full = search_result(Filters(), [candidate(i) for i in range(10)], limit=10, exact=True)
-        assert short_result_note(full) is None
-
-    def test_a_full_result_needs_no_note(self) -> None:
-        full = search_result(Filters(), [candidate(i) for i in range(10)], limit=10)
+    @pytest.mark.parametrize("ef_search", [None, 100], ids=["every listing", "the index"])
+    def test_a_full_result_needs_no_note(self, ef_search: int | None) -> None:
+        ten = [candidate(i) for i in range(10)]
+        full = search_result(Filters(), ten, limit=10, ef_search=ef_search)
         assert short_result_note(full) is None
         assert "note" not in SearchListingsResult(full).to_json()
+
+    def test_a_short_search_of_every_listing_says_so_and_warns_of_nothing(self) -> None:
+        asked = Filters(amenities=("Wifi",), max_minimum_nights=14, stay_nights=14)
+        body = SearchListingsResult(search_result(asked, [candidate(1)], limit=10)).to_json()
+        assert body.keys() == {"returned", "limit", "listings", "note"}
+        assert (
+            body["note"] == "Every searchable listing was checked: no others match these filters."
+        )
 
     def test_a_post_filtered_search_says_its_condition_ran_on_the_closest_rows_only(self) -> None:
         short = search_result(
             Filters(neighbourhood_ids=(1, 2, 3), room_type_ids=(1, 2)),
             [candidate(1)],
             limit=10,
+            ef_search=100,
             post_filter_columns=("neighbourhood_id", "room_type_id"),
         )
         note = short_result_note(short)
@@ -156,6 +164,7 @@ class TestShortResults:
             Filters(neighbourhood_ids=(1, 2, 3, 4, 5)),
             [],
             limit=10,
+            ef_search=100,
             post_filter_columns=("neighbourhood_id",),
         )
         note = short_result_note(short)
@@ -169,7 +178,11 @@ class TestShortResults:
 
         def result(*after_the_scan: str, limit: int) -> dict[str, Any]:
             found = search_result(
-                asked, [candidate(1)], limit=limit, post_filter_columns=after_the_scan
+                asked,
+                [candidate(1)],
+                limit=limit,
+                ef_search=100,
+                post_filter_columns=after_the_scan,
             )
             return SearchListingsResult(found).to_json()
 
@@ -181,7 +194,9 @@ class TestShortResults:
         assert "the filter on maximum_nights could not be applied inside" in short["note"]
 
     def test_a_short_pushed_down_search_still_points_at_the_exact_count(self) -> None:
-        note = short_result_note(search_result(Filters(min_rating=4.9), [], limit=10))
+        note = short_result_note(
+            search_result(Filters(min_rating=4.9), [], limit=10, ef_search=100)
+        )
         assert note is not None
         assert "the index can miss most of them" in note
         assert "count_matches" in note
@@ -195,6 +210,7 @@ class TestShortResults:
                 Filters(min_rating=4.5, neighbourhood_ids=(1, 2, 3, 4, 5)),
                 [candidate(1)],
                 limit=5,
+                ef_search=100,
                 post_filter_columns=("neighbourhood_id",),
                 null_excluding_columns=("rating",),
             )

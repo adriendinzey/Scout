@@ -451,7 +451,8 @@ def retrieval(
     run to one file under eval/runs. Leaves no data or index changed. It needs the machine to
     itself, and stops when other work is running.
     """
-    settings = get_settings()
+    # By name: what this measures needs the index, whatever searches are set to use.
+    settings = get_settings().model_copy(update={"search_method": "brindle_index"})
     eval_set = _load_queries(queries)
     with _open_corpus(settings) as corpus:
         try:

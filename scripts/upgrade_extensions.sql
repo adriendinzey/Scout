@@ -3,8 +3,8 @@
 --
 -- Brindle has no update from 0.0.1, so its type has to go and come back: the embeddings
 -- wait in plain arrays while the extension is dropped and created. Nothing is embedded again.
--- Both vector indexes are dropped, because Brindle's old one cannot be read any more. Build
--- them with `scout data index` afterwards.
+-- Both vector indexes are dropped, because Brindle's old one cannot be read any more. A search
+-- needs neither. `scout data index` builds them again.
 --
 -- One transaction. It commits only if every embedding and every document is what it was, and
 -- anything that goes wrong before then leaves the database as it found it. An interrupt at

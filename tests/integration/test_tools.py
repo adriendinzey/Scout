@@ -460,23 +460,26 @@ def test_a_search_the_stay_leaves_short_still_finds_every_place_that_matches(
 ) -> None:
     """It is tested on what the scan returned, so the index alone comes back short."""
     asked = Filters(max_minimum_nights=14, stay_nights=14)
+    by_index = SETTINGS.model_copy(update={"search_method": "brindle_index"})
     index_alone = Retriever.from_pool(
-        pool, UnitEncoder(), settings=SETTINGS.model_copy(update={"exact_when_short": False})
+        pool, UnitEncoder(), settings=by_index.model_copy(update={"exact_when_short": False})
     )
     alone = index_alone.search(asked, "flat", limit=EF_SEARCH)
     assert 0 < alone.attempt.rows < EF_SEARCH
 
-    checked = retriever.search(asked, "flat", limit=EF_SEARCH)
-    assert (checked.attempt.exact, checked.attempt.rows) == (True, EF_SEARCH)
-    assert checked.candidates == retriever.search_exact(asked, "flat", limit=EF_SEARCH)
-
     few = asked.model_copy(update={"min_price": 330.0})
-    result = retriever.search(few, "flat", limit=EF_SEARCH)
     dear = corpus.execute("SELECT id FROM listings WHERE price_gbp >= 330::real")
     matching = _that_take(corpus, 14) & {int(row[0]) for row in dear}
-    assert result.attempt.found_all
-    assert {candidate.id for candidate in result.candidates} == matching
     assert 0 < len(matching) < EF_SEARCH
+
+    for either in (retriever, Retriever.from_pool(pool, UnitEncoder(), settings=by_index)):
+        checked = either.search(asked, "flat", limit=EF_SEARCH)
+        assert (checked.attempt.exact, checked.attempt.rows) == (True, EF_SEARCH)
+        assert checked.candidates == retriever.search_exact(asked, "flat", limit=EF_SEARCH)
+
+        result = either.search(few, "flat", limit=EF_SEARCH)
+        assert result.attempt.found_all
+        assert {candidate.id for candidate in result.candidates} == matching
 
 
 class _OnConnection:
@@ -668,7 +671,6 @@ def test_a_search_returns_no_more_than_the_count_and_every_row_fits_the_filters(
 
 
 def test_a_search_of_many_areas_has_nothing_to_warn_of(tools: ToolContext) -> None:
-    """Past the fan-out cap too, because the index takes the whole list."""
     arguments = COUNTED["a disjunction past the fan-out cap"]
     body = _ok(call_tool("search_listings", {**arguments, "semantic_query": "flat"}, tools))
     assert body["returned"] == body["limit"]
@@ -682,7 +684,7 @@ def test_a_search_that_fails_raises_and_is_never_an_empty_result(
         raise psycopg.OperationalError("server closed the connection unexpectedly")
 
     monkeypatch.setattr(search_module, "_fetch_branch", refuse)
-    with pytest.raises(RetrievalError, match="failed at branch 1 of 1"):
+    with pytest.raises(RetrievalError, match="failed, and nothing is returned"):
         call_tool("search_listings", {"semantic_query": "flat"}, tools)
 
 

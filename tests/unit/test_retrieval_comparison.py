@@ -596,6 +596,13 @@ def test_no_time_is_given_beside_another_where_only_pgvector_converts() -> None:
     assert "-" not in rows(lines, BRINDLE.name)[1]
 
 
+def test_the_page_says_which_of_the_methods_scout_searches_with() -> None:
+    text = words(page([scored()]))
+    assert "Scout set to search with Brindle's index, for a search of ten" in text
+    assert "What Scout runs" not in text
+    assert "Scout searches with the exact scan." in text
+
+
 def test_the_page_does_not_let_index_used_pass_for_a_merit() -> None:
     assert "More is not better." in words(page([scored()]))
 

@@ -158,9 +158,15 @@ class Corpus:
         self.searched.append(filters)
         self.limits.append(limit)
         ranked = sorted(self.matching(filters), key=lambda c: c.distance)
-        found = search_result(filters, ranked[:limit], semantic_query=semantic_query, limit=limit)
-        # One branch per neighbourhood asked for, as the real search fans out.
         areas = filters.neighbourhood_ids
+        found = search_result(
+            filters,
+            ranked[:limit],
+            semantic_query=semantic_query,
+            limit=limit,
+            ef_search=100 if len(areas) > 1 else None,
+        )
+        # One branch per neighbourhood asked for, as a search with Brindle's index fans out.
         branches = tuple(
             BranchRun({"neighbourhood_ids": area}, rows=0, latency_ms=1.0, from_index=True)
             for area in areas
@@ -796,7 +802,7 @@ def test_the_queries_a_run_made_are_read_from_its_record() -> None:
     assert made == len(corpus.searched) + len(corpus.counted)
 
 
-def test_a_search_of_several_areas_is_a_query_for_each() -> None:
+def test_a_search_of_several_areas_with_brindle_s_index_is_a_query_for_each() -> None:
     corpus = Corpus(nothing)
 
     final = run(Filters(neighbourhood_ids=(1, 2, 3), max_price=100), corpus)

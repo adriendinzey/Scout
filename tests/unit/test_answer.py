@@ -98,11 +98,9 @@ def parse(
     )
 
 
-def attempt(
-    filters: Filters | None = None, found: int = 1, *, exact: bool = True, **how: Any
-) -> Attempt:
+def attempt(filters: Filters | None = None, found: int = 1, **how: Any) -> Attempt:
     listings = [candidate(n) for n in range(1, found + 1)]
-    return search_result(filters or Filters(), listings, exact=exact, **how).attempt
+    return search_result(filters or Filters(), listings, **how).attempt
 
 
 def brief(
@@ -1048,7 +1046,7 @@ def test_at_most_three_sentences_come_first_whatever_happened(found: str) -> Non
     """
     searches = {
         "all that match": attempt(LIMITS, 3),
-        "its limit": attempt(LIMITS, 3, limit=3, exact=False),
+        "its limit": attempt(LIMITS, 3, limit=3),
         "no unrated places": attempt(LIMITS, 3, null_excluding_columns=("price_gbp", "rating")),
         "both": attempt(LIMITS, 3, limit=3, null_excluding_columns=("price_gbp", "rating")),
         "all that match less": attempt(Filters(min_rating=4.5), 3),
@@ -1162,7 +1160,7 @@ CHEAP = Filters(max_price=90)
         # What meets the request matches less than the request too.
         ([attempt(CHEAP, 2, limit=3)], True),
         ([attempt(LIMITS, 3, limit=3)], False),
-        ([attempt(LIMITS, 2, limit=3, exact=False)], False),
+        ([attempt(LIMITS, 2, limit=3, ef_search=100)], False),
         ([attempt(CHEAP, 3, limit=3)], False),
         ([attempt(FEWER, 1)], False),
         ([attempt(Filters(max_price=70), 1)], False),
@@ -1248,8 +1246,8 @@ SEARCHED = "My search found nothing to recommend"
     ("attempts", "says"),
     [
         ([attempt(ASKED, 0)], CHECKED),
-        ([attempt(ASKED, 0), attempt(Filters(max_price=60), 0, exact=False)], CHECKED),
-        ([attempt(ASKED, 0, exact=False)], SEARCHED),
+        ([attempt(ASKED, 0), attempt(Filters(max_price=60), 0, ef_search=100)], CHECKED),
+        ([attempt(ASKED, 0, ef_search=100)], SEARCHED),
         ([attempt(Filters(max_price=60, min_bedrooms=4), 0)], SEARCHED),
         ([attempt(Filters(max_price=60), 0)], CHECKED),
     ],

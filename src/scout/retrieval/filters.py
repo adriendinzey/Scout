@@ -58,8 +58,7 @@ class Filters(BaseModel):
     """A validated, structured version of everything a request constrains.
 
     Every field defaults to unconstrained. Set-valued fields (`neighbourhood_ids`,
-    `room_type_ids`, `property_type_ids`) are **disjunctive** -- any of these --
-    and become one query per value, because the index cannot push down `OR`.
+    `room_type_ids`, `property_type_ids`) are **disjunctive**: any of these.
     `amenities` is **conjunctive**: a listing must have all of them.
 
     Unknown fields are rejected rather than ignored, so a hallucinated column

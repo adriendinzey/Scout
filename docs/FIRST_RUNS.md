@@ -50,7 +50,7 @@ The request is hard on purpose: one listing in 92,633 meets it. The agent counte
 
 Every claim in it was checked against the saved results and exact counts, and was true. **True is not the same as useful.** Seven of the eight are private rooms for one guest, in homes with three or more bedrooms, which is probably not what "3-bed" meant. The agent did not say so, although its instructions ask it to say when what it found does not really suit the request. The cut part describes a single listing, although its instructions say "Do not name or list the listings".
 
-The index by itself missed that one listing. Checking every listing found it ([why](ARCHITECTURE.md#4-retrieval)).
+The index by itself missed that one listing. Checking every listing found it ([why](ARCHITECTURE.md#how-it-runs)). Since 31 December 2026 a search reads every listing and uses no index.
 
 **The run before this one went wrong**, on the same request the day before. The agent said that no listing met the request when one did, that it had not loosened the rating when it had, and that Scout cannot filter on a workspace when it can. Four things changed in between. A search that comes back short checks every listing. Each search result tells the agent which of the request's filters it let go. The agent is told which amenities a request hints at. And its instructions were rewritten to rule out each of these mistakes, so part of the improvement may be that it was told not to make them. One run without them does not show that they are gone. The evaluation has to.
 

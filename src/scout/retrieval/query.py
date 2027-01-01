@@ -1,10 +1,13 @@
 """Turning a validated filter set into parameterized filtered-vector queries.
 
-The index evaluates a predicate *during* graph traversal, which is the whole
-reason Scout exists -- but only for the predicate shapes it can push down: `=`,
-`<`, `<=`, `>`, `>=`, `BETWEEN` and `= ANY`, joined by `AND`. `OR` and `NOT` are
-applied after the scan instead, and a post-scan filter throws away candidates the
-ranked scan already paid for.
+A search is one statement, `exact_query`: every filter as one `AND`, and the closest of
+what passes. Nothing about it depends on an index.
+
+`filters_to_sql` composes the search with Brindle's index instead. That evaluates a
+predicate *during* graph traversal, which is what Scout was built to try, but only the
+shapes it can push down: `=`, `<`, `<=`, `>`, `>=`, `BETWEEN` and `= ANY`, joined by
+`AND`. `OR` and `NOT` are applied after the scan instead, and a post-scan filter throws
+away candidates the ranked scan already paid for.
 
 What follows from that, and from how much one scan can find:
 
@@ -266,9 +269,9 @@ def _between(column: str, low: float, high: float) -> Condition:
     )
 
 
-# TODO: send every disjunction this way and drop the fan-out. Brindle takes a list into the
-# index now, which it did not when this was written. It waits for the second run of
-# `scout eval retrieval`, whose rules say that Scout sends a statement for each area.
+# TODO: with Brindle's index too, send every disjunction this way and drop the fan-out. It
+# takes a list into the index now, which it did not when that was written. Both published runs
+# of `scout eval retrieval` sent a statement for each area, so its page would have to change.
 def _any_of(column: str, values: Sequence[int]) -> Condition:
     """`= ANY(...)`, the single-query form of a disjunction."""
     return Condition(
@@ -373,9 +376,9 @@ def _single_valued_conditions(filters: Filters) -> list[Condition]:
 class WhereClause:
     """A composed `WHERE` body, or None when nothing is constrained.
 
-    `post_filter_columns` names the conditions the index cannot evaluate. On a
-    ranked search that is a recall cost. On the un-ranked form it is not: a count
-    scans rows, and is exact whether or not a predicate could have been pushed down.
+    `post_filter_columns` names the conditions Brindle's index cannot evaluate. Searching
+    with it, that is a recall cost. A statement that reads rows is exact whether or not a
+    predicate could have been pushed down.
     """
 
     clause: sql.Composed | None
@@ -408,10 +411,8 @@ def _distinct(columns: Iterable[str]) -> tuple[str, ...]:
 def where_clause(filters: Filters, *, indexed_amenities: Mapping[str, str]) -> WhereClause:
     """Build a single `WHERE` body covering every filter, disjunctions included.
 
-    This is the un-ranked form, for queries with no vector to order by -- a count
-    or a field's distribution. Those scan rows rather than index nodes, so one
-    query is simply cheaper than several. Ranked search wants `filters_to_sql`
-    instead.
+    What a search, a count and a field's distribution all read rows by, so they are
+    about the same listings.
     """
     return _assemble(_whole_filter_set(filters, indexed_amenities))
 
@@ -429,12 +430,12 @@ def _whole_filter_set(filters: Filters, indexed_amenities: Mapping[str, str]) ->
 
 @dataclass(frozen=True)
 class RetrievalQuery:
-    """One composed statement and its parameters: a single fan-out branch."""
+    """One composed statement and its parameters."""
 
     statement: sql.Composed
     params: tuple[object, ...]
-    # The disjunctive value this branch pins, e.g. {"neighbourhood_ids": 7}.
-    # Empty when the filter set needed no fan-out.
+    # The disjunctive value a fan-out branch pins, e.g. {"neighbourhood_ids": 7}.
+    # Empty for a statement that is not one of several.
     branch: Mapping[str, int]
     post_filter_columns: tuple[str, ...]
 
@@ -467,7 +468,7 @@ def filters_to_sql(
     fanout_cap: int,
     select_columns: Sequence[str] = DEFAULT_SELECT_COLUMNS,
 ) -> QueryPlan:
-    """Compose the ranked filtered-vector search for one filter set.
+    """Compose the search with Brindle's index for one filter set.
 
     Returns one query per disjunction branch, each ordered by cosine distance to
     `query_embedding` and returning at most `limit` rows -- so the caller gets up
@@ -558,12 +559,11 @@ def exact_query(
     limit: int,
     select_columns: Sequence[str] = DEFAULT_SELECT_COLUMNS,
 ) -> RetrievalQuery:
-    """Compose the search `filters_to_sql` approximates, as one statement.
+    """Compose the search for one filter set: the closest of the listings that match.
 
-    The same conditions and the same distance, with no fan-out: a disjunction is
-    one `= ANY(...)`, which loses nothing when every row is tested. The statement
-    is exact only when it runs without an index, and nothing in its text can
-    ensure that: the caller has to check the plan (`Retriever.search_exact`).
+    One statement, with a disjunction as one `= ANY(...)`. It is exact only when it runs
+    without an index, and nothing in its text can ensure that: the caller has to check
+    the plan (`Retriever._read_every_row`).
 
     Ties are broken on the listing id, as the merge of a search's branches does.
 

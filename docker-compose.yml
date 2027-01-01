@@ -19,7 +19,7 @@ services:
       - pgdata:/var/lib/postgresql/data
     command:
       - postgres
-      # Both vector indexes are built in memory, once for each load, so give them room.
+      # `scout data index` builds both vector indexes in memory, so give them room.
       - -c
       - maintenance_work_mem=2GB
       - -c

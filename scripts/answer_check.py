@@ -1,8 +1,8 @@
 """Ask the real model for a few answers and keep all it said. With `--send`, this spends money.
 
 Run it from the repository root when the answer's prompt, its documents, its effort level
-or the answer model has changed, against a database `scout data index` built. It needs the
-`embed` extra (`uv sync --extra embed`).
+or the answer model has changed, against a database whose listings are all embedded. It
+needs the `embed` extra (`uv sync --extra embed`).
 
     uv run python scripts/answer_check.py data/whole-runs/<time>/03.json
     SCOUT_LLM_BACKEND=anthropic uv run python scripts/answer_check.py --send data/...
@@ -12,6 +12,7 @@ would send, writes it down, and says what sending it would cost.
 
 A request comes from a run that `scout ask --json` saved. It is not parsed again and its
 searches are run again, so each costs one call, and what is found is the same every time.
+A run saved before schema version 3 was found with Brindle's index, which could miss some.
 
 **It takes nothing from the eval set**, which is not for tuning, and this is a tool for
 tuning: what it shows is what the prompt gets changed for. docs/EVALUATION.md § 2 says
@@ -79,9 +80,9 @@ from scout.retrieval.vocabulary import NamedFilters, resolve_names
 
 ROOT = Path(__file__).resolve().parents[1]
 
-#: The versions of `scout ask --json` whose searches can be run again. What the second
-#: changed is what a run says of how each search went, which nothing here reads.
-SEARCHABLE = (1, 2)
+#: The versions of `scout ask --json` whose searches can be run again. What each changed is
+#: what a run says of how its searches went, which nothing here reads.
+SEARCHABLE = (1, 2, 3)
 
 #: How many bytes of a request make a token. English is about four and Chinese about two,
 #: and the names and brackets of JSON fewer, so the first is a fair guess and the second a

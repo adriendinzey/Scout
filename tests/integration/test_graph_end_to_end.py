@@ -64,7 +64,6 @@ from scout.retrieval.search import Candidate
 from scout.tools.search import MAX_SEARCH_LIMIT
 from tests.documented_shape import documented_example, key_differences
 from tests.integration.graph_corpus import (
-    EF_SEARCH,
     NEIGHBOURHOODS,
     NO_PRIVATE_ROOMS,
     NOTHING_MATCHES_BODY,
@@ -250,16 +249,16 @@ def test_the_attempt_records_what_was_searched_what_came_back_and_how_long_it_to
     (attempt,) = result.attempts
     assert attempt.filters == result.parsed.filters
     assert attempt.semantic_query == result.parsed.semantic_query
-    assert (attempt.limit, attempt.ef_search) == (MAX_SEARCH_LIMIT, EF_SEARCH)
+    assert (attempt.limit, attempt.ef_search) == (MAX_SEARCH_LIMIT, None)
     # One neighbourhood is no disjunction: one statement, pinned to nothing.
     assert len(attempt.branches) == 1
     assert attempt.branches[0].branch == {}
-    # The real count, three ways: what the statement returned, what the merge
-    # kept, and what the run hands on.
+    # The real count, three ways: what the statement returned, what the record
+    # says, and what the run hands on.
     assert attempt.branches[0].rows == attempt.rows == len(result.candidates)
-    # Everything pushed into the index; the price ceiling leaves out unpriced
-    # listings, and the answer will have to say so.
-    assert not attempt.post_filtered
+    # Every listing was compared; the price ceiling leaves out unpriced ones, and
+    # the answer will have to say so.
+    assert attempt.exact and not attempt.post_filtered
     assert attempt.null_excluding_columns == ("price_gbp",)
 
     assert attempt.branches[0].latency_ms > 0
@@ -333,9 +332,27 @@ def test_a_name_the_database_does_not_hold_never_reaches_the_search(
 # ------------------------------------------------------------ a disjunction --
 
 
+def test_a_disjunction_is_one_statement_that_finds_every_match_in_either_area(
+    corpus: Connection, settings: Settings, ids: dict[str, dict[str, int]]
+) -> None:
+    wanted = {name: ids["neighbourhoods"][name] for name in ("Northside", "Harbour")}
+    result = run(settings, DISJUNCTION_QUERY, DISJUNCTION_BODY).result
+
+    condition = sql.SQL("neighbourhood_id = ANY(%(hoods)s) AND price_gbp <= 45")
+    matching = count_where(corpus, condition, {"hoods": list(wanted.values())})
+    listing_ids = [c.id for c in result.candidates]
+    assert not_matching(corpus, listing_ids, condition, {"hoods": list(wanted.values())}) == []
+    assert len(set(listing_ids)) == len(listing_ids) == matching
+    assert {c.neighbourhood for c in result.candidates} == set(wanted)
+    (attempt,) = result.attempts
+    assert attempt.found_all and len(attempt.branches) == 1
+
+
 def test_a_disjunction_runs_a_branch_per_value_and_merges_without_losing_or_repeating(
     corpus: Connection, settings: Settings, ids: dict[str, dict[str, int]]
 ) -> None:
+    """With Brindle's index."""
+    settings = settings.model_copy(update={"search_method": "brindle_index"})
     wanted = {name: ids["neighbourhoods"][name] for name in ("Northside", "Harbour")}
     outcome = run(settings, DISJUNCTION_QUERY, DISJUNCTION_BODY)
     result = outcome.result
@@ -470,10 +487,7 @@ def test_the_json_of_a_real_run_has_the_documented_shape(settings: Settings) -> 
 
     (attempt,) = document["attempts"]
     assert attempt["filters"] == parse["filters"]
-    assert sorted(b["branch"]["neighbourhood"] for b in attempt["branches"]) == [
-        "Harbour",
-        "Northside",
-    ]
+    assert [branch["branch"] for branch in attempt["branches"]] == [{}]
     assert attempt["null_excluding_columns"] == ["price_gbp"]
 
     candidates = document["candidates"]

@@ -85,7 +85,7 @@ this repo never modifies Brindle.
 
 If you loaded listings while Scout ran Brindle 0.0.1, `scout doctor`, `scout data index` and every command
 that searches refuse to use that database, whether its old server is still running or the new image
-was started on it. Move it across. It takes seconds, and the index build after it a few minutes. **Nothing is
+was started on it. Move it across. It takes seconds. **Nothing is
 embedded again.** Stop anything that uses the database first.
 
 ```bash
@@ -93,7 +93,6 @@ git pull
 scripts/db_copy.sh keep                 # stops the server, and keeps a copy of its volume to go back to
 docker compose up -d --wait             # builds the new image, about a minute, and starts it on your data
 docker compose exec -T db psql -U scout -d scout < scripts/upgrade_extensions.sql
-uv run scout data index
 ```
 
 - **The copy** needs as much disk as the database. It is compared with the original, byte for byte, and
@@ -102,7 +101,8 @@ uv run scout data index
 - **The move** is one transaction. It takes the embeddings out of Brindle's old type and puts them into the
   new one, because Brindle has no update from 0.0.1, and it updates pgvector. It commits only if every
   embedding and every document is what it was. If you interrupt it, run it again: it may have finished in the
-  server all the same, and it says so.
+  server all the same, and it says so. It drops both vector indexes. A search needs neither, and `scout data index` builds
+  them again in a few minutes.
 - **To go back,** until you remove the copy. It needs the image you ran before,
   `scout-postgres:17-brindle`, so keep that too.
 
@@ -129,7 +129,8 @@ of its own, against 3 before. Brindle 0.0.1 kept a copy of its whole index for e
 for London, so older notes about Scout warn against a larger pool. That is over.
 
 `SCOUT_DB_POOL_SIZE` is the most searches at once, 4 by default. Nothing in
-Scout runs more than one at a time yet, and the pool opens a second connection only when two overlap.
+Scout runs more than one at a time yet, and the pool opens a second connection only when two overlap. PostgreSQL may
+put up to three processes on one search.
 
 **What the database container does need memory for.** `docker-compose.yml` gives it 4 GB:
 `shared_buffers` takes 1 GB, and an index build is allowed 2 GB (`maintenance_work_mem`). pgvector's build
@@ -138,9 +139,10 @@ server process, and PostgreSQL then restarts every connection.
 
 **What a search costs** is measured by `scout eval retrieval`, which times every method warm and on a
 new connection, and weighs the connections. [On the London listings](RETRIEVAL_RESULTS.md)
-a search with these versions takes Brindle 14 ms at the median once a connection is warm, and 22 ms on a new one.
+reading every listing that matches, as a search does, took 38 ms at the median and 169 at p95 once a connection was
+warm, and 45 ms at the median on a new one. Brindle's index took 14 ms, and 22 on a new one.
 
-**Expect a filtered search to be slower than it was on a used connection.** On 92,633 made-up listings, 0.5.0 found
+**With Brindle's index, expect a filtered search to be slower than it was with 0.0.1 on a used connection.** On 92,633 made-up listings, 0.5.0 found
 as much as 0.0.1 or more for each of ten filters. The London listings did not repeat that where few match: on ten
 such searches it found 71%, and 0.0.1 had found 84%, which is too few searches to be sure of. Where most listings match it took 1.1 to 1.2 times as long, for
 one neighbourhood 2.7 times, and for the strictest filters 5 times. Another made-up set gave 1.2 to 2.5 times, so how

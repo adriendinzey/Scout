@@ -69,6 +69,7 @@ BRINDLE_DEFAULT_EF_SEARCH = 64
 
 SETTINGS = Settings(  # type: ignore[call-arg]
     _env_file=None,
+    search_method="brindle_index",
     embedding_dims=DIMS,
     ef_search=EF_SEARCH,
     candidate_pool=EF_SEARCH,

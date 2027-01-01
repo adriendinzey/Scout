@@ -34,9 +34,9 @@ And one handicap:
   and hopes. A request with one filter to loosen gets one step, and then ends
   with relaxations unused.
 
-A second comes back if ``SCOUT_EXACT_WHEN_SHORT`` is off. A search can then be thin
-because the index missed listings, and this path loosens a filter either way, where
-the agent is told so and can search differently.
+A second comes with ``SCOUT_SEARCH_METHOD=brindle_index`` and ``SCOUT_EXACT_WHEN_SHORT``
+off. A search can then be thin because the index missed listings, and this path loosens a
+filter either way, where the agent is told so and can search differently.
 
 **However it ends, it ends normally**, with every listing found, why it stopped,
 and which of the request's filters those listings may not meet. A failure of the
@@ -224,9 +224,9 @@ def next_step(state: FixedState) -> Literal["relax", "answer"]:
 def database_queries(attempts: Sequence[Attempt], tool_calls: Sequence[ToolCall]) -> int:
     """How many queries this path ran: one per scan, one per count.
 
-    A search that fans out over a disjunction is one scan per branch, and one more
-    if the index fell short and every listing was checked. The session settings, the
-    index check and the reading of what each scan did are not counted, nor is a call the
+    A search is one scan. With Brindle's index it is one for each branch of a disjunction,
+    and one more if the index fell short and every listing was checked. The session settings,
+    and the reading of a plan or of what a scan did, are not counted, nor is a call the
     clock cut off, which leaves no record. Read from the run's own records, so it can be
     worked out for a stored run too.
     """

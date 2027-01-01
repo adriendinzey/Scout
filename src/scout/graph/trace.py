@@ -6,7 +6,7 @@ what was parsed, what could not be expressed, every step the search took and wha
 each one changed from the request, why it stopped, and what it all cost in time
 and money. It also says so whenever a result is weaker than it looks: a filter
 the listings may not meet, a condition applied after the scan, listings excluded for
-a missing value. And it says when a search was answered without the index.
+a missing value. And it says of each search whether every listing was checked.
 
 The JSON is a **stable public shape**, not a dump of the state. The bug-report
 template asks for it and the evaluation harness will read it, so it changes only
@@ -57,7 +57,7 @@ from scout.tools.base import filter_arguments
 
 #: Bumped whenever a key is removed, renamed, or changes meaning. Adding a key
 #: is not a breaking change and does not bump it.
-SCHEMA_VERSION: Final = 2
+SCHEMA_VERSION: Final = 3
 
 #: Candidates printed under the trace. ``--json`` carries every one.
 SHOWN_CANDIDATES: Final = 10
@@ -608,11 +608,16 @@ def _describe_unchecked(attempt: Attempt) -> list[str]:
 
 
 def _describe_exact(attempt: Attempt) -> str:
-    """That every searchable listing was checked, and what the index had missed.
+    """That every searchable listing was checked, and what that proves.
 
-    Where the index answered some of the branches, what it found is only its part, so
-    nothing is said to have been missed.
+    Of a search with Brindle's index, what that had missed as well. Where it answered only
+    some of the branches, what it found is only its part, so nothing is said to have been missed.
     """
+    how, so = "every searchable listing was checked", "these are the closest"
+    if attempt.found_all:
+        so = "no others match" if attempt.rows else "none matches"
+    if attempt.ef_search is None:
+        return f"{how}: {so}"
     by_index = attempt.index_rows
     answered = {branch_run.from_index for branch_run in attempt.branches}
     if by_index is not None and answered <= {True} and attempt.rows > by_index:
@@ -621,12 +626,9 @@ def _describe_exact(attempt: Attempt) -> str:
             f"the index found only {by_index}, so every searchable listing was checked, "
             f"which found {found}"
         )
-    how = "every searchable listing was checked"
     if by_index is None and answered <= {False}:
         how += ", without the index"
-    if not attempt.found_all:
-        return how
-    return f"{how}: {'no others match' if attempt.rows else 'none matches'}"
+    return f"{how}: {so}" if attempt.found_all else how
 
 
 def _missed(call: ToolCall, attempt: Attempt, calls: Iterable[ToolCall]) -> list[str]:
