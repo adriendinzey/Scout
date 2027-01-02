@@ -11,13 +11,13 @@ dependencies = [
     "langgraph>=1.2.24,<2.0",
     # LangGraph installs it anyway. Named because Scout imports it, to turn off the
     # uploads LangGraph would otherwise make by itself.
-    "langsmith>=0.16.3",
-    "anthropic>=2.14.0",
-    "psycopg[binary,pool]>=3.3.9",
+    "langsmith>=0.18.4",
+    "anthropic>=2.25.0",
+    "psycopg[binary,pool]>=3.3.11",
     "pydantic>=2.14.4",
-    "pydantic-settings>=2.16.3",
-    "typer>=0.29.3",
-    "numpy>=2.5.5",
+    "pydantic-settings>=2.16.4",
+    "typer>=0.31.1",
+    "numpy>=2.6.0",
 ]
 
 [project.optional-dependencies]
@@ -26,7 +26,7 @@ dependencies = [
 embed = ["sentence-transformers>=6.3.0"]
 # Mirroring traces to LangSmith is optional by design: Scout's own tracing is
 # complete without it, and no test may depend on it.
-trace = ["langsmith>=0.16.3"]
+trace = ["langsmith>=0.18.4"]
 
 [project.scripts]
 scout = "scout.cli:app"
